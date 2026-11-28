@@ -88,6 +88,28 @@ export const serverConfigurationDefinition = serviceConfiguration({
       example: '3000',
       transform: transforms.number({ min: 1, max: 65535, integer: true }),
     }),
+    CLAMAV_HOST: variable({
+      description: 'ClamAV server host. Only used for watch-once virus scanning',
+      required: false,
+      defaultValue: 'clamav',
+      example: 'clamav',
+      transform: transforms.string({ minLength: 1 }),
+    }),
+    CLAMAV_PORT: variable({
+      description: 'ClamAV server port. Only used for watch-once virus scanning',
+      required: false,
+      defaultValue: '3310',
+      example: '3310',
+      transform: transforms.number({ min: 1, max: 65535, integer: true }),
+    }),
+    CLAMAV_SCAN_TIMEOUT_MS: variable({
+      description:
+        'Timeout in milliseconds for a ClamAV scan. Only used for watch-once virus scanning',
+      required: false,
+      defaultValue: '120000',
+      example: '120000',
+      transform: transforms.number({ min: 1000, integer: true }),
+    }),
     DATA_DIR: variable({
       description:
         'Directory for Miauwatch runtime data, including configuration, database, and cache files',

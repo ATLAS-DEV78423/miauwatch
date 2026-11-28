@@ -80,6 +80,26 @@ const registerCatalogProvider = (
   });
 };
 
+describe('ClamAV configuration', () => {
+  it('defaults the scanner settings used by watch-once', async () => {
+    const restore = [
+      clearEnvironmentVariable('CLAMAV_HOST'),
+      clearEnvironmentVariable('CLAMAV_PORT'),
+      clearEnvironmentVariable('CLAMAV_SCAN_TIMEOUT_MS'),
+    ];
+    try {
+      const configuration = new ConfigurationService();
+      await configuration.init();
+
+      expect(configuration.get('CLAMAV_HOST')).toBe('clamav');
+      expect(configuration.get('CLAMAV_PORT')).toBe(3310);
+      expect(configuration.get('CLAMAV_SCAN_TIMEOUT_MS')).toBe(120000);
+    } finally {
+      for (const undo of restore) undo();
+    }
+  });
+});
+
 describe('ConfigurationService web configuration actions', () => {
   it('reports remote missing values and degraded service status to the configuration API', async () => {
     const key = 'DYNAMIC_CATALOG_MISSING_TOKEN_STATUS_TEST';

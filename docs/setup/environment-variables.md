@@ -172,6 +172,20 @@ ENABLE_FRONTEND=true
 - **ENABLE_FRONTEND**: Whether to serve the frontend interface
 - **CSP_IMAGE_ORIGINS**: Extra origins the web app may load artwork from, besides `https://image.tmdb.org` (comma-separated origins, e.g. `https://images.example.com`; default: none). The Content Security Policy blocks images from any other host, so set this when the catalog serves TMDB images from a mirror. Entries that are not a bare origin are ignored
 
+#### ClamAV scanning (Optional)
+
+These settings are only needed for watch-once virus scanning. When watch-once is off, no ClamAV scan happens and these values are unused.
+
+```bash
+CLAMAV_HOST=clamav
+CLAMAV_PORT=3310
+CLAMAV_SCAN_TIMEOUT_MS=120000
+```
+
+- **CLAMAV_HOST**: ClamAV server hostname (default: `clamav`, the Compose service name)
+- **CLAMAV_PORT**: ClamAV server port (default: `3310`; 1–65535)
+- **CLAMAV_SCAN_TIMEOUT_MS**: Timeout for one scan in milliseconds (default: `120000`; minimum `1000`)
+
 #### Security & Performance
 
 ```bash
