@@ -3,6 +3,7 @@ import type { StorageRemovalResult } from '@miauwatch/service-contracts';
 import type { MediaLoadClientService } from '@services/media-load/media-load-client.service';
 
 import type { AudioPlaybackService, ProbeResult } from './audio-playback.service';
+import { ClamAvUnavailableError, type ClamAvVerdict } from './clamav.service';
 import type { PlaybackTarget } from './playback-target';
 import {
   WatchOnceRejectedError,
@@ -34,6 +35,7 @@ const setup = (overrides: Partial<WatchOnceServiceOptions> = {}) => {
     async (): Promise<ProbeResult> => ({ streams: [{ codec_type: 'video' }] })
   );
   const probeFile = jest.fn(async (): Promise<ProbeResult> => ({ streams: [] }));
+  const scan = jest.fn(async (): Promise<ClamAvVerdict> => 'ok');
   const sleep = jest.fn(async (ms: number) => {
     time += ms;
   });
@@ -46,6 +48,7 @@ const setup = (overrides: Partial<WatchOnceServiceOptions> = {}) => {
       removeStorageWithResult,
     } as unknown as MediaLoadClientService,
     audio: { probeFresh, probeFile } as unknown as AudioPlaybackService,
+    clamAv: { scan },
     sleep,
     now,
     timeoutMs: 3_000,
@@ -61,20 +64,22 @@ const setup = (overrides: Partial<WatchOnceServiceOptions> = {}) => {
     removeStorageWithResult,
     probeFresh,
     probeFile,
+    scan,
     sleep,
     now,
   };
 };
 
 describe('WatchOnceService.verify', () => {
-  it('rejects an executable target without polling or probing it', async () => {
-    const { service, isFileComplete, probeFresh, sleep } = setup();
+  it('rejects an executable target without polling, probing or scanning it', async () => {
+    const { service, isFileComplete, probeFresh, scan, sleep } = setup();
 
     await expect(service.verify({ ...target, filePath: 'movie.exe' })).rejects.toBeInstanceOf(
       WatchOnceRejectedError
     );
     expect(isFileComplete).not.toHaveBeenCalled();
     expect(probeFresh).not.toHaveBeenCalled();
+    expect(scan).not.toHaveBeenCalled();
     expect(sleep).not.toHaveBeenCalled();
   });
 
@@ -109,13 +114,39 @@ describe('WatchOnceService.verify', () => {
     expect(probeFile).not.toHaveBeenCalled();
   });
 
-  it('rejects when the probe finds no video stream', async () => {
-    const { service, probeFresh } = setup();
+  it('rejects when the probe finds no video stream, without scanning it', async () => {
+    const { service, probeFresh, scan } = setup();
     probeFresh.mockResolvedValue({ streams: [{ codec_type: 'audio' }] });
 
     await expect(service.verify(target)).rejects.toBeInstanceOf(WatchOnceRejectedError);
     probeFresh.mockResolvedValue({});
     await expect(service.verify(target)).rejects.toBeInstanceOf(WatchOnceRejectedError);
+    expect(scan).not.toHaveBeenCalled();
+  });
+
+  it('rejects a file the scanner reports as infected', async () => {
+    const { service, probeFresh, scan } = setup();
+    scan.mockResolvedValue('found');
+
+    await expect(service.verify(target)).rejects.toBeInstanceOf(WatchOnceRejectedError);
+    expect(probeFresh).toHaveBeenCalledWith(target);
+    expect(scan).toHaveBeenCalledWith(target);
+  });
+
+  it('resolves when the scanner reports the file clean', async () => {
+    const { service, scan } = setup();
+
+    await expect(service.verify(target)).resolves.toBeUndefined();
+    expect(scan).toHaveBeenCalledTimes(1);
+    expect(scan).toHaveBeenCalledWith(target);
+  });
+
+  it('propagates a scanner outage unchanged', async () => {
+    const { service, scan } = setup();
+    const failure = new ClamAvUnavailableError('ClamAV scan timed out');
+    scan.mockRejectedValue(failure);
+
+    await expect(service.verify(target)).rejects.toBe(failure);
   });
 });
 

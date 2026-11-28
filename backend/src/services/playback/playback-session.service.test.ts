@@ -1,8 +1,10 @@
+import { logger } from '@logger';
 import { VideoCodec } from '@miauwatch/source-metadata-extractor';
 
 import type { Database } from '@database/database';
 
 import { AudioConversionRequiredError, AudioPlaybackError } from './audio-playback.service';
+import { ClamAvUnavailableError } from './clamav.service';
 import { PlaybackSessionService, PlaybackUnavailableError } from './playback-session.service';
 import { WatchOnceRejectedError } from './watch-once.service';
 
@@ -1396,6 +1398,59 @@ describe('PlaybackSessionService', () => {
       expect(prepare).toHaveBeenCalledTimes(3);
       expect(release.mock.calls.map(([sourceId]) => sourceId)).toEqual([1, 2, 3]);
       expect(grants.create).not.toHaveBeenCalled();
+    });
+
+    it('avoids a source and re-prepares when the scanner is unavailable, without releasing it', async () => {
+      const prepare = jest
+        .fn()
+        .mockResolvedValueOnce({ source: { id: 1 }, target: movie({ id: 1 }), state: 'ready' })
+        .mockResolvedValueOnce({ source: { id: 2 }, target: movie({ id: 2 }), state: 'ready' });
+      const { service, grants, verify, release } = setup(true, prepare);
+      verify.mockImplementation(async (target: { source: { id: number } }) => {
+        if (target.source.id === 1) throw new ClamAvUnavailableError('ClamAV scan timed out');
+      });
+
+      const session = await service.create('user', playable, preferences);
+
+      expect(session?.source.id).toBe(2);
+      expect(prepare).toHaveBeenNthCalledWith(
+        2,
+        playable,
+        expect.objectContaining({ avoidSourceIds: [1] })
+      );
+      expect(verify.mock.calls.map(([target]) => target.source.id)).toEqual([1, 2]);
+      expect(release).not.toHaveBeenCalled();
+      expect(grants.create).toHaveBeenCalledWith(
+        expect.objectContaining({ sourceId: 2, watchOnce: true })
+      );
+    });
+
+    it('reports not_found after the scanner stays unavailable, keeping every file', async () => {
+      const prepare = jest.fn(
+        async (_playable: unknown, options: { avoidSourceIds?: number[] }) => {
+          const id = [1, 2, 3].find(candidate => !options.avoidSourceIds?.includes(candidate));
+          return id === undefined
+            ? { source: null, target: null, state: 'cold' }
+            : { source: { id }, target: movie({ id }), state: 'ready' };
+        }
+      );
+      const { service, grants, verify, release } = setup(true, prepare);
+      verify.mockRejectedValue(new ClamAvUnavailableError('ClamAV connection refused'));
+      const warn = jest.spyOn(logger, 'warn').mockImplementation(() => undefined);
+
+      await expect(service.create('user', playable, preferences)).rejects.toEqual(
+        new PlaybackUnavailableError('not_found')
+      );
+
+      expect(prepare).toHaveBeenCalledTimes(3);
+      expect(verify.mock.calls.map(([target]) => target.source.id)).toEqual([1, 2, 3]);
+      expect(release).not.toHaveBeenCalled();
+      expect(grants.create).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(
+        'PlaybackSessionService',
+        expect.stringContaining('ClamAV connection refused')
+      );
+      warn.mockRestore();
     });
 
     it('skips the gate entirely when the user has watch-once off', async () => {

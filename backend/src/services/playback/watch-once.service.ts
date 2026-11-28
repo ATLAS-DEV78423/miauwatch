@@ -4,6 +4,7 @@ import type { MediaLoadClientService } from '@services/media-load/media-load-cli
 import { isVideoFile } from '@services/source/video-files';
 
 import type { AudioPlaybackService } from './audio-playback.service';
+import type { ClamAvService } from './clamav.service';
 import type { PlaybackTarget } from './playback-target';
 
 /** A file that cannot be admitted for watch-once playback; the caller releases and tries another. */
@@ -15,6 +16,7 @@ export interface WatchOnceServiceOptions {
     'getMediaFiles' | 'isFileComplete' | 'predownload' | 'removeStorageWithResult'
   >;
   audio: Pick<AudioPlaybackService, 'probeFresh'>;
+  clamAv: Pick<ClamAvService, 'scan'>;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
   timeoutMs?: number;
@@ -26,6 +28,7 @@ export interface WatchOnceServiceOptions {
 export class WatchOnceService {
   private readonly mediaLoad: WatchOnceServiceOptions['mediaLoad'];
   private readonly audio: WatchOnceServiceOptions['audio'];
+  private readonly clamAv: WatchOnceServiceOptions['clamAv'];
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly now: () => number;
   private readonly timeoutMs: number;
@@ -35,6 +38,7 @@ export class WatchOnceService {
   constructor(options: WatchOnceServiceOptions) {
     this.mediaLoad = options.mediaLoad;
     this.audio = options.audio;
+    this.clamAv = options.clamAv;
     this.sleep =
       options.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
     this.now = options.now ?? Date.now;
@@ -72,6 +76,8 @@ export class WatchOnceService {
     const probe = await this.audio.probeFresh(target);
     if (!probe.streams?.some(stream => stream.codec_type === 'video'))
       throw new WatchOnceRejectedError(`No video stream: ${target.filePath}`);
+    if ((await this.clamAv.scan(target)) === 'found')
+      throw new WatchOnceRejectedError(`Malware found in ${target.filePath}`);
   }
 
   /** Remove source storage once viewers stop streaming it, or give up with the last outcome. */

@@ -31,6 +31,7 @@ import {
   type AudioStreamStage,
   type PlaybackDelivery,
 } from './audio-playback.service';
+import { ClamAvUnavailableError } from './clamav.service';
 import { assessSwarm, type SwarmSample } from './swarm-health';
 import {
   codecsPlayable,
@@ -326,7 +327,7 @@ export class PlaybackSessionService {
     const admit = async (result: Awaited<ReturnType<typeof prepare>>, hevc: boolean) => {
       verifiedTarget = undefined;
       if (!watchOnce) return result;
-      for (let rejections = 0; ; ) {
+      for (let failures = 0; ; ) {
         if (!result.target) {
           // No file resolved to verify: fail closed instead of serving unverified bytes later.
           throw new PlaybackUnavailableError('not_found');
@@ -337,13 +338,28 @@ export class PlaybackSessionService {
           verifiedTarget = result.target;
           return result;
         } catch (error) {
+          if (error instanceof ClamAvUnavailableError) {
+            // A scanner outage is infrastructure: keep the file, skip the source, never release it.
+            const failedId = result.source?.id;
+            if (failedId === undefined) throw new PlaybackUnavailableError('not_found');
+            logger.warn(
+              'PlaybackSessionService',
+              `ClamAV scan of source ${failedId} failed: ${error.message}`
+            );
+            if (!avoidSourceIds.includes(failedId)) avoidSourceIds.push(failedId);
+            if (++failures >= 3) throw new PlaybackUnavailableError('not_found');
+            result = await prepare(hevc);
+            if (result.exhausted) throw new PlaybackUnavailableError('exhausted');
+            if (result.noRoom) throw new PlaybackUnavailableError('insufficient_storage');
+            continue;
+          }
           // Infrastructure failures are not rejections: they must not delete an in-flight file.
           if (!(error instanceof WatchOnceRejectedError)) throw error;
           if (!result.source) throw new PlaybackUnavailableError('not_found');
           const rejectedId = result.source.id;
           await watchOnce.release(rejectedId);
           if (!avoidSourceIds.includes(rejectedId)) avoidSourceIds.push(rejectedId);
-          if (++rejections >= 3) throw new PlaybackUnavailableError('not_found');
+          if (++failures >= 3) throw new PlaybackUnavailableError('not_found');
           result = await prepare(hevc);
           if (result.exhausted) throw new PlaybackUnavailableError('exhausted');
           if (result.noRoom) throw new PlaybackUnavailableError('insufficient_storage');

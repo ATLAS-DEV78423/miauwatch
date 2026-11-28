@@ -26,6 +26,7 @@ import { createStorageHandoff } from '@services/media-load/storage-handoff';
 import { NotificationService } from '@services/notifications/notification.service';
 import { AudioPlaybackService } from '@services/playback/audio-playback.service';
 import { AudioSourcesService } from '@services/playback/audio-sources.service';
+import { ClamAvService } from '@services/playback/clamav.service';
 import { PlaybackPiecesService } from '@services/playback/playback-pieces.service';
 import { PlaybackSessionService } from '@services/playback/playback-session.service';
 import { PlaybackTargetService } from '@services/playback/playback-target.service';
@@ -191,9 +192,16 @@ try {
     sourceWarmupController,
     db.getProgressRepository()
   );
+  const clamAvService = new ClamAvService({
+    host: configurationService.getOrThrow('CLAMAV_HOST'),
+    port: configurationService.getOrThrow('CLAMAV_PORT'),
+    timeoutMs: configurationService.getOrThrow('CLAMAV_SCAN_TIMEOUT_MS'),
+    mediaLoad: mediaLoadClient,
+  });
   const watchOnceService = new WatchOnceService({
     mediaLoad: mediaLoadClient,
     audio: audioPlaybackService,
+    clamAv: clamAvService,
   });
   const progressService = new ProgressService(
     db,
