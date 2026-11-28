@@ -94,6 +94,18 @@ describe('ClamAvService', () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 
+  it('returns ok for a real prefixed clamd reply', async () => {
+    const { service, close } = setup(Buffer.from('stream: OK\0'));
+    expect(await service.scan(target)).toBe('ok');
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns found for a real prefixed clamd detection', async () => {
+    const { service, close } = setup(Buffer.from('stream: Eicar-Test-Signature FOUND\0'));
+    expect(await service.scan(target)).toBe('found');
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
   it('treats ERROR as an infrastructure failure', async () => {
     const { service, close } = setup(Buffer.from('ERROR\0'));
     await expect(service.scan(target)).rejects.toBeInstanceOf(ClamAvUnavailableError);
@@ -128,6 +140,65 @@ describe('ClamAvService', () => {
     await expect(service.scan(target)).rejects.toBeInstanceOf(ClamAvUnavailableError);
     expect(close).toHaveBeenCalledTimes(1);
     expect(socket.destroyed).toBe(true);
+  });
+
+  it('destroys a socket that connects after the scan timed out', async () => {
+    const close = jest.fn(async () => {});
+    jest.mocked(openSourceInput).mockResolvedValue({ url, close });
+    const { socket } = fakeSocket();
+    let release!: (peer: Duplex) => void;
+    let onConnect!: () => void;
+    const connectCalled = new Promise<void>(resolve => {
+      onConnect = resolve;
+    });
+    const connect = jest.fn(() => {
+      onConnect();
+      return new Promise<Duplex>(resolve => {
+        release = resolve;
+      });
+    });
+    const service = new ClamAvService({
+      host: 'clamav',
+      port: 3310,
+      timeoutMs: 10,
+      mediaLoad: {} as MediaLoadClientService,
+      connect,
+      fetchFn: jest.fn(async () => new Response(new Uint8Array(bytes))),
+    });
+    const scanning = service.scan(target);
+    await connectCalled;
+    await expect(scanning).rejects.toBeInstanceOf(ClamAvUnavailableError);
+    release(socket);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(socket.destroyed).toBe(true);
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('survives a second socket error after the reply listener is removed mid-write', async () => {
+    const close = jest.fn(async () => {});
+    jest.mocked(openSourceInput).mockResolvedValue({ url, close });
+    let errored = false;
+    const socket = new Duplex({
+      read() {},
+      write(_chunk, _encoding, callback) {
+        if (!errored) {
+          errored = true;
+          socket.emit('error', new Error('clamd died'));
+          socket.emit('error', new Error('clamd died again'));
+        }
+        callback();
+      },
+    });
+    const service = new ClamAvService({
+      host: 'clamav',
+      port: 3310,
+      timeoutMs: 500,
+      mediaLoad: {} as MediaLoadClientService,
+      connect: jest.fn(async () => socket),
+      fetchFn: jest.fn(async () => new Response(new Uint8Array(bytes))),
+    });
+    await expect(service.scan(target)).rejects.toBeInstanceOf(ClamAvUnavailableError);
+    expect(close).toHaveBeenCalledTimes(1);
   });
 
   it('closes the loopback source for every outcome and streams bytes to the socket, not a file', async () => {

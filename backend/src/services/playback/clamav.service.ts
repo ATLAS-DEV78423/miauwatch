@@ -32,9 +32,10 @@ const connectSocket = (host: string, port: number): Promise<ClamAvSocket> =>
     socket.once('error', reject);
   });
 
+/** clamd answers `stream: OK` / `stream: <signature> FOUND`; older peers answer bare `OK` / `FOUND`. */
 const verdictFromReply = (reply: string): ClamAvVerdict => {
-  if (reply === 'OK') return 'ok';
-  if (reply.startsWith('FOUND')) return 'found';
+  if (reply.includes('FOUND')) return 'found';
+  if (reply === 'OK' || reply.endsWith(': OK')) return 'ok';
   throw new ClamAvUnavailableError(`Unexpected ClamAV reply: ${reply}`);
 };
 
@@ -61,15 +62,25 @@ export class ClamAvService {
   async scan(target: PlaybackTarget): Promise<ClamAvVerdict> {
     const input = await openSourceInput(this.options.mediaLoad, target, true);
     let socket: ClamAvSocket | undefined;
+    const ignoreSocketError = () => {};
     try {
-      const reply = await this.withTimeout(async () => {
+      const reply = await this.withTimeout(async controller => {
         const response = await this.fetchFn(input.url);
         if (!response.ok || !response.body)
           throw new ClamAvUnavailableError(`Could not read the source: HTTP ${response.status}`);
         socket = await this.connect(this.options.host, this.options.port);
-        const pending = this.readReply(socket);
+        // A connect that lands after the timeout has already run the outer finally: destroy it here.
+        if (controller.signal.aborted) {
+          socket.destroy();
+          throw new ClamAvUnavailableError('ClamAV scan timed out');
+        }
+        // A later socket error must not become unhandled when the reply listeners are disposed.
+        socket.on('error', ignoreSocketError);
+        const pending = this.readReply(socket, controller);
+        // The write loop can fail before the reply is awaited; observe its rejection either way.
+        void pending.promise.catch(() => {});
         try {
-          await this.stream(response.body, socket);
+          await this.stream(response.body, socket, controller.signal);
           return await pending.promise;
         } finally {
           pending.dispose();
@@ -81,25 +92,24 @@ export class ClamAvService {
       throw new ClamAvUnavailableError('ClamAV scan failed', { cause: error });
     } finally {
       socket?.destroy();
+      socket?.off('error', ignoreSocketError);
       await input.close();
     }
   }
 
-  private async withTimeout<T>(run: () => Promise<T>): Promise<T> {
+  private async withTimeout<T>(run: (controller: AbortController) => Promise<T>): Promise<T> {
+    const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
-        run(),
+        run(controller),
         new Promise<never>((_, reject) => {
-          timer = setTimeout(
-            () =>
-              reject(
-                new ClamAvUnavailableError(
-                  `ClamAV scan timed out after ${this.options.timeoutMs}ms`
-                )
-              ),
-            this.options.timeoutMs
-          );
+          timer = setTimeout(() => {
+            controller.abort();
+            reject(
+              new ClamAvUnavailableError(`ClamAV scan timed out after ${this.options.timeoutMs}ms`)
+            );
+          }, this.options.timeoutMs);
         }),
       ]);
     } finally {
@@ -108,14 +118,21 @@ export class ClamAvService {
   }
 
   /** clamd's INSTREAM framing: command, length-prefixed chunks, and a zero-length terminator. */
-  private async stream(body: ReadableStream<Uint8Array>, socket: ClamAvSocket): Promise<void> {
+  private async stream(
+    body: ReadableStream<Uint8Array>,
+    socket: ClamAvSocket,
+    signal: AbortSignal
+  ): Promise<void> {
+    const closed = () => new ClamAvUnavailableError('ClamAV connection closed during scan');
     const write = async (data: Buffer) => {
+      if (signal.aborted) throw closed();
       if (!socket.write(data)) await once(socket, 'drain');
     };
     await write(Buffer.from('zINSTREAM\0'));
     const reader = body.getReader();
     try {
       for (;;) {
+        if (signal.aborted) throw closed();
         const { done, value } = await reader.read();
         if (done) break;
         if (!value?.length) continue;
@@ -131,7 +148,10 @@ export class ClamAvService {
   }
 
   /** The reply ends at the first NUL; a closed socket without one is not a verdict. */
-  private readReply(socket: ClamAvSocket): { promise: Promise<string>; dispose: () => void } {
+  private readReply(
+    socket: ClamAvSocket,
+    controller: AbortController
+  ): { promise: Promise<string>; dispose: () => void } {
     let buffer = Buffer.alloc(0);
     let dispose = () => {};
     const promise = new Promise<string>((resolve, reject) => {
@@ -139,14 +159,18 @@ export class ClamAvService {
         dispose();
         done();
       };
+      const fail = (error: Error) => {
+        controller.abort();
+        finish(() => reject(error));
+      };
       const onData = (chunk: Buffer | string) => {
         buffer = Buffer.concat([buffer, Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)]);
         const end = buffer.indexOf(0);
         if (end >= 0) finish(() => resolve(buffer.subarray(0, end).toString('utf8')));
       };
-      const onError = (error: Error) => finish(() => reject(error));
-      const onEnd = () => finish(() => reject(new Error('ClamAV closed without a reply')));
-      const onClose = () => finish(() => reject(new Error('ClamAV socket closed without a reply')));
+      const onError = (error: Error) => fail(error);
+      const onEnd = () => fail(new Error('ClamAV closed without a reply'));
+      const onClose = () => fail(new Error('ClamAV socket closed without a reply'));
       dispose = () => {
         socket.off('data', onData);
         socket.off('error', onError);
