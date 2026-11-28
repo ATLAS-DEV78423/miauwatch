@@ -23,6 +23,26 @@ export const fixtureMovie = {
   runtime: 198,
 };
 
+/** One enabled source, so an admin isn't sent to sources setup before Home. */
+export const enabledProvidersFixture = [
+  {
+    id: 'fixture-provider',
+    name: 'Fixture Provider',
+    description: null,
+    kind: 'torznab',
+    repositoryId: null,
+    version: null,
+    enabled: true,
+    priority: 0,
+    caps: { movie: [], tv: [], anime: [] },
+    requiresFlareSolverr: false,
+    settingsSchema: [],
+    settings: {},
+    health: { state: 'ok', cooldownUntil: null, lastError: null, lastSuccessAt: null },
+    usage: { today: 0, dailyBudget: null, perMinute: 0 },
+  },
+];
+
 const source = {
   id: 501,
   quality: 'FHD' as const,
@@ -149,6 +169,8 @@ export async function installOfflineHarness(page: Page): Promise<Harness> {
     }
     if (path === '/api/config' && request.method() === 'GET') return json(route, []);
     if (path === '/api/status' && request.method() === 'GET') return json(route, { services: {} });
+    if (path === '/api/sources/providers' && request.method() === 'GET')
+      return json(route, enabledProvidersFixture);
     if (path === '/api/notifications' && request.method() === 'GET') {
       return json(route, { notifications: [], nextCursor: null });
     }

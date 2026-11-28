@@ -1,6 +1,18 @@
-import { redactHeaders, redactPath, redactQuery, redactUrl } from './redact.util';
+import { redactHeaders, redactPath, redactQuery, redactText, redactUrl } from './redact.util';
 
 describe('redact', () => {
+  it('masks stream tokens and secret query values quoted anywhere in free text', () => {
+    expect(
+      redactText(
+        'PLAYER_ERROR_CONNECTION_FAILED: http://192.168.1.10:3000/api/stream/abc.def failed'
+      )
+    ).toBe('PLAYER_ERROR_CONNECTION_FAILED: http://192.168.1.10:3000/api/stream/REDACTED failed');
+    expect(redactText('open /api/stream/abc/prefetch?streamingKey=xyz&q=1')).toBe(
+      'open /api/stream/REDACTED/prefetch?streamingKey=REDACTED&q=1'
+    );
+    expect(redactText('PLAYER_ERROR_INVALID_URI')).toBe('PLAYER_ERROR_INVALID_URI');
+  });
+
   it('masks the token segment of stream and QR paths', () => {
     expect(redactPath('/api/stream/abc.def')).toBe('/api/stream/REDACTED');
     expect(redactPath('/api/stream/abc/prefetch')).toBe('/api/stream/REDACTED/prefetch');

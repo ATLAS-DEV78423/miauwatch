@@ -99,6 +99,19 @@ describe('AvplayMedia', () => {
     expect(events).toEqual(['loadstart', 'loadedmetadata', 'canplay', 'play', 'playing']);
   });
 
+  it("doesn't carry an error detail over to the next stream", () => {
+    const { media, element, listener } = setupTest();
+    media.open('https://miauwatch.example/first', element);
+    listener().onerrormsg?.('PLAYER_ERROR_CONNECTION_FAILED', 'first stream refused');
+    listener().onerror?.('PLAYER_ERROR_CONNECTION_FAILED');
+    expect(media.errorDetail).toBe('PLAYER_ERROR_CONNECTION_FAILED: first stream refused');
+
+    media.open('https://miauwatch.example/second', element);
+    expect(media.errorDetail).toBeNull();
+    listener().onerror?.('PLAYER_ERROR_CONNECTION_FAILED');
+    expect(media.errorDetail).toBe('PLAYER_ERROR_CONNECTION_FAILED');
+  });
+
   it('waits for play() without autoplay, and pauses', async () => {
     const { avplay, media, events, element, prepare } = setupTest();
     media.open('https://miauwatch.example/stream', element);

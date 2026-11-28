@@ -85,6 +85,28 @@ export function redactUrl(value: string): string {
   }
 }
 
+/** Secret path segments anywhere in free text, like a URL quoted in an error message. */
+const SECRET_PATH_SEGMENTS_IN_TEXT = [
+  /(\/api\/stream\/)[^/\s?#"'<>]+/gi,
+  /((?:\/api)?\/auth\/qr\/)[^/\s?#"'<>]+/gi,
+];
+/** `key=value` query pairs in free text whose key names a secret. */
+const SECRET_QUERY_IN_TEXT =
+  /([?&][^=&\s?#]*(?:token|key|secret|password|code|signature|sig)=)[^&\s#"'<>]+/gi;
+
+/**
+ * Free text (a player's error message, say) with the secrets {@link redactUrl} masks, wherever
+ * they appear in it: stream and QR tokens in paths, and secret query values.
+ */
+export function redactText(value: string): string {
+  let text = SECRET_PATH_SEGMENTS_IN_TEXT.reduce(
+    (current, pattern) => current.replace(pattern, `$1${REDACTED}`),
+    value
+  );
+  text = text.replace(SECRET_QUERY_IN_TEXT, `$1${REDACTED}`);
+  return text;
+}
+
 export function redactHeaders(headers: Headers): Record<string, string> {
   const logged: Record<string, string> = {};
   headers.forEach((value, key) => {
