@@ -348,6 +348,7 @@ export class PlayablePreparationService {
       showImdbId: show.local.imdbId ?? null,
       seasonNumber: playable.seasonNumber,
       episodeNumber: playable.episodeNumber,
+      episodeTitle: episode.name,
       providerSeasonNumber: episode.providerSeasonNumber,
       providerEpisodeNumber: episode.providerEpisodeNumber,
       airDate: episode.airDate,

@@ -8,10 +8,14 @@ Release notes for viewers and self-hosters. See the [detailed changelog](DETAILE
 
 - Hover over the seek bar to preview the frame at that point. On Samsung TVs, Left and Right pause the video and show a strip of frames 10 seconds apart. OK or Play jumps to the selected frame, and Back returns to where you were.
 - A short buffering pause no longer makes the player switch sources in a loop. A source that has been playing reloads where you are instead of being dropped, and a new source is no longer marked as failed just because the server took a while to start it.
+- On Samsung TVs, subtitles show every line on screen at once. A long on-screen sign ("[The Plot Thus Far]") no longer hides the dialogue under it.
 
 ### Sources
 
 - Miauwatch no longer comes with source providers. Setup now asks you to add the ones you choose: it explains the three kinds (Stremio addon, your own Jackett or Prowlarr, or an indexer from the public catalog), each on its own page with step-by-step instructions, and turns on each source you add (also on servers configured from `.env`, where an admin is asked while no source is on), and you can change them later under Settings → Sources. Existing servers keep the providers they had.
+- Newly found sources that hadn't been downloaded before could fail to play right away ("Invalid torrent identifier"). They play again, including the ones already saved, and start without waiting for the server to check an empty download.
+- An episode no longer plays a special from a season pack instead (for example "Gintama Special - 01" for Gintama episode 1). Links already saved that way are removed when the server updates.
+- Specials are matched by their title as well as their number, so a special no longer plays a different one that shares its number ("Gintama x Mameshiba - 01" for "Jump Festa 2005 Special").
 
 ### Samsung TV
 

@@ -24,7 +24,12 @@ import { sleep } from '@utils/time';
 import { traced } from '@utils/tracing.util';
 import { providerSourcesToEntities } from '@utils/transformers.util';
 
-import { type EpisodeFileMatch, matchChosenFile, matchEpisodeFile } from './episode-file-matcher';
+import {
+  type EpisodeFileMatch,
+  type EpisodeTitles,
+  matchChosenFile,
+  matchEpisodeFile,
+} from './episode-file-matcher';
 import type { SearchTitlesService } from './search-titles.service';
 import type { SourceAvailabilityService } from './source-availability.service';
 import type { SourceMetadataFileService } from './source-metadata-file.service';
@@ -406,12 +411,13 @@ export class SourceService {
     metadata: SourceMetadata,
     seasonNumber: number,
     episodeNumber: number,
-    allowCombined: boolean
+    allowCombined: boolean,
+    titles: EpisodeTitles
   ): EpisodeFileMatch | null {
     const chosen = metadata.streamFile;
     if (chosen?.season !== seasonNumber || chosen.episode !== episodeNumber) return null;
     const path = this.torrentFileLists.get(metadata)?.[chosen.index];
-    return path ? matchChosenFile(path, seasonNumber, episodeNumber, allowCombined) : null;
+    return path ? matchChosenFile(path, seasonNumber, episodeNumber, allowCombined, titles) : null;
   }
 
   /** Search once per show, then associate exact torrent files with catalog episodes. */
@@ -424,6 +430,8 @@ export class SourceService {
     showImdbId: string | null;
     seasonNumber: number;
     episodeNumber: number;
+    /** The catalog's episode name: a special (season 0) is matched by it as well as its number. */
+    episodeTitle?: string | null;
     /** TMDB's numbering of an anime numbered by AniList entry; sources speak TMDB's. */
     providerSeasonNumber?: number | null;
     providerEpisodeNumber?: number | null;
@@ -460,6 +468,7 @@ export class SourceService {
       episodeNumber: episode.providerEpisodeNumber ?? episode.episodeNumber,
     };
     const releases = await this.getTVReleases(searched, episode.language);
+    const titles: EpisodeTitles = { episode: episode.episodeTitle, show: episode.showTitle };
     const associate = (allowCombined: boolean) =>
       releases.flatMap(release => {
         const match =
@@ -467,13 +476,15 @@ export class SourceService {
             release.metadata,
             searched.seasonNumber,
             searched.episodeNumber,
-            allowCombined
+            allowCombined,
+            titles
           ) ??
           this.streamFileMatch(
             release.metadata,
             searched.seasonNumber,
             searched.episodeNumber,
-            allowCombined
+            allowCombined,
+            titles
           );
         return match ? [{ release, match }] : [];
       });

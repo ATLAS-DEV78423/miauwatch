@@ -29,11 +29,17 @@ export function magnetHash(magnet?: string): string | null {
   }
   return null;
 }
+/**
+ * A magnet with a literal `xt` (`urn:btih:<hash>`). URLSearchParams would percent-encode its
+ * colons, and webtorrent's parser does not recognise `urn%3Abtih%3A`.
+ */
+export function magnetFromParams(xt: string, params: URLSearchParams): string {
+  const rest = params.toString();
+  return `magnet:?xt=${xt}${rest ? `&${rest}` : ''}`;
+}
+
 export function buildMagnet(hash: string, name: string, magnet?: string): string {
-  const params = new URLSearchParams({
-    xt: hash.length === 64 ? `urn:btmh:1220${hash}` : `urn:btih:${hash}`,
-    dn: name,
-  });
+  const params = new URLSearchParams({ dn: name });
   const trackers = [
     'udp://tracker.opentrackr.org:1337/announce',
     'udp://open.stealth.si:80/announce',
@@ -44,5 +50,5 @@ export function buildMagnet(hash: string, name: string, magnet?: string): string
     /* No input magnet. */
   }
   for (const tr of new Set(trackers)) params.append('tr', tr);
-  return `magnet:?${params}`;
+  return magnetFromParams(hash.length === 64 ? `urn:btmh:1220${hash}` : `urn:btih:${hash}`, params);
 }

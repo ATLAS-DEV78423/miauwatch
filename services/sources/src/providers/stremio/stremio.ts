@@ -2,7 +2,7 @@ import type { ProviderSetting } from '@miauwatch/service-contracts';
 import { z } from 'zod';
 
 import type { HttpClient } from '../../http/http-client';
-import { normalizeHash } from '../../normalize/magnet';
+import { magnetFromParams, normalizeHash } from '../../normalize/magnet';
 import { parseSize } from '../cardigann/filters';
 import type {
   Param,
@@ -199,12 +199,12 @@ export function streamToResult(
     .filter(source => source.startsWith('tracker:'))
     .map(source => source.slice('tracker:'.length));
   const files = filename && filename !== title ? [filename] : undefined;
-  const params = new URLSearchParams({ xt: `urn:btih:${hash}` });
+  const params = new URLSearchParams();
   for (const tracker of trackers) params.append('tr', tracker);
   return {
     title,
     hash,
-    magnet: `magnet:?${params}`,
+    magnet: magnetFromParams(`urn:btih:${hash}`, params),
     // The torrent's size when the addon states it; the file's otherwise.
     size: (size ? parseSize(size) : null) ?? stream.behaviorHints?.videoSize,
     seeders: seeders === undefined ? undefined : Number(seeders),

@@ -229,7 +229,9 @@ describe('usePlaybackSource', () => {
   it('reloads a source that played for a while once before moving on', async () => {
     createSession
       .mockReturnValueOnce({ unwrap: () => Promise.resolve(sessionFor(1)) })
-      .mockReturnValueOnce({ unwrap: () => Promise.resolve(sessionFor(1)) })
+      .mockReturnValueOnce({
+        unwrap: () => Promise.resolve({ ...sessionFor(1), playbackId: 'playback-1-reload' }),
+      })
       .mockReturnValueOnce({ unwrap: () => Promise.resolve(sessionFor(2)) });
     const { result } = renderSource(handlers);
     await waitFor(() => expect(result.current.session?.source.id).toBe(1));
@@ -243,7 +245,10 @@ describe('usePlaybackSource', () => {
     play(0, 20);
     play(600, 10);
     act(() => result.current.handleMediaError());
-    await waitFor(() => expect(createSession).toHaveBeenCalledTimes(2));
+    expect(result.current.pictureHeld).toBe(true);
+    // Until the reloaded session arrives, an error is the held stream's and changes nothing.
+    await waitFor(() => expect(result.current.replacementReady).toBe(true));
+    expect(createSession).toHaveBeenCalledTimes(2);
     expect(createSession).toHaveBeenLastCalledWith(expect.objectContaining({ sourceId: 1 }));
     expect(createSession.mock.lastCall?.[0]).not.toHaveProperty('avoidSourceIds');
 

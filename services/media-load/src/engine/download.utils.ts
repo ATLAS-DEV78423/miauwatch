@@ -183,3 +183,27 @@ export const parseRangeHeader = (
 
   return result.length > 0 ? result[0] : null;
 };
+
+/**
+ * Decode a magnet's `xt` values (`urn%3Abtih%3A<hash>` → `urn:btih:<hash>`): webtorrent's parser
+ * only recognises them literal, and magnets built with URLSearchParams have them encoded.
+ * Anything that is not a magnet is returned unchanged.
+ */
+export function normalizeMagnetLink(link: string): string {
+  const match = /^magnet:\?/i.exec(link);
+  if (!match) return link;
+  const params = link.slice(match[0].length).split('&');
+  return (
+    match[0] +
+    params
+      .map(param => {
+        if (!/^xt=/i.test(param)) return param;
+        try {
+          return `xt=${decodeURIComponent(param.slice(3))}`;
+        } catch {
+          return param;
+        }
+      })
+      .join('&')
+  );
+}
