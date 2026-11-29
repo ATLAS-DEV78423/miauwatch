@@ -60,6 +60,9 @@ services:
       TV_PAIRING_ADDRESSES: ${TV_PAIRING_ADDRESSES:-}
     volumes:
       - miauflix_data:/usr/src/app/data
+    networks:
+      - default
+      - internal
     depends_on:
       miauwatch-catalog-services:
         condition: service_healthy
@@ -84,6 +87,9 @@ services:
     volumes:
       # Shared by the service containers: each service keeps its own directory in it.
       - miauflix_services_data:/app/data
+    networks:
+      - default
+      - internal
     restart: unless-stopped
     labels:
       com.centurylinklabs.watchtower.enable: 'true'
@@ -98,6 +104,9 @@ services:
       SOURCES_DATA_DIR: /app/data/sources
     volumes:
       - miauflix_services_data:/app/data
+    networks:
+      - default
+      - internal
     restart: unless-stopped
     labels:
       com.centurylinklabs.watchtower.enable: 'true'
@@ -115,6 +124,9 @@ services:
       - miauflix_services_data:/app/data
       # Same path the backend used, so storage recorded before media-load ran the engine resolves.
       - ${DOWNLOADS_HOST_PATH:-./downloads}:/usr/src/app/downloads
+    networks:
+      - default
+      - internal
     restart: unless-stopped
     labels:
       com.centurylinklabs.watchtower.enable: 'true'
@@ -133,6 +145,9 @@ services:
     volumes:
       - miauflix_services_data:/app/data
       - ${DOWNLOADS_HOST_PATH:-./downloads}:/usr/src/app/downloads
+    networks:
+      - default
+      - internal
     restart: unless-stopped
     labels:
       com.centurylinklabs.watchtower.enable: 'true'
@@ -199,6 +214,12 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     restart: unless-stopped
+
+networks:
+  # Private segment for backend <-> services traffic. FlareSolverr, Jaeger and the VPN
+  # container stay on the default network only.
+  internal:
+    internal: true
 
 volumes:
   # Named before the rename to Miauwatch: renaming them would start from empty volumes
