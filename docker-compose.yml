@@ -180,8 +180,14 @@ services:
   # Off until COMPOSE_PROFILES=av is set in .env. Scans watch-once downloads before playback.
   # The default network lets freshclam fetch signatures; internal is where the backend scans.
   clamav:
-    image: clamav/clamav:stable
+    # Debian tag is multi-arch (amd64 + arm64); clamav/clamav:stable is amd64-only.
+    image: clamav/clamav-debian:stable
     profiles: [av]
+    environment:
+      # clamd caps size directives at 4 GB and streams at 2 GB; watch-once rejects bigger files.
+      CLAMD_CONF_StreamMaxLength: '2000000000'
+      CLAMD_CONF_MaxFileSize: '2000000000'
+      CLAMD_CONF_MaxScanSize: '2000000000'
     volumes:
       - clamav_data:/var/lib/clamav
     networks:

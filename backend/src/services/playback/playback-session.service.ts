@@ -339,9 +339,12 @@ export class PlaybackSessionService {
           return result;
         } catch (error) {
           if (error instanceof ClamAvUnavailableError) {
-            // A scanner outage is infrastructure: keep the file, skip the source, never release it.
+            // A scanner outage is infrastructure: keep the file, skip the source, never delete it.
+            // The watched claim never expires, so drop it or this source pins storage forever.
             const failedId = result.source?.id;
-            if (failedId === undefined) throw new PlaybackUnavailableError('not_found');
+            if (failedId === undefined || !result.target)
+              throw new PlaybackUnavailableError('not_found');
+            await watchOnce.releaseClaim(result.target, watchOwner);
             logger.warn(
               'PlaybackSessionService',
               `ClamAV scan of source ${failedId} failed: ${error.message}`

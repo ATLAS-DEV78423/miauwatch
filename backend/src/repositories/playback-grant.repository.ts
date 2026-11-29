@@ -47,16 +47,15 @@ export class PlaybackGrantRepository {
 
   /** Another live grant for the same playable means its session may still be streaming. */
   async hasOtherActiveWatchOnceGrants(
-    userId: string,
     playableKind: PlaybackGrant['playableKind'],
     playableKey: string,
     excludeId: number,
     now: Date
   ): Promise<boolean> {
+    // Storage is shared by all profiles: another profile's grant may keep the file in use.
     const count = await this.repository
       .createQueryBuilder('grant')
-      .where('grant.userId = :userId', { userId })
-      .andWhere('grant.playableKind = :playableKind', { playableKind })
+      .where('grant.playableKind = :playableKind', { playableKind })
       .andWhere('grant.playableKey = :playableKey', { playableKey })
       .andWhere('grant.watchOnce = :watchOnce', { watchOnce: true })
       .andWhere('grant.expiresAt > :now', { now })

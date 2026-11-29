@@ -181,7 +181,7 @@ It uses the same data volume, so you can switch either way and run `docker compo
 
 ### Antivirus scanning (watch-once)
 
-Watch-once downloads can be checked with ClamAV before playback. The scanner is off by default. To turn it on, put this in the `.env` next to `docker-compose.yml`:
+Watch-once downloads are always checked with ClamAV before playback: there is no scanner-off bypass. The scanner runs in its own Compose profile; put this in the `.env` next to `docker-compose.yml` to start it and enable watch-once playback:
 
 ```bash
 COMPOSE_PROFILES=av
@@ -189,7 +189,7 @@ COMPOSE_PROFILES=av
 
 Restart the stack with `docker compose up -d`, then wait for the first signature update to finish before playing a watch-once title (`docker compose logs clamav` shows the download). Signatures are kept in the `clamav_data` volume, so later restarts don't fetch them again. The `clamav` container is on the internal network with the backend.
 
-With the profile on, watch-once playback **fails closed**: if the scanner is unreachable or a scan times out, Miauwatch does not play the file, avoids that source and tries another one, and keeps the file. A file ClamAV reports as infected is deleted and the source is skipped. See [Watch-once downloads](../features/watching.md#watch-once-downloads).
+Without the `av` profile running, watch-once playback fails closed rather than scanning nothing: turn off **Watch-once downloads** in a profile's Preferences to opt out of the feature entirely. Watch-once playback also **fails closed** if the scanner is unreachable or a scan times out: Miauwatch does not play the file, avoids that source and tries another one, and keeps the file. A file ClamAV reports as infected is deleted and the source is skipped. Files larger than 2 GB are skipped because clamd cannot scan them. See [Watch-once downloads](../features/watching.md#watch-once-downloads).
 
 ## Building From Source
 

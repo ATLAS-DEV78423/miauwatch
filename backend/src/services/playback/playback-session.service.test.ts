@@ -1317,6 +1317,7 @@ describe('PlaybackSessionService', () => {
       const verify = jest.fn(async (_target: { source: { id: number } }) => undefined);
       const claim = jest.fn(async () => undefined);
       const release = jest.fn(async (_sourceId: number) => ({ status: 'removed' }));
+      const releaseClaim = jest.fn(async () => undefined);
       const audio = { knownDelivery: jest.fn().mockResolvedValue({ mode: 'direct' }) };
       const service = new PlaybackSessionService({
         db: { getPlaybackGrantRepository: () => grants } as never,
@@ -1324,9 +1325,9 @@ describe('PlaybackSessionService', () => {
         config: { getOrThrow: () => 60_000 } as never,
         audioPlaybackService: audio as never,
         users: users as never,
-        watchOnce: { claim, verify, release } as never,
+        watchOnce: { claim, verify, release, releaseClaim } as never,
       });
-      return { service, grants, users, claim, verify, release, audio };
+      return { service, grants, users, claim, verify, release, releaseClaim, audio };
     };
 
     it('waits for verification and grants the target match kind', async () => {
@@ -1355,7 +1356,7 @@ describe('PlaybackSessionService', () => {
         .fn()
         .mockResolvedValueOnce({ source: { id: 1 }, target: movie({ id: 1 }), state: 'ready' })
         .mockResolvedValueOnce({ source: { id: 2 }, target: movie({ id: 2 }), state: 'ready' });
-      const { service, grants, verify, release } = setup(true, prepare);
+      const { service, grants, verify, release, releaseClaim } = setup(true, prepare);
       verify.mockImplementation(async (target: { source: { id: number } }) => {
         if (target.source.id === 1) throw new WatchOnceRejectedError('not a video');
       });
@@ -1363,6 +1364,7 @@ describe('PlaybackSessionService', () => {
       const session = await service.create('user', playable, preferences);
 
       expect(release).toHaveBeenCalledWith(1);
+      expect(releaseClaim).not.toHaveBeenCalled();
       expect(prepare).toHaveBeenCalledTimes(2);
       expect(prepare).toHaveBeenNthCalledWith(
         2,
@@ -1375,6 +1377,22 @@ describe('PlaybackSessionService', () => {
       expect(grants.create).toHaveBeenCalledWith(
         expect.objectContaining({ sourceId: 2, watchOnce: true, matchKind: 'movie' })
       );
+    });
+
+    it('deletes a malware source but keeps its claim released through storage removal', async () => {
+      const prepare = jest
+        .fn()
+        .mockResolvedValueOnce({ source: { id: 1 }, target: movie({ id: 1 }), state: 'ready' })
+        .mockResolvedValueOnce({ source: { id: 2 }, target: movie({ id: 2 }), state: 'ready' });
+      const { service, verify, release, releaseClaim } = setup(true, prepare);
+      verify.mockImplementation(async (target: { source: { id: number } }) => {
+        if (target.source.id === 1) throw new WatchOnceRejectedError('Malware found in movie.mkv');
+      });
+
+      await service.create('user', playable, preferences);
+
+      expect(release).toHaveBeenCalledWith(1);
+      expect(releaseClaim).not.toHaveBeenCalled();
     });
 
     it('reports not_found when every prepared source is rejected', async () => {
@@ -1405,13 +1423,15 @@ describe('PlaybackSessionService', () => {
         .fn()
         .mockResolvedValueOnce({ source: { id: 1 }, target: movie({ id: 1 }), state: 'ready' })
         .mockResolvedValueOnce({ source: { id: 2 }, target: movie({ id: 2 }), state: 'ready' });
-      const { service, grants, verify, release } = setup(true, prepare);
+      const { service, grants, verify, release, releaseClaim } = setup(true, prepare);
       verify.mockImplementation(async (target: { source: { id: number } }) => {
         if (target.source.id === 1) throw new ClamAvUnavailableError('ClamAV scan timed out');
       });
 
       const session = await service.create('user', playable, preferences);
 
+      expect(releaseClaim).toHaveBeenCalledWith(movie({ id: 1 }), 'user:user:m:1');
+      expect(releaseClaim).toHaveBeenCalledTimes(1);
       expect(session?.source.id).toBe(2);
       expect(prepare).toHaveBeenNthCalledWith(
         2,
@@ -1434,7 +1454,7 @@ describe('PlaybackSessionService', () => {
             : { source: { id }, target: movie({ id }), state: 'ready' };
         }
       );
-      const { service, grants, verify, release } = setup(true, prepare);
+      const { service, grants, verify, release, releaseClaim } = setup(true, prepare);
       verify.mockRejectedValue(new ClamAvUnavailableError('ClamAV connection refused'));
       const warn = jest.spyOn(logger, 'warn').mockImplementation(() => undefined);
 
@@ -1445,6 +1465,7 @@ describe('PlaybackSessionService', () => {
       expect(prepare).toHaveBeenCalledTimes(3);
       expect(verify.mock.calls.map(([target]) => target.source.id)).toEqual([1, 2, 3]);
       expect(release).not.toHaveBeenCalled();
+      expect(releaseClaim).toHaveBeenCalledTimes(3);
       expect(grants.create).not.toHaveBeenCalled();
       expect(warn).toHaveBeenCalledWith(
         'PlaybackSessionService',

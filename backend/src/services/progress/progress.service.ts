@@ -49,10 +49,10 @@ export class ProgressService {
           new Date()
         );
         if (grant) {
-          // A second live grant for the same playable may still be streaming this file.
+          // A second live grant for the same playable may still be streaming this file,
+          // including one from another profile: storage is global, not per user.
           // Consume the finished grant without releasing storage in that case.
           const shared = await this.grants.hasOtherActiveWatchOnceGrants(
-            userId,
             grant.playableKind,
             grant.playableKey,
             grant.id,

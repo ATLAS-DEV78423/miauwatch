@@ -297,7 +297,6 @@ describe('watch-once completion', () => {
     await service.update('user-1', completed);
 
     expect(grants.hasOtherActiveWatchOnceGrants).toHaveBeenCalledWith(
-      'user-1',
       'movie',
       'm:123',
       7,
@@ -305,6 +304,23 @@ describe('watch-once completion', () => {
     );
     expect(watchOnce.release).not.toHaveBeenCalled();
     expect(grants.deleteById).toHaveBeenCalledWith(7);
+  });
+
+  it('blocks release when another profile has an active grant for the same playable', async () => {
+    const otherProfileGrant = { ...watchOnceGrant(), id: 8, userId: 'user-2' };
+    const { service, grants, watchOnce } = setupCompletionTest(otherProfileGrant);
+    grants.hasOtherActiveWatchOnceGrants.mockResolvedValueOnce(true);
+
+    await service.update('user-1', completed);
+
+    expect(grants.hasOtherActiveWatchOnceGrants).toHaveBeenCalledWith(
+      'movie',
+      'm:123',
+      8,
+      expect.any(Date)
+    );
+    expect(watchOnce.release).not.toHaveBeenCalled();
+    expect(grants.deleteById).toHaveBeenCalledWith(8);
   });
 
   it('releases when the only other grant for the playable has expired', async () => {

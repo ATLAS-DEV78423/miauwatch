@@ -6,6 +6,7 @@ import type { AudioPlaybackService, ProbeResult } from './audio-playback.service
 import { ClamAvUnavailableError, type ClamAvVerdict } from './clamav.service';
 import type { PlaybackTarget } from './playback-target';
 import {
+  MAX_CLAMAV_SCAN_BYTES,
   WatchOnceRejectedError,
   WatchOnceService,
   type WatchOnceServiceOptions,
@@ -31,6 +32,7 @@ const setup = (overrides: Partial<WatchOnceServiceOptions> = {}) => {
   const removeStorageWithResult = jest.fn(
     async (): Promise<StorageRemovalResult> => ({ status: 'removed', bytes: 42 })
   );
+  const releaseClaims = jest.fn(async () => undefined);
   const probeFresh = jest.fn(
     async (): Promise<ProbeResult> => ({ streams: [{ codec_type: 'video' }] })
   );
@@ -46,6 +48,7 @@ const setup = (overrides: Partial<WatchOnceServiceOptions> = {}) => {
       predownload,
       getMediaFiles,
       removeStorageWithResult,
+      releaseClaims,
     } as unknown as MediaLoadClientService,
     audio: { probeFresh, probeFile } as unknown as AudioPlaybackService,
     clamAv: { scan },
@@ -62,6 +65,7 @@ const setup = (overrides: Partial<WatchOnceServiceOptions> = {}) => {
     predownload,
     getMediaFiles,
     removeStorageWithResult,
+    releaseClaims,
     probeFresh,
     probeFile,
     scan,
@@ -81,6 +85,35 @@ describe('WatchOnceService.verify', () => {
     expect(probeFresh).not.toHaveBeenCalled();
     expect(scan).not.toHaveBeenCalled();
     expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it('rejects a file above the scanner size ceiling as a rejection, not an outage', async () => {
+    const { service, getMediaFiles, isFileComplete, probeFresh, scan } = setup();
+    getMediaFiles.mockResolvedValueOnce({
+      storeName: 's',
+      filenameSalt: 'k',
+      pieceLength: 1,
+      files: [{ path: 'movie.mkv', length: MAX_CLAMAV_SCAN_BYTES + 1, offset: 0 }],
+    });
+
+    await expect(service.verify(target)).rejects.toBeInstanceOf(WatchOnceRejectedError);
+    expect(getMediaFiles).toHaveBeenCalledWith(target);
+    expect(isFileComplete).not.toHaveBeenCalled();
+    expect(probeFresh).not.toHaveBeenCalled();
+    expect(scan).not.toHaveBeenCalled();
+  });
+
+  it('accepts a file exactly at the scanner size ceiling', async () => {
+    const { service, getMediaFiles, scan } = setup();
+    getMediaFiles.mockResolvedValueOnce({
+      storeName: 's',
+      filenameSalt: 'k',
+      pieceLength: 1,
+      files: [{ path: 'movie.mkv', length: MAX_CLAMAV_SCAN_BYTES, offset: 0 }],
+    });
+
+    await expect(service.verify(target)).resolves.toBeUndefined();
+    expect(scan).toHaveBeenCalledWith(target);
   });
 
   it('rejects when the file stays incomplete past the timeout', async () => {
@@ -195,6 +228,14 @@ describe('WatchOnceService file claims', () => {
       ownerKey: 'owner-1',
       ttlMs: null,
     });
+  });
+
+  it('releases only the watched claim when a scan cannot complete', async () => {
+    const { service, releaseClaims } = setup();
+
+    await service.releaseClaim(target, 'owner-1');
+
+    expect(releaseClaims).toHaveBeenCalledWith(7, 'owner-1', 'watched');
   });
 
   it('detects a season pack with sibling video files', async () => {

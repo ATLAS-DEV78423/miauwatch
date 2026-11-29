@@ -10,10 +10,13 @@ import type { PlaybackTarget } from './playback-target';
 /** A file that cannot be admitted for watch-once playback; the caller releases and tries another. */
 export class WatchOnceRejectedError extends Error {}
 
+/** clamd caps its size directives at 4 GB and streams at 2 GB; keep scans inside that limit. */
+export const MAX_CLAMAV_SCAN_BYTES = 2_000_000_000;
+
 export interface WatchOnceServiceOptions {
   mediaLoad: Pick<
     MediaLoadClientService,
-    'getMediaFiles' | 'isFileComplete' | 'predownload' | 'removeStorageWithResult'
+    'getMediaFiles' | 'isFileComplete' | 'predownload' | 'releaseClaims' | 'removeStorageWithResult'
   >;
   audio: Pick<AudioPlaybackService, 'probeFresh'>;
   clamAv: Pick<ClamAvService, 'scan'>;
@@ -53,6 +56,11 @@ export class WatchOnceService {
     await this.mediaLoad.predownload(target, claim);
   }
 
+  /** Drop a non-expiring claim when the source was skipped without a scan verdict. */
+  async releaseClaim(target: PlaybackTarget, ownerKey: string): Promise<void> {
+    await this.mediaLoad.releaseClaims(target.source.id, ownerKey, 'watched');
+  }
+
   /** A season pack shares one storage record across several video files; keep it intact. */
   async hasSiblingVideoFiles(sourceId: number): Promise<boolean> {
     const layout = await this.mediaLoad.getMediaFiles({
@@ -67,6 +75,12 @@ export class WatchOnceService {
   async verify(target: PlaybackTarget): Promise<void> {
     if (!isVideoFile(target.filePath))
       throw new WatchOnceRejectedError(`Not a video file: ${target.filePath}`);
+    const layout = await this.mediaLoad.getMediaFiles(target);
+    const file = layout.files.find(entry => entry.path === target.filePath);
+    if (file && file.length > MAX_CLAMAV_SCAN_BYTES)
+      throw new WatchOnceRejectedError(
+        `File exceeds the antivirus scan limit of ${MAX_CLAMAV_SCAN_BYTES} bytes: ${target.filePath}`
+      );
     const deadline = this.now() + this.timeoutMs;
     for (;;) {
       if (this.now() >= deadline) throw new WatchOnceRejectedError('File download timed out.');
