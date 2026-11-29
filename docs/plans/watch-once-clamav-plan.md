@@ -1,6 +1,6 @@
 # Watch-once ClamAV scanning plan
 
-Status: Design agreed; implementation plan pending.
+Status: Implemented.
 
 ## Goal
 
@@ -37,7 +37,7 @@ flowchart TD
 
 ### Components
 
-- `docker-compose.yml`: add a `clamav` service under `profiles: [av]`, exposing clamd on the internal network. Document adding `av` to `COMPOSE_FILE` when enabling watch-once.
+- `docker-compose.yml`: add a `clamav` service under `profiles: [av]`, exposing clamd on the internal network. Document setting `COMPOSE_PROFILES=av` in `.env` when enabling watch-once.
 - Backend config: `CLAMAV_HOST` (default `clamav`), `CLAMAV_PORT` (default `3310`), `CLAMAV_SCAN_TIMEOUT_MS` (default `120000`) following the existing configuration service pattern.
 - `ClamAvService`: opens `openSourceInput(mediaLoad, target, true)` and streams the returned loopback URL into a TCP `zINSTREAM\0` session, chunked with 4-byte big-endian lengths, terminated by a zero-length chunk. Response is read to a NUL byte. No plaintext file is written to disk and no new dependency is added.
 - `WatchOnceService`: run the scan after the ffprobe check in `verify`. `FOUND` throws `WatchOnceRejectedError`; outage or timeout throws a distinct infrastructure error.
