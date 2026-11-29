@@ -106,6 +106,14 @@ describe('ClamAvService', () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 
+  it('treats a limit-exceeded alert as an incomplete scan, not a detection', async () => {
+    const { service, close } = setup(
+      Buffer.from('stream: Heuristics.Limits.Exceeded.MaxFileSize FOUND\0')
+    );
+    await expect(service.scan(target)).rejects.toBeInstanceOf(ClamAvUnavailableError);
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
   it('treats ERROR as an infrastructure failure', async () => {
     const { service, close } = setup(Buffer.from('ERROR\0'));
     await expect(service.scan(target)).rejects.toBeInstanceOf(ClamAvUnavailableError);

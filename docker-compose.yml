@@ -188,6 +188,8 @@ services:
       CLAMD_CONF_StreamMaxLength: '2000000000'
       CLAMD_CONF_MaxFileSize: '2000000000'
       CLAMD_CONF_MaxScanSize: '2000000000'
+      # Report skipped oversize files as an alert instead of silently calling them clean.
+      CLAMD_CONF_AlertExceedsMax: 'yes'
     volumes:
       - clamav_data:/var/lib/clamav
     networks:

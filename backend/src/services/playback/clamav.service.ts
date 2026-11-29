@@ -34,6 +34,10 @@ const connectSocket = (host: string, port: number): Promise<ClamAvSocket> =>
 
 /** clamd answers `stream: OK` / `stream: <signature> FOUND`; older peers answer bare `OK` / `FOUND`. */
 const verdictFromReply = (reply: string): ClamAvVerdict => {
+  // With AlertExceedsMax, clamd reports a skipped oversize file as a heuristic FOUND. It is an
+  // incomplete scan, not an infection: fail closed and keep the file instead of deleting it.
+  if (reply.includes('Heuristics.Limits.Exceeded.'))
+    throw new ClamAvUnavailableError(`Incomplete ClamAV scan: ${reply}`);
   if (reply.includes('FOUND')) return 'found';
   if (reply === 'OK' || reply.endsWith(': OK')) return 'ok';
   throw new ClamAvUnavailableError(`Unexpected ClamAV reply: ${reply}`);
