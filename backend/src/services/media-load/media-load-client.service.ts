@@ -27,6 +27,7 @@ import { ErrorWithStatus } from '@errors/error-with-status.error';
 import type { ConfigurationService } from '@services/configuration/configuration.service';
 import type { PlaybackTarget } from '@services/playback/playback-target';
 import { RemoteService } from '@services/remote/remote-service';
+import { isTorrentFile } from '@utils/torrent-file.util';
 
 /** Contract codes that keep meaning the backend's `ErrorWithStatus` codes. */
 const ENGINE_ERRORS = new Set<string>([
@@ -257,7 +258,10 @@ export class MediaLoadClientService extends RemoteService<typeof mediaLoad> {
     const { file } = await this.engine(() =>
       this.client.sourceMetadataFile({ link, hash, timeoutMs: timeout })
     );
-    return Buffer.from(file, 'base64');
+    const bytes = Buffer.from(file, 'base64');
+    if (!isTorrentFile(bytes))
+      throw new ErrorWithStatus('Media load sent no valid torrent file', 'invalid_torrent_file');
+    return bytes;
   }
 
   predownload(target: PlaybackTarget, claim: ClaimRequest): Promise<boolean> {

@@ -8,12 +8,25 @@ export const playbackConfigurationDefinition = serviceConfiguration({
   name: 'Download',
   description: 'Playback preparation: warmup buffer and video conversion',
   variables: {
-    CONVERT_H265_TO_H264: variable({
-      label: 'Convert H.265 to H.264',
+    VIDEO_CONVERSION: variable({
+      label: 'Video conversion',
       description:
-        'Allow CPU-intensive real-time H.265 video conversion when the client cannot play or remux it. Output is limited to 1080p at 30 fps. Supported clients keep the original video.',
+        'When to convert video a client cannot decode (H.265 it cannot play or remux, 10-bit H.264 such as Hi10P anime releases) to H.264 in real time, at most 1080p and 30 fps. Automatic first plays another source that needs no conversion, when a comparable one is available, and converts only when the server has CPU to spare, at 720p when 1080p does not fit. Unset, it is automatic, or always when the older CONVERT_H265_TO_H264 is on.',
+      options: {
+        auto: 'Automatic: when no other source fits and the CPU has room',
+        always: 'Always, whatever the server load',
+        never: 'Never: another source is played instead, when there is one',
+      },
+      required: false,
+      transform: transforms.enum({ values: ['auto', 'always', 'never'] as const }),
+    }),
+    CONVERT_H265_TO_H264: variable({
+      label: 'Always convert H.265 and 10-bit H.264 (older setting)',
+      description:
+        'Older form of VIDEO_CONVERSION: on means always convert. Used only while VIDEO_CONVERSION is unset.',
       defaultValue: 'false',
       required: false,
+      advanced: true,
       transform: transforms.boolean(),
     }),
     PRELOAD_WARM_TARGET: variable({

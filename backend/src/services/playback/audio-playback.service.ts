@@ -10,6 +10,13 @@ import { FragmentedMp4Timeline } from './fragmented-mp4';
 import type { PlaybackTarget } from './playback-target';
 import { openSourceInput, PROBE_SIZE_BYTES } from './source-input';
 import { collectStderr } from './stderr-tail';
+import {
+  ConversionBudget,
+  conversionPlan,
+  type ConvertedVideo,
+  type VideoConversionMode,
+  type VideoConversionPlan,
+} from './video-conversion';
 
 export interface PlaybackAudioTrack {
   index: number;
@@ -27,6 +34,8 @@ export interface PlaybackDelivery {
   /** `remux`: the file's TV remux (HLS, audio the TV decodes), played natively. */
   mode: 'audio-transcode' | 'direct' | 'remux';
   transcodeVideo?: boolean;
+  /** How the video is converted, with `transcodeVideo`. */
+  videoConversion?: VideoConversionPlan;
   videoCodec?: 'h264' | 'hevc';
   audioCodec: string | null;
   durationSeconds: number;
@@ -127,6 +136,14 @@ export interface ProbeResult {
   streams?: Array<{
     codec_type?: string;
     codec_name?: string;
+    /** Video only: `High 10` and a 10-bit pixel format mark Hi10P H.264, which clients can't decode. */
+    profile?: string;
+    pix_fmt?: string;
+    /** Video only: what a conversion's CPU cost is estimated from. */
+    width?: number;
+    height?: number;
+    r_frame_rate?: string;
+    avg_frame_rate?: string;
     extradata?: string;
     channels?: number;
     tags?: { language?: string; title?: string };
@@ -257,12 +274,21 @@ function hevcCodec(extradata: string | undefined): string | undefined {
   return `hvc1.${profile}.${reversed.toString(16).toUpperCase()}.${header[1] & 32 ? 'H' : 'L'}${header[12]}${constraints.map(byte => `.${byte.toString(16).toUpperCase().padStart(2, '0')}`).join('')}`;
 }
 
+/**
+ * Whether video the client cannot decode may be converted: `true` always, `false` never, or a
+ * function giving the plan for a video, null when the CPU has no room for it now.
+ */
+export type VideoConversionPolicy =
+  | boolean
+  | ((video: ConvertedVideo) => VideoConversionPlan | null);
+
 /** Inspect actual streams and expose selectable audio tracks without changing video. */
 export function deliveryFromProbe(
   probe: ProbeResult,
   preferences: AudioPlaybackPreferences = {},
-  convertHevc = false
+  conversion: VideoConversionPolicy = false
 ): PlaybackDelivery {
+  const convertHevc = conversion !== false;
   const video = probe.streams?.find(stream => stream.codec_type === 'video');
   const audioTracks: PlaybackAudioTrack[] = (probe.streams ?? [])
     .filter(stream => stream.codec_type === 'audio')
@@ -316,12 +342,20 @@ export function deliveryFromProbe(
   }
   let audioCodec = audio?.codec ?? null;
   let compatible = !audio || supported.includes(audioCodec ?? '');
+  // Hi10P (10-bit H.264, common in anime fansubs): no TV or browser decoder plays it, so it is
+  // converted like H.265 or not played at all.
+  const highBitDepthAvc =
+    video.codec_name === 'h264' &&
+    (/1[0-6](?:le|be)$/.test(video.pix_fmt ?? '') ||
+      /^High (?:10|4:2:2|4:4:4)/i.test(video.profile ?? ''));
   const avc = video.extradata?.match(/00000000:\s+([\da-f ]+)/i)?.[1].replace(/\s/g, '');
-  const usableAvc = video.codec_name === 'h264' && !!avc?.startsWith('01') && avc.length >= 8;
+  const usableAvc =
+    video.codec_name === 'h264' && !highBitDepthAvc && !!avc?.startsWith('01') && avc.length >= 8;
   const hevc = video.codec_name === 'hevc' ? hevcCodec(video.extradata) : undefined;
   const copyHevc = !!hevc && preferences.supportedMseVideoCodecs?.includes('hevc');
   const nativeContainer = nativeHevcContainer(probe.format?.format_name);
   const nativeVideo =
+    !highBitDepthAvc &&
     (preferences.supportedVideoCodecs === undefined ||
       preferences.supportedVideoCodecs.includes(video.codec_name ?? '')) &&
     (video.codec_name !== 'hevc' ||
@@ -330,14 +364,25 @@ export function deliveryFromProbe(
         : nativeContainer !== undefined &&
           preferences.nativeHevcContainers.includes(nativeContainer)));
   let videoCodec = usableAvc ? `avc1.${avc!.slice(2, 8)}` : copyHevc ? hevc : undefined;
-  const transcodeVideo =
-    video.codec_name === 'hevc' &&
-    convertHevc &&
-    !copyHevc &&
-    (!nativeVideo ||
-      !compatible ||
-      (defaultAudioTrackIndex !== (audioTracks.find(track => track.isDefault)?.index ?? 0) &&
-        !preferences.nativeAudioTracks));
+  const wantsTranscode =
+    (highBitDepthAvc && convertHevc) ||
+    (video.codec_name === 'hevc' &&
+      convertHevc &&
+      !copyHevc &&
+      (!nativeVideo ||
+        !compatible ||
+        (defaultAudioTrackIndex !== (audioTracks.find(track => track.isDefault)?.index ?? 0) &&
+          !preferences.nativeAudioTracks)));
+  const videoConversion = !wantsTranscode
+    ? undefined
+    : typeof conversion === 'function'
+      ? (conversion(video) ?? undefined)
+      : conversionPlan(video);
+  const transcodeVideo = !!videoConversion;
+  if (wantsTranscode && !videoConversion)
+    throw new AudioConversionRequiredError(
+      'The server has no CPU to spare to convert this video right now.'
+    );
   if (transcodeVideo) videoCodec = 'avc1.640029';
   const containerDefault = audioTracks.find(track => track.isDefault)?.index ?? 0;
   const selectionRequiresConversion =
@@ -383,7 +428,9 @@ export function deliveryFromProbe(
     throw new AudioConversionRequiredError(
       video.codec_name === 'hevc'
         ? 'This client cannot decode H.265 and video conversion is disabled.'
-        : `This client cannot decode ${video.codec_name ?? 'this'} video.`
+        : highBitDepthAvc
+          ? 'This client cannot decode 10-bit H.264 and video conversion is disabled.'
+          : `This client cannot decode ${video.codec_name ?? 'this'} video.`
     );
   if (video.codec_name !== 'h264' && !copyHevc && !transcodeVideo) {
     throw new AudioConversionRequiredError('Audio conversion requires an H.264 video source.');
@@ -396,6 +443,7 @@ export function deliveryFromProbe(
   return {
     mode: 'audio-transcode',
     transcodeVideo,
+    ...(videoConversion ? { videoConversion } : {}),
     videoCodec: transcodeVideo ? 'h264' : video.codec_name === 'hevc' ? 'hevc' : 'h264',
     audioCodec,
     audioTracks,
@@ -411,8 +459,13 @@ export function audioConversionArgs(
   startSeconds: number,
   audioTrackIndex = 0,
   copyAudio = false,
-  videoMode: 'copy' | 'hevc' | 'transcode' = 'copy'
+  videoMode: 'copy' | 'hevc' | 'transcode' = 'copy',
+  conversion: Pick<VideoConversionPlan, 'frameRate' | 'maxHeight' | 'threads'> = {
+    maxHeight: 1080,
+    threads: 1,
+  }
 ): string[] {
+  const maxWidth = conversion.maxHeight === 1080 ? 1920 : 1280;
   return [
     '-nostdin',
     '-v',
@@ -445,9 +498,9 @@ export function audioConversionArgs(
           '-pix_fmt',
           'yuv420p',
           '-vf',
-          'scale=w=min(1920\\,iw):h=min(1080\\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2',
-          '-r',
-          '30',
+          `scale=w=min(${maxWidth}\\,iw):h=min(${conversion.maxHeight}\\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2`,
+          // Only a faster source is slowed: forcing 30 fps would duplicate a film's frames.
+          ...(conversion.frameRate ? ['-r', String(conversion.frameRate)] : []),
           '-profile:v',
           'high',
           '-level:v',
@@ -463,7 +516,7 @@ export function audioConversionArgs(
     '-c:a',
     ...(copyAudio ? ['copy'] : ['aac', '-ac', '2', '-b:a', '192k']),
     '-threads',
-    '1',
+    String(videoMode === 'transcode' ? conversion.threads : 1),
     '-avoid_negative_ts',
     'disabled',
     // delay_moov preserves the original clock; empty_moov would reset every seek to zero.
@@ -480,7 +533,23 @@ interface ConversionJob {
   done: Promise<void>;
 }
 
+/**
+ * When a failed probe is tried again in the background (it reads only the file's header, which
+ * may not be downloaded yet): 6 attempts in all, the first one included.
+ */
+export const PROBE_RETRY_DELAYS_MS = [30_000, 2 * 60_000, 10 * 60_000, 30 * 60_000, 30 * 60_000];
+
+interface ProbeFailure {
+  target: PlaybackTarget;
+  /** Attempts so far. */
+  attempts: number;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
 /** Bounded, disk-free audio conversion over the existing decrypted torrent range reader. */
+/** How long a file's probe is kept in memory. */
+const PROBE_CACHE_MS = 15 * 60_000;
+
 export class AudioPlaybackService {
   private readonly probes = new Map<
     string,
@@ -488,30 +557,52 @@ export class AudioPlaybackService {
   >();
   private readonly jobs = new Map<string, ConversionJob>();
   private readonly processes = new Set<ChildProcess>();
+  /** Files whose probe failed, by `sourceId:filePath`, while they are tried again. */
+  private readonly probeFailures = new Map<string, ProbeFailure>();
+  private readonly probedListeners = new Set<(target: PlaybackTarget) => void>();
   private closed = false;
 
   constructor(
     private readonly mediaLoad: MediaLoadClientService,
     private readonly config?: ConfigService,
-    private readonly store?: Pick<MediaProbeRepository, 'find' | 'save'>
+    private readonly store?: Pick<MediaProbeRepository, 'find' | 'save'>,
+    private readonly budget = new ConversionBudget()
   ) {}
 
+  /** `VIDEO_CONVERSION`; unset, the older `CONVERT_H265_TO_H264=true` means `always`. */
+  videoConversionMode(): VideoConversionMode {
+    const mode = this.config?.get('VIDEO_CONVERSION');
+    if (mode === 'always' || mode === 'auto' || mode === 'never') return mode;
+    return this.config?.get('CONVERT_H265_TO_H264') === true ? 'always' : 'auto';
+  }
+
+  /** Whether video may be converted at all (in `auto`, when the CPU has room). */
   canConvertHevc(): boolean {
-    return this.config?.get('CONVERT_H265_TO_H264') === true;
+    return this.videoConversionMode() !== 'never';
+  }
+
+  /** The conversion policy now; `replacing` is the viewer whose conversion a new one replaces. */
+  private conversionPolicy(replacing?: string): VideoConversionPolicy {
+    const mode = this.videoConversionMode();
+    if (mode === 'never') return false;
+    if (mode === 'always') return true;
+    return video => this.budget.plan(video, replacing);
   }
 
   async inspect(
     target: PlaybackTarget,
     preferences: AudioPlaybackPreferences = {},
     speculative = false,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    /** The viewer whose running conversion this one would replace (a seek). */
+    replacing?: string
   ): Promise<PlaybackDelivery> {
     signal?.throwIfAborted();
     if (this.closed) throw new AudioPlaybackError('Audio playback is shutting down.');
     const cacheKey = `${target.source.id}:${target.filePath}`;
     const cached = this.probes.get(cacheKey);
     if (cached && cached.expires > Date.now())
-      return deliveryFromProbe(await cached.value, preferences, this.canConvertHevc());
+      return deliveryFromProbe(await cached.value, preferences, this.conversionPolicy(replacing));
     if (this.probes.size >= 64) {
       for (const [id, entry] of this.probes)
         if (entry.expires <= Date.now()) this.probes.delete(id);
@@ -527,13 +618,13 @@ export class AudioPlaybackService {
         if (this.probes.get(cacheKey)?.value === value) this.probes.delete(cacheKey);
         throw error;
       });
-    this.probes.set(cacheKey, { expires: Date.now() + 15 * 60_000, value });
+    this.probes.set(cacheKey, { expires: Date.now() + PROBE_CACHE_MS, value });
     const cancelCache = () => {
       if (this.probes.get(cacheKey)?.value === value) this.probes.delete(cacheKey);
     };
     signal?.addEventListener('abort', cancelCache, { once: true });
     try {
-      return deliveryFromProbe(await value, preferences, this.canConvertHevc());
+      return deliveryFromProbe(await value, preferences, this.conversionPolicy(replacing));
     } finally {
       signal?.removeEventListener('abort', cancelCache);
     }
@@ -553,7 +644,7 @@ export class AudioPlaybackService {
       const stored = await this.store?.find(target.source.id, target.filePath).catch(() => null);
       if (stored) result = JSON.parse(stored) as ProbeResult;
     }
-    return result ? deliveryFromProbe(result, preferences, this.canConvertHevc()) : null;
+    return result ? deliveryFromProbe(result, preferences, this.conversionPolicy()) : null;
   }
 
   /** The streams of a file whose probe already finished, in memory or stored; null when unknown. */
@@ -569,6 +660,15 @@ export class AudioPlaybackService {
     return (await this.knownProbe(target)) ?? this.storedOrProbe(target, true, signal);
   }
 
+  /**
+   * Hear of files whose probe failed and then succeeded in the background, so sessions that play
+   * them unprobed can be given their delivery.
+   */
+  onProbed(listener: (target: PlaybackTarget) => void): () => void {
+    this.probedListeners.add(listener);
+    return () => this.probedListeners.delete(listener);
+  }
+
   /** A torrent file never changes, so a stored probe is reused instead of reading it again. */
   private async storedOrProbe(
     target: PlaybackTarget,
@@ -577,11 +677,62 @@ export class AudioPlaybackService {
   ): Promise<ProbeResult> {
     const stored = await this.store?.find(target.source.id, target.filePath).catch(() => null);
     if (stored) return JSON.parse(stored) as ProbeResult;
-    const result = await this.probe(target, speculative, signal);
+    let result: ProbeResult;
+    try {
+      result = await this.probe(target, speculative, signal);
+    } catch (error) {
+      if (!signal?.aborted && !this.closed) this.probeFailed(target);
+      throw error;
+    }
+    // Kept in memory first: storing is best effort, and listeners read the probe right away.
+    this.probes.set(`${target.source.id}:${target.filePath}`, {
+      expires: Date.now() + PROBE_CACHE_MS,
+      value: Promise.resolve(result),
+      result,
+    });
     await this.store
       ?.save(target.source.id, target.filePath, JSON.stringify(result))
       .catch(error => logger.warn('AudioPlaybackService', 'Failed to store media probe', error));
+    this.probeSucceeded(target);
     return result;
+  }
+
+  /** Try a failed probe again later, unless a retry is already waiting. */
+  private probeFailed(target: PlaybackTarget): void {
+    const key = `${target.source.id}:${target.filePath}`;
+    const failure = this.probeFailures.get(key) ?? { target, attempts: 0 };
+    if (failure.timer) return;
+    failure.attempts++;
+    const delay = PROBE_RETRY_DELAYS_MS[failure.attempts - 1];
+    if (delay === undefined) {
+      this.probeFailures.delete(key);
+      logger.warn(
+        'AudioPlaybackService',
+        `Source ${target.source.id}: probing failed ${failure.attempts} times; giving up until it plays again`
+      );
+      return;
+    }
+    failure.timer = setTimeout(() => {
+      failure.timer = undefined;
+      if (this.closed) return;
+      // A failure schedules the next attempt (probeFailed); a success tells the listeners.
+      void this.storedOrProbe(failure.target, true).catch(() => undefined);
+    }, delay);
+    failure.timer.unref?.();
+    this.probeFailures.set(key, failure);
+  }
+
+  private probeSucceeded(target: PlaybackTarget): void {
+    const key = `${target.source.id}:${target.filePath}`;
+    const failure = this.probeFailures.get(key);
+    if (!failure) return;
+    clearTimeout(failure.timer);
+    this.probeFailures.delete(key);
+    logger.info(
+      'AudioPlaybackService',
+      `Source ${target.source.id}: probed after ${failure.attempts} failed attempts`
+    );
+    for (const listener of this.probedListeners) listener(target);
   }
 
   private async probe(
@@ -601,7 +752,7 @@ export class AudioPlaybackService {
           '-show_streams',
           '-show_format',
           '-show_entries',
-          'stream=codec_type,codec_name,channels:stream_tags=language,title:stream_disposition=default,forced,hearing_impaired:chapter=start_time:chapter_tags=title:format=duration,format_name',
+          'stream=codec_type,codec_name,profile,pix_fmt,width,height,r_frame_rate,avg_frame_rate,channels:stream_tags=language,title:stream_disposition=default,forced,hearing_impaired:chapter=start_time:chapter_tags=title:format=duration,format_name',
         ],
         signal,
         input.close
@@ -717,12 +868,18 @@ export class AudioPlaybackService {
     if (transcodeVideo && !this.canConvertHevc())
       throw new AudioPlaybackError('Video conversion is disabled.', 422);
     // Reinspect the source; query parameters cannot enable conversion against server policy.
-    const delivery = await this.inspect(target, {
-      supportedAudioCodecs: ['aac', 'mp3', 'ac3', 'eac3', 'opus', 'flac', 'vorbis'],
-      nativeAudioTracks: true,
-      allowHevc: !transcodeVideo,
-      supportedMseVideoCodecs: transcodeVideo ? ['h264'] : ['h264', 'hevc'],
-    });
+    const delivery = await this.inspect(
+      target,
+      {
+        supportedAudioCodecs: ['aac', 'mp3', 'ac3', 'eac3', 'opus', 'flac', 'vorbis'],
+        nativeAudioTracks: true,
+        allowHevc: !transcodeVideo,
+        supportedMseVideoCodecs: transcodeVideo ? ['h264'] : ['h264', 'hevc'],
+      },
+      false,
+      undefined,
+      owner
+    );
     if (
       !Number.isFinite(startSeconds) ||
       startSeconds < 0 ||
@@ -761,9 +918,11 @@ export class AudioPlaybackService {
     let killTimeout: ReturnType<typeof setTimeout> | undefined;
     let preparationTimeout: ReturnType<typeof setTimeout> | undefined;
     let cleaning: Promise<void> | undefined;
+    let releaseCpu: (() => void) | undefined;
     const cleanup = (): Promise<void> =>
       (cleaning ??= (async () => {
         signal.removeEventListener('abort', abort);
+        releaseCpu?.();
         stages?.stop();
         if (expiry) clearTimeout(expiry);
         if (preparationTimeout) clearTimeout(preparationTimeout);
@@ -799,6 +958,25 @@ export class AudioPlaybackService {
       );
       if (controller.signal.aborted)
         throw new AudioPlaybackError('Audio preparation was cancelled.');
+      // The conversion is planned again from the probed video and counted in one step (no await
+      // between), so two streams starting at once can't both take the same spare CPU; a plan that
+      // no longer fits at 1080p may still fit at 720p.
+      let conversion = delivery.videoConversion;
+      if (conversion && this.videoConversionMode() === 'auto') {
+        const video = (await this.knownProbe(target))?.streams?.find(
+          stream => stream.codec_type === 'video'
+        );
+        // A seek may have replaced this job meanwhile: nothing is reserved or started for it.
+        if (controller.signal.aborted)
+          throw new AudioPlaybackError('Audio preparation was cancelled.');
+        const plan = video ? this.budget.plan(video, owner) : null;
+        if (!plan)
+          throw new AudioConversionRequiredError(
+            'The server has no CPU to spare to convert this video right now.'
+          );
+        conversion = plan;
+      }
+      if (conversion) releaseCpu = this.budget.reserve(owner, conversion.cores);
       const spawnStartedAt = performance.now();
       child = spawn(
         'ffmpeg',
@@ -807,7 +985,8 @@ export class AudioPlaybackService {
           startSeconds,
           selectedAudioTrack,
           copyAudio,
-          delivery.transcodeVideo ? 'transcode' : delivery.videoCodec === 'hevc' ? 'hevc' : 'copy'
+          delivery.transcodeVideo ? 'transcode' : delivery.videoCodec === 'hevc' ? 'hevc' : 'copy',
+          conversion
         ),
         {
           stdio: ['ignore', 'pipe', 'pipe'],
@@ -922,6 +1101,8 @@ export class AudioPlaybackService {
     this.closed = true;
     for (const job of this.jobs.values()) job.controller.abort();
     for (const child of this.processes) child.kill('SIGKILL');
+    for (const failure of this.probeFailures.values()) clearTimeout(failure.timer);
+    this.probeFailures.clear();
     await Promise.all([...this.jobs.values()].map(job => job.done));
     this.probes.clear();
   }

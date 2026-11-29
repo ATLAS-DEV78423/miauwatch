@@ -417,7 +417,13 @@ export class SourceService {
     const chosen = metadata.streamFile;
     if (chosen?.season !== seasonNumber || chosen.episode !== episodeNumber) return null;
     const path = this.torrentFileLists.get(metadata)?.[chosen.index];
-    return path ? matchChosenFile(path, seasonNumber, episodeNumber, allowCombined, titles) : null;
+    return path
+      ? matchChosenFile(path, seasonNumber, episodeNumber, allowCombined, {
+          ...titles,
+          special: titles.special ?? metadata.specialNames,
+          anime: titles.anime ?? metadata.animeTitles,
+        })
+      : null;
   }
 
   /** Search once per show, then associate exact torrent files with catalog episodes. */
@@ -438,10 +444,21 @@ export class SourceService {
     airDate?: string | null;
     /** Look for releases in this language (ISO 639-1) too, whatever is stored already. */
     language?: string;
+    /**
+     * The releases the caller may keep: files are resolved only for these, and matches of the
+     * others alone don't stop that (they are still linked).
+     */
+    acceptSource?: (source: ContentSource) => boolean;
   }): Promise<EpisodeSource[]> {
     if (!this.isEpisodeWithinLeakTolerance(episode.airDate)) return [];
     const existing = await this.episodeSourceRepository.findByEpisodeId(episode.episodeId);
-    const single = existing.filter(association => association.matchKind === 'single');
+    // Only matches the caller may keep stop a search.
+    const single = existing.filter(
+      association =>
+        association.matchKind === 'single' &&
+        (!episode.acceptSource ||
+          (!!association.source && episode.acceptSource(association.source)))
+    );
     // Matches with a live swarm are enough. Weak ones are searched again now and then: a provider
     // enabled since (or newer releases) may have a better copy. So are ones stored before release
     // languages were recorded: the search records them, and selection needs them.
@@ -468,6 +485,7 @@ export class SourceService {
       episodeNumber: episode.providerEpisodeNumber ?? episode.episodeNumber,
     };
     const releases = await this.getTVReleases(searched, episode.language);
+    const accepted = (release: TVRelease) => episode.acceptSource?.(release.source) ?? true;
     const titles: EpisodeTitles = { episode: episode.episodeTitle, show: episode.showTitle };
     const associate = (allowCombined: boolean) =>
       releases.flatMap(release => {
@@ -489,10 +507,12 @@ export class SourceService {
         return match ? [{ release, match }] : [];
       });
     let matches = associate(false);
-    if (!matches.length) {
+    if (!matches.some(({ release }) => accepted(release))) {
       const metadataCandidates = releases
-        .filter(release =>
-          mayContainEpisode(release.metadata, searched.seasonNumber, searched.episodeNumber)
+        .filter(
+          release =>
+            accepted(release) &&
+            mayContainEpisode(release.metadata, searched.seasonNumber, searched.episodeNumber)
         )
         .sort((left, right) => {
           const exact = (release: TVRelease) =>
@@ -564,7 +584,8 @@ export class SourceService {
       await Promise.all(metadataCandidates.map(resolveFiles));
       matches = associate(false);
     }
-    if (!matches.length) matches = associate(true);
+    // No match the caller may keep: combined files may hold one (the others' matches stay).
+    if (!matches.some(({ release }) => accepted(release))) matches = associate(true);
 
     for (const { release, match } of matches) {
       await this.episodeSourceRepository.associate(
@@ -638,6 +659,7 @@ export class SourceService {
       showYear?: number | null;
       seasonNumber: number;
       episodeNumber: number;
+      episodeTitle?: string | null;
       airDate?: string | null;
     },
     language?: string
@@ -663,6 +685,7 @@ export class SourceService {
           season: episode.seasonNumber,
           episode: episode.episodeNumber,
           airDate: episode.airDate,
+          ...(episode.episodeTitle ? { episodeTitle: episode.episodeTitle } : {}),
           purpose: 'interactive',
           ...(language ? searchScope([], language) : {}),
         },

@@ -1,6 +1,8 @@
 import { backfillMediaVariants } from './backfill-media-variants.migration';
 import { backfillSourceVideoVerdicts } from './backfill-source-video-verdicts.migration';
 import { backfillStreamingScores } from './backfill-streaming-scores.migration';
+import { clearBrokenTorrentFiles } from './clear-broken-torrent-files.migration';
+import { dropOtherWorkLinks } from './drop-other-work-links.migration';
 import { dropSpecialEpisodeFiles } from './drop-special-episode-files.migration';
 import { dropUntitledSpecialLinks } from './drop-untitled-special-links.migration';
 import { encryptSensitiveColumns } from './encrypt-sensitive-columns.migration';
@@ -25,4 +27,6 @@ export const migrations: readonly Migration[] = [
   rescoreUnseededSources,
   dropSpecialEpisodeFiles,
   dropUntitledSpecialLinks,
+  clearBrokenTorrentFiles,
+  dropOtherWorkLinks,
 ];

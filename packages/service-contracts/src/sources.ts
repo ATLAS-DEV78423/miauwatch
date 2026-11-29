@@ -29,6 +29,11 @@ export interface SourceSearchRequest {
   season?: number;
   episode?: number;
   airDate?: string | null;
+  /**
+   * The catalog's episode name (since 1.5). Specials (season 0) are numbered differently by
+   * TMDB, IMDb and the anime databases, so the sources service matches them by title.
+   */
+  episodeTitle?: string | null;
   purpose: 'interactive' | 'background';
   /** Providers already known to have nothing; the planner skips them unless stale. */
   skipProviders?: string[];
@@ -39,7 +44,7 @@ export interface SourceSearchRequest {
    */
   language?: string;
 }
-export type MatchedBy = 'imdb' | 'tmdb' | 'tvdb' | 'anidb' | 'anilist' | 'title';
+export type MatchedBy = 'imdb' | 'tmdb' | 'tvdb' | 'anidb' | 'anilist' | 'kitsu' | 'title';
 export type Accuracy = 'high' | 'medium' | 'low';
 export interface SourceCandidate {
   hash: string; // lowercase 40-hex (v1) or 64-hex (v2), validated
@@ -71,6 +76,18 @@ export interface SourceCandidate {
    * first episode (`{episode: 31}`, no season).
    */
   episodeAliases?: { season?: number; episode: number }[];
+  /**
+   * Season 0 (since 1.5): what the anime databases call the special searched for, which its
+   * files may be named by instead of the catalog's title ("Aizome Kaori-hen 01" for TMDB's
+   * "A Heart Without Love Does Not Smoke").
+   */
+  specialNames?: SpecialNames;
+  /**
+   * An anime episode's other names for the show and season (since 1.5): the anime databases'
+   * titles ("Gintama'", "Gin Tama"). A file naming a title that is none of these nor the
+   * catalog's is another work (a spin-off, a special).
+   */
+  animeTitles?: string[];
   files?: string[];
   /**
    * The file a stream addon chose for one episode: its index in the torrent's file list. It
@@ -80,6 +97,17 @@ export interface SourceCandidate {
   /** Opaque id the service resolves in torrentFile(); never a raw URL to the backend. */
   fileRef?: string;
   trailerCode?: string; // only some indexers give one
+}
+/** The anime side's names for a TMDB special (see `SourceCandidate.specialNames`). */
+export interface SpecialNames {
+  /** The special's own titles (its episode's): a file naming one of them is the special. */
+  titles: string[];
+  /**
+   * The entry of its own the special is (an OVA or special with its own AniList/Kitsu entry).
+   * A file naming the entry is the special when the entry has one episode, or when it also
+   * gives the special's `number` within it.
+   */
+  entry?: { titles: string[]; episodes: number; number?: number };
 }
 export type SourceSearchItem =
   | { type: 'candidate'; candidate: SourceCandidate }
@@ -203,7 +231,7 @@ export interface CardigannCatalog {
   sync: CardigannSyncStatus;
 }
 
-export const sources = contract('sources', '1.4', {
+export const sources = contract('sources', '1.5', {
   search: stream<SourceSearchRequest, SourceSearchItem, 'vpn_required'>(),
   /** Bytes of the .torrent (base64), or null. Tries fileRef → itorrents → torrage. */
   torrentFile: call<{ hash: string; fileRef?: string }, string | null, 'vpn_required'>(),

@@ -124,7 +124,7 @@ it('reads install links in every form addons publish them', () => {
 it('offers movie and series search only for addons that stream by IMDb id', () => {
   expect(capsOf(parseManifest(TORRENT_ADDON))).toEqual({
     movie: ['imdbid'],
-    tv: ['imdbid', 'season', 'ep'],
+    tv: ['imdbid', 'season', 'ep', 'idEp'],
     anime: [],
   });
   // A plain "stream" resource inherits the manifest's types and prefixes.
@@ -170,6 +170,33 @@ it('offers movie and series search only for addons that stream by IMDb id', () =
       })
     )
   ).toEqual({ movie: [], tv: [], anime: [] });
+  // A prefix naming some Kitsu ids still takes Kitsu queries.
+  const kitsuOnly = (idPrefixes: string[]) =>
+    capsOf(
+      parseManifest({
+        id: 'k',
+        name: 'Kitsu',
+        types: ['series', 'anime'],
+        resources: [
+          { name: 'stream', types: ['series', 'anime'], idPrefixes: ['tt', ...idPrefixes] },
+        ],
+      })
+    ).tv;
+  expect(kitsuOnly(['kitsu:86'])).toContain('kitsuId');
+  expect(kitsuOnly(['kitsu'])).toContain('kitsuId');
+  expect(kitsuOnly(['mal:'])).not.toContain('kitsuId');
+  // An addon of Kitsu ids alone: Kitsu queries, with the episode's routing for series.
+  expect(
+    capsOf(
+      parseManifest({
+        id: 'ko',
+        name: 'Kitsu only',
+        types: ['anime'],
+        idPrefixes: ['kitsu:'],
+        resources: ['stream'],
+      })
+    )
+  ).toEqual({ movie: ['kitsuId'], tv: ['kitsuId', 'season', 'ep', 'idEp'], anime: [] });
   // A prefix narrower than `tt` still serves some IMDb ids.
   expect(
     capsOf(
@@ -335,7 +362,7 @@ it('adds an addon from its install link and keeps the link secret', async () => 
     kind: 'stremio',
     enabled: false,
     repositoryId: 'local:user',
-    caps: { movie: ['imdbid'], tv: ['imdbid', 'season', 'ep'], anime: [] },
+    caps: { movie: ['imdbid'], tv: ['imdbid', 'season', 'ep', 'idEp'], anime: [] },
     settings: { manifestUrl: '••••' },
   });
   await rejectsWith(
@@ -515,7 +542,7 @@ it('accepts series prefixes reaching into episode ids and checks the episode id 
   };
   expect(capsOf(parseManifest(seriesAddon))).toEqual({
     movie: [],
-    tv: ['imdbid', 'season', 'ep'],
+    tv: ['imdbid', 'season', 'ep', 'idEp'],
     anime: [],
   });
   // Movies keep plain IMDb-id prefixes.
@@ -537,4 +564,51 @@ it('accepts series prefixes reaching into episode ids and checks the episode id 
   await provider.search({ kind: 'tv', imdbid: 'tt0000002', season: 2, ep: 1 }, ctx(client));
   await provider.search({ kind: 'tv', imdbid: 'tt0000002', season: 3, ep: 4 }, ctx(client));
   expect(requests).toEqual(['/manifest.json', '/stream/series/tt0000002:3:4.json']);
+});
+
+it('asks an addon accepting Kitsu ids by Kitsu entry, numbering results as requested', async () => {
+  const kitsuAddon = {
+    ...TORRENT_ADDON,
+    types: ['movie', 'series', 'anime'],
+    resources: [
+      { name: 'stream', types: ['movie', 'series', 'anime'], idPrefixes: ['tt', 'kitsu'] },
+    ],
+  };
+  expect(capsOf(parseManifest(kitsuAddon))).toEqual({
+    movie: ['imdbid', 'kitsuId'],
+    tv: ['imdbid', 'season', 'ep', 'idEp', 'kitsuId'],
+    anime: [],
+  });
+  const requests: string[] = [];
+  const client = http(url => {
+    requests.push(url.pathname);
+    return url.pathname.endsWith('/manifest.json') ? json(kitsuAddon) : json(STREAMS);
+  });
+  const provider = new StremioProvider('stremio-k', 'K', 'https://addon.example/manifest.json');
+  await provider.prepare(ctx(client));
+  // TMDB's special 6 is the Kitsu entry's episode 1; results carry TMDB's numbering.
+  const special = await provider.search(
+    { kind: 'tv', kitsuId: 8627, idEp: 1, imdbid: 'tt0000002', season: 0, ep: 6 },
+    ctx(client)
+  );
+  expect(special.results[0]?.streamFile).toEqual({ season: 0, episode: 6, index: 0 });
+  await provider.search({ kind: 'movie', kitsuId: 4989 }, ctx(client));
+  // IMDb's own number for a special.
+  await provider.search(
+    { kind: 'tv', imdbid: 'tt0000002', season: 0, ep: 3, idEp: 21 },
+    ctx(client)
+  );
+  expect(requests).toEqual([
+    '/manifest.json',
+    '/stream/anime/kitsu:8627:1.json',
+    '/stream/anime/kitsu:4989.json',
+    '/stream/series/tt0000002:0:21.json',
+  ]);
+  // An addon without the prefix is not asked by Kitsu id.
+  const imdbOnly = new StremioProvider('stremio-i', 'I', 'https://addon.example/manifest.json');
+  await imdbOnly.prepare(ctx(http(() => json(TORRENT_ADDON))));
+  expect(capsOf(parseManifest(TORRENT_ADDON)).tv).not.toContain('kitsuId');
+  expect(
+    await imdbOnly.search({ kind: 'tv', kitsuId: 8627, idEp: 1, season: 0, ep: 6 }, ctx(client))
+  ).toEqual({ results: [], hasMore: false });
 });

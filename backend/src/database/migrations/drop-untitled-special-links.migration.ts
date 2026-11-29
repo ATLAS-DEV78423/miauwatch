@@ -52,13 +52,13 @@ export const dropUntitledSpecialLinks: Migration = async ({ db, logger }) => {
   logger.info('Migrations', `Removed ${untitled.length} special links lacking their title`);
 };
 
-interface Release {
+export interface Release {
   name: string | null;
   /** The torrent's video files; null without a torrent file. */
   videoFiles: number | null;
 }
 
-async function loadRelease(
+export async function loadRelease(
   repository: Repository<ContentSource>,
   sourceId: number
 ): Promise<Release> {

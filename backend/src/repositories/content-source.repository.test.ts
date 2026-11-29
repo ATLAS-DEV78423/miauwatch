@@ -108,11 +108,22 @@ describe('ContentSourceRepository', () => {
   it('keeps a resolved torrent file when the provider reports the source again', async () => {
     const { repository } = await setupTest();
     const stored = await repository.upsertByHash(sourceInput());
-    await repository.updateSourceFile(stored.id, Buffer.from('torrent-file'));
+    const torrent = 'd8:announce3:url4:infod4:name1:aee';
+    await repository.updateSourceFile(stored.id, Buffer.from(torrent));
 
     const refreshed = await repository.upsertByHash(sourceInput({ broadcasters: 50 }));
 
-    expect(refreshed.file?.toString()).toBe('torrent-file');
+    expect(refreshed.file?.toString()).toBe(torrent);
+  });
+
+  it('never stores bytes that are no torrent file, keeping the magnet link', async () => {
+    const { repository } = await setupTest();
+    const stored = await repository.upsertByHash(sourceInput());
+    await repository.updateSourceFile(stored.id, Buffer.from('100,56,58,97', 'base64'));
+
+    const after = await repository.findById(stored.id);
+    expect(after?.file).toBeUndefined();
+    expect(after?.magnetLink).toBe(stored.magnetLink);
   });
 
   it('links one source to several movies without duplicating it', async () => {

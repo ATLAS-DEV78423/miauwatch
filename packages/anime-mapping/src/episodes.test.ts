@@ -20,7 +20,15 @@ const entry = (
   const episodes: NonNullable<AniZip['episodes']> = {};
   for (let n = 1; n <= count; n++) episodes[String(n)] = { airDate: date(firstDay + (n - 1) * 7) };
   return toEntry(
-    { anilistId, anidbId: null, type: 'TV', tmdbSeason: 1, tvdbSeason: 1, ...overrides },
+    {
+      anilistId,
+      anidbId: null,
+      type: 'TV',
+      tmdbSeason: 1,
+      tvdbSeason: 1,
+      kitsuId: null,
+      ...overrides,
+    },
     { titles: title ? { en: title } : {}, episodes }
   );
 };

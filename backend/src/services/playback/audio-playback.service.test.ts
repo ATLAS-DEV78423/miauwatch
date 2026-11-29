@@ -72,6 +72,31 @@ describe('audio playback delivery', () => {
     expect(() => deliveryFromProbe(setupTest('ac3', 'hevc'))).toThrow('H.264');
   });
 
+  it('never plays 10-bit H.264 as it is: converts it when allowed, refuses it otherwise', () => {
+    const hi10 = (pixFmt?: string, profile?: string) => ({
+      format: { duration: '1968.9' },
+      streams: [
+        {
+          codec_type: 'video',
+          codec_name: 'h264',
+          profile,
+          pix_fmt: pixFmt,
+          extradata: '\n00000000: 016e 001e ffe1 00ab',
+        },
+        { codec_type: 'audio', codec_name: 'aac' },
+      ],
+    });
+    expect(() => deliveryFromProbe(hi10('yuv420p10le', 'High 10'))).toThrow('10-bit H.264');
+    expect(() => deliveryFromProbe(hi10(undefined, 'High 10'))).toThrow('10-bit H.264');
+    expect(deliveryFromProbe(hi10('yuv420p10le', 'High 10'), {}, true)).toMatchObject({
+      mode: 'audio-transcode',
+      transcodeVideo: true,
+      videoCodec: 'h264',
+      mimeType: 'video/mp4; codecs="avc1.640029, mp4a.40.2"',
+    });
+    expect(deliveryFromProbe(hi10('yuv420p', 'High')).mode).toBe('direct');
+  });
+
   const hevcProbe = (audioCodec = 'ac3', formatName?: string) => ({
     ...setupTest(audioCodec, 'hevc'),
     format: { duration: '120.5', format_name: formatName },
@@ -126,6 +151,56 @@ describe('audio playback delivery', () => {
     expect(args.slice(args.indexOf('-c:a'), args.indexOf('-c:a') + 2)).toEqual(['-c:a', 'copy']);
   });
 
+  it('converts as the CPU allows: at the plan it gives, or not at all when it has no room', () => {
+    const plan = { maxHeight: 720 as const, threads: 1, cores: 0.7 };
+    expect(deliveryFromProbe(hevcProbe('aac'), { allowHevc: false }, () => plan)).toMatchObject({
+      mode: 'audio-transcode',
+      transcodeVideo: true,
+      videoConversion: plan,
+    });
+    expect(() => deliveryFromProbe(hevcProbe('aac'), { allowHevc: false }, () => null)).toThrow(
+      'no CPU to spare'
+    );
+    // Video that plays as it is never asks the CPU.
+    const policy = jest.fn(() => plan);
+    expect(deliveryFromProbe(hevcProbe('aac'), { allowHevc: true }, policy).mode).toBe('direct');
+    expect(policy).not.toHaveBeenCalled();
+  });
+
+  it('converts to the planned size, frame rate and threads', () => {
+    const at = (args: string[], flag: string) => args[args.indexOf(flag) + 1];
+    const full = audioConversionArgs('http://localhost/input', 0, 0, false, 'transcode', {
+      maxHeight: 1080,
+      threads: 2,
+    });
+    expect(at(full, '-vf')).toContain('min(1920\\,iw):h=min(1080\\,ih)');
+    expect(full).not.toContain('-r');
+    expect(at(full, '-threads')).toBe('2');
+    const smaller = audioConversionArgs('http://localhost/input', 0, 0, false, 'transcode', {
+      maxHeight: 720,
+      frameRate: 30,
+      threads: 1,
+    });
+    expect(at(smaller, '-vf')).toContain('min(1280\\,iw):h=min(720\\,ih)');
+    expect(at(smaller, '-r')).toBe('30');
+    // Copied video keeps one thread, whatever the plan.
+    expect(at(audioConversionArgs('http://localhost/input', 0), '-threads')).toBe('1');
+  });
+
+  it('reads VIDEO_CONVERSION, and the older CONVERT_H265_TO_H264 while it is unset', () => {
+    const mode = (values: Record<string, unknown>) =>
+      new AudioPlaybackService(
+        {} as never,
+        {
+          get: (key: string) => values[key],
+        } as never
+      ).videoConversionMode();
+    expect(mode({})).toBe('auto');
+    expect(mode({ CONVERT_H265_TO_H264: true })).toBe('always');
+    expect(mode({ VIDEO_CONVERSION: 'never', CONVERT_H265_TO_H264: true })).toBe('never');
+    expect(mode({ VIDEO_CONVERSION: 'auto' })).toBe('auto');
+  });
+
   it('uses the probed container when deciding whether native HEVC is supported', () => {
     const preferences = {
       allowHevc: true,
@@ -153,7 +228,10 @@ describe('audio playback delivery', () => {
   });
 
   it('rejects attempts to enable video conversion through a stream URL when disabled', async () => {
-    const service = new AudioPlaybackService({} as never, { get: () => false } as never);
+    const service = new AudioPlaybackService(
+      {} as never,
+      { get: (key: string) => (key === 'VIDEO_CONVERSION' ? 'never' : false) } as never
+    );
     await expect(
       service.stream(
         {} as never,
@@ -513,5 +591,62 @@ describe('stream stages', () => {
     cancelled.stop();
     jest.advanceTimersByTime(1000);
     expect(told).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('probes that fail', () => {
+  const target = { source: { id: 7 }, filePath: 'special.mkv' } as never;
+
+  afterEach(() => jest.useRealTimers());
+
+  it('are tried again in the background, and the listeners told once one succeeds', async () => {
+    jest.useFakeTimers();
+    const store = { find: jest.fn(async () => null), save: jest.fn(async () => undefined) };
+    const service = new AudioPlaybackService({} as never, undefined, store);
+    const probe = jest
+      .fn()
+      .mockRejectedValueOnce(new AudioPlaybackError('timed out'))
+      .mockRejectedValueOnce(new AudioPlaybackError('timed out'))
+      .mockResolvedValueOnce({ format: { duration: '60' }, streams: [] });
+    Object.assign(service, { probe });
+    const probed = jest.fn();
+    service.onProbed(probed);
+
+    await expect(service.probeFile(target)).rejects.toThrow('timed out');
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(probe).toHaveBeenCalledTimes(2);
+    expect(probed).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(2 * 60_000);
+    expect(probe).toHaveBeenCalledTimes(3);
+    expect(store.save).toHaveBeenCalledTimes(1);
+    expect(probed).toHaveBeenCalledWith(target);
+    await jest.advanceTimersByTimeAsync(60 * 60_000);
+    expect(probe).toHaveBeenCalledTimes(3);
+    await service.close();
+  });
+
+  it('are given up after six attempts', async () => {
+    jest.useFakeTimers();
+    const service = new AudioPlaybackService({} as never);
+    const probe = jest.fn().mockRejectedValue(new AudioPlaybackError('timed out'));
+    Object.assign(service, { probe });
+    await expect(service.probeFile(target)).rejects.toThrow('timed out');
+    await jest.advanceTimersByTimeAsync(24 * 60 * 60_000);
+    expect(probe).toHaveBeenCalledTimes(6);
+    await service.close();
+  });
+
+  it('another failure meanwhile does not hurry the retry', async () => {
+    jest.useFakeTimers();
+    const service = new AudioPlaybackService({} as never);
+    const probe = jest.fn().mockRejectedValue(new AudioPlaybackError('timed out'));
+    Object.assign(service, { probe });
+    await expect(service.probeFile(target)).rejects.toThrow('timed out');
+    await expect(service.probeFile(target)).rejects.toThrow('timed out');
+    await jest.advanceTimersByTimeAsync(29_000);
+    expect(probe).toHaveBeenCalledTimes(2);
+    await jest.advanceTimersByTimeAsync(1_000);
+    expect(probe).toHaveBeenCalledTimes(3);
+    await service.close();
   });
 });

@@ -14,6 +14,12 @@ export interface AnimeRelease {
   extra: boolean;
   /** A year in brackets: "Jujutsu Kaisen (2023) - 02" names the season that aired then. */
   year?: number;
+  /**
+   * The name before its episode marker, without brackets and technical notes ("Gintama -
+   * 3-nen Z-gumi Ginpachi-sensei" of "… - 03v2 (1080p)"): the work it names. Unset when the
+   * name gives no episode.
+   */
+  lead?: string;
 }
 
 const ORDINALS: Record<string, number> = {
@@ -37,7 +43,7 @@ const TECHNICAL =
  * 100", "86", "Kaiju No. 8") is not taken for an episode.
  */
 export function parseAnimeRelease(name: string, titles: readonly string[] = []): AnimeRelease {
-  const base = name.replace(/\.(?:mkv|mp4|avi|webm|m4v)$/i, '');
+  const base = name.replace(/\.(?:mkv|mp4|avi|webm|m4v|ts)$/i, '');
   const pairs = [...base.matchAll(/\bS(\d{1,2})[ ._-]?E(\d{1,4})(?!\d)/gi)].map(m => ({
     season: Number(m[1]),
     episode: Number(m[2]),
@@ -45,7 +51,11 @@ export function parseAnimeRelease(name: string, titles: readonly string[] = []):
   // Group tags, checksums and technical notes in brackets say nothing about the episode,
   // except a bracketed range ("[01-12]") which is read before they go.
   const bracketRange = base.match(/[[(]\s*(\d{1,4})\s*[-~]\s*(\d{1,4})\s*[\])]/);
-  let stripped = base;
+  // A bracketed episode marker ("[S01E01]") is kept, unbracketed, to end the lead at.
+  let stripped = base.replace(
+    /[[(]\s*(S\d{1,2}[ ._-]?E\d{1,4}(?:[ ._-]?E?\d{1,4})?)\s*[\])]/gi,
+    ' $1 '
+  );
   // Innermost first, so nested notes ("(Episodes 3,4 (Fixed),12)") go entirely.
   for (let previous = ''; previous !== stripped; ) {
     previous = stripped;
@@ -95,9 +105,24 @@ export function parseAnimeRelease(name: string, titles: readonly string[] = []):
         ? undefined
         : num(rest.match(/(?:^|\s)(\d{1,4})(?:v\d)?$/))));
   const year = num(base.match(/[[(]((?:19|20)\d{2})[\])]/));
+  const markers = [
+    /\bS\d{1,2}[ ._-]?E\d{1,4}/i,
+    /\s-\s(?:ep(?:isode)?\.? ?)?\d{1,4}(?:v\d)?(?:\s|$)/i,
+    /\b(?:ep(?:isode)?|e)\.? ?\d{1,4}(?:v\d)?\b/i,
+    /#\d{1,4}\b/,
+    /(?<![\p{L}\d.])\d{1,4} ?[-~] ?\d{1,4}(?:\s|$)/u,
+    /(?:^|\s)\d{1,4}(?:v\d)?$/,
+  ]
+    .map(marker => text.search(marker))
+    .filter(index => index >= 0);
+  const lead =
+    episode !== undefined || range || pairs.length
+      ? text.slice(0, markers.length ? Math.min(...markers) : text.length).trim()
+      : undefined;
   return {
     season,
     year,
+    ...(lead !== undefined ? { lead } : {}),
     pairs,
     episode,
     range,
@@ -141,4 +166,106 @@ function seasonOf(text: string): number | undefined {
 
 function num(match: RegExpMatchArray | null): number | undefined {
   return match ? Number(match[1]) : undefined;
+}
+
+/** Words a release name carries beside the work's title, which name no other work. */
+const RELEASE_WORDS = new Set([
+  'a',
+  'and',
+  'audio',
+  'batch',
+  'bd',
+  'bdrip',
+  'complete',
+  'cour',
+  'dub',
+  'dubbed',
+  'dual',
+  'dvd',
+  'e',
+  'eng',
+  'english',
+  'ep',
+  'episode',
+  'episodes',
+  'esp',
+  'fhd',
+  'fre',
+  'ger',
+  'hd',
+  'ita',
+  'jap',
+  'japanese',
+  'jpn',
+  'multi',
+  'no',
+  'of',
+  'part',
+  'raw',
+  'raws',
+  'remastered',
+  'rus',
+  's',
+  'sd',
+  'season',
+  'spa',
+  'sub',
+  'subbed',
+  'subs',
+  'the',
+  'tv',
+  'uhd',
+  'uncensored',
+  'uncut',
+  'vol',
+  'vostfr',
+  'web',
+  'webrip',
+]);
+
+const leadWords = (text: string) =>
+  text
+    .normalize('NFKD')
+    .replace(/\p{M}/gu, '')
+    .toLowerCase()
+    .replace(/['’`]/g, '')
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean);
+
+/**
+ * Whether a release's `lead` names a work other than `titles`: a word that is none of the
+ * titles' (as words or run together), nor a number, season marker or release tag. "Gintama -
+ * 3-nen Z-gumi Ginpachi-sensei" names another work than "Gintama"; "Gintama 2nd Season",
+ * "Gin Tama" (for "Gintama"), "Gintama ITA" and "銀魂" do not.
+ */
+export function namesOtherTitle(lead: string | undefined, titles: readonly string[]): boolean {
+  if (!lead) return false;
+  // Runs of a title's words, together: a run of the lead's words spelling one, apart or run
+  // together ("Gin Tama", "AttackOn Titan"), is the title's.
+  const runs = new Set<string>();
+  for (const title of titles) {
+    const words = leadWords(title);
+    for (let from = 0; from < words.length; from++)
+      for (let to = from + 1; to <= words.length; to++) runs.add(words.slice(from, to).join(''));
+  }
+  const all = leadWords(lead);
+  const covered = all.map(() => false);
+  for (let from = 0; from < all.length; from++)
+    for (let to = all.length; to > from; to--)
+      if (runs.has(all.slice(from, to).join(''))) {
+        covered.fill(true, from, to);
+        break;
+      }
+  // Only Latin-script words count: the titles known are romaji and English, and a name in
+  // Japanese or Cyrillic ("銀魂 - 01") is the show's as often as not.
+  const words = all.filter(
+    (word, index) =>
+      /[a-z]/.test(word) &&
+      !covered[index] &&
+      !RELEASE_WORDS.has(word) &&
+      !/^\d+(?:st|nd|rd|th)?$/.test(word) &&
+      !/^s\d{1,2}$/.test(word) &&
+      !/^(?:ii|iii|iv|v|vi)$/.test(word)
+  );
+  return words.length > 0;
 }

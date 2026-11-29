@@ -1,4 +1,4 @@
-import { parseAnimeRelease } from './anime-release';
+import { namesOtherTitle, parseAnimeRelease } from './anime-release';
 
 describe('parseAnimeRelease', () => {
   it.each([
@@ -106,5 +106,60 @@ describe('parseAnimeRelease', () => {
     'Jujutsu Kaisen - Preview 07.mkv',
   ])('marks %s as an extra', name => {
     expect(parseAnimeRelease(name).extra).toBe(true);
+  });
+});
+
+describe('namesOtherTitle', () => {
+  const titles = ['Gintama', "Gintama'"];
+  const other = (name: string) => namesOtherTitle(parseAnimeRelease(name, titles).lead, titles);
+
+  it.each([
+    '[SubsPlease] Gintama - 3-nen Z-gumi Ginpachi-sensei - 03v2 (1080p) [B82693D6].mkv',
+    '[HorribleSubs] Gintama Jump Festa 2015 - 01 [720p][7AA75458].mkv',
+    'Magi The Kingdom of Magic 01.mkv',
+    'Gintama - The Final - 01.mkv',
+    '[SHIZA- RAWS] В.подземелье.я.пойду.там.красавицу.найду.S01.RUS.JAP.BDRip.Deadmauvlad.Ep.01.avi',
+  ])('finds another work in %s', name => {
+    expect(other(name)).toBe(true);
+  });
+
+  it.each([
+    '[HorribleSubs] Gintama - 03 [480p].mkv',
+    "[Group] Gintama' - 05 [720p].mkv",
+    'Gintama 2nd Season - 05.mkv',
+    'Gin Tama - 05.mkv',
+    'Gintama ITA - 05.mkv',
+    'Gintama - s01e02.mp4',
+    '[Judas] Gintama - S01E01-E02 (001-002).mkv',
+    'Gintama.S01E01.You.Guys.Do.You.Even.Have.Gintama.Part.1.1080p.NF.WEB-DL.mkv',
+    '02.mkv',
+    '[Group] 銀魂 - 05.mkv',
+  ])('finds only the show in %s', name => {
+    expect(other(name)).toBe(false);
+  });
+
+  it('ends the lead at a bracketed SxxEyy marker', () => {
+    expect(other('[Group] Gintama [S01E01] - You Guys!!.mkv')).toBe(false);
+  });
+
+  it('reads the episode of a .ts file', () => {
+    expect(parseAnimeRelease('003.ts').episode).toBe(3);
+  });
+
+  it('ends the lead at a "#01" episode marker', () => {
+    expect(other('Gintama #01 - You Guys.mkv')).toBe(false);
+  });
+
+  it('reads a title run partly together as the title', () => {
+    const titan = ['Attack on Titan'];
+    const names = (name: string) => namesOtherTitle(parseAnimeRelease(name, titan).lead, titan);
+    expect(names('AttackOn Titan - 01.mkv')).toBe(false);
+    expect(names('AttackonTitan - 01.mkv')).toBe(false);
+    expect(names('AttackOn Titan Another Work - 01.mkv')).toBe(true);
+  });
+
+  it('finds nothing in a name without an episode', () => {
+    expect(parseAnimeRelease('Gintama Complete Collection', titles).lead).toBeUndefined();
+    expect(namesOtherTitle(undefined, titles)).toBe(false);
   });
 });

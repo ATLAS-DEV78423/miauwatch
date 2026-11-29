@@ -221,7 +221,9 @@ export class TorrentAttacher {
           settled = true;
           clearTimeout(timeoutId);
           stopWaitingOnExisting();
-          void remove().finally(() => resolve(sourceMetadata.torrentFile!));
+          // WebTorrent gives a Uint8Array: as one, `toString('base64')` would list its bytes.
+          const file = Buffer.from(sourceMetadata.torrentFile);
+          void remove().finally(() => resolve(file));
         };
         const existingSourceFile = this.client.torrents.find(t => t.infoHash === hash);
         if (existingSourceFile) {

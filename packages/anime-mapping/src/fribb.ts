@@ -12,6 +12,8 @@ export interface AnimeEntry {
   /** Season number on TMDB and TVDB; absent for long-running shows numbered by arc. */
   tmdbSeason: number | null;
   tvdbSeason: number | null;
+  /** Kitsu id, which some stream addons (torrentio) accept for anime. */
+  kitsuId: number | null;
 }
 
 /** One row of Fribb's list, as downloaded. */
@@ -19,6 +21,7 @@ export interface FribbRow {
   type?: string;
   anilist_id?: number;
   anidb_id?: number;
+  kitsu_id?: number;
   themoviedb_id?: { tv?: number; movie?: number[] | number };
   season?: { tvdb?: number; tmdb?: number };
 }
@@ -32,7 +35,15 @@ export type CompactRow = [
   tmdbMovies: number[],
   tmdbSeason: number | null,
   tvdbSeason: number | null,
+  kitsuId: number | null,
 ];
+
+/** Columns of a current compact row; files with fewer were saved by an older version. */
+export const COMPACT_COLUMNS = 8;
+
+/** Whether saved compact rows are in the current format (older files lack the Kitsu id). */
+export const isCurrentCompact = (rows: readonly unknown[]): boolean =>
+  rows.every(row => Array.isArray(row) && row.length >= COMPACT_COLUMNS);
 
 /** The rows of Fribb's list that name an AniList entry and a TMDB title. */
 export function toCompact(row: FribbRow): CompactRow[] {
@@ -50,6 +61,7 @@ export function toCompact(row: FribbRow): CompactRow[] {
       movies,
       row.season?.tmdb ?? null,
       row.season?.tvdb ?? null,
+      Number.isInteger(row.kitsu_id) ? row.kitsu_id! : null,
     ],
   ];
 }
@@ -59,18 +71,25 @@ export interface AnimeIndexMaps {
   shows: Map<number, AnimeEntry[]>;
   /** TMDB movie id → its entries. */
   movies: Map<number, AnimeEntry[]>;
+  /**
+   * TMDB show id → the entries TMDB files under its season 0, of any kind (specials, OVAs,
+   * movies): matched to TMDB specials by title, apart from the regular season layout.
+   */
+  specials: Map<number, AnimeEntry[]>;
 }
 
 /** TMDB ids to anime entries, from the compact rows. */
 export function indexCompact(rows: readonly CompactRow[]): AnimeIndexMaps {
   const shows = new Map<number, AnimeEntry[]>();
   const movies = new Map<number, AnimeEntry[]>();
+  const specials = new Map<number, AnimeEntry[]>();
   const add = (map: Map<number, AnimeEntry[]>, id: number, entry: AnimeEntry) =>
     map.set(id, [...(map.get(id) ?? []), entry]);
-  for (const [anilistId, anidbId, type, tv, movieIds, tmdbSeason, tvdbSeason] of rows) {
-    const entry = { anilistId, anidbId, type, tmdbSeason, tvdbSeason };
+  for (const [anilistId, anidbId, type, tv, movieIds, tmdbSeason, tvdbSeason, kitsuId] of rows) {
+    const entry = { anilistId, anidbId, type, tmdbSeason, tvdbSeason, kitsuId: kitsuId ?? null };
     if (tv && SERIES_KINDS.has(type)) add(shows, tv, entry);
+    if (tv && tmdbSeason === 0) add(specials, tv, entry);
     for (const id of movieIds) add(movies, id, entry);
   }
-  return { shows, movies };
+  return { shows, movies, specials };
 }

@@ -209,7 +209,8 @@ DOWNLOAD_ALL_SOURCE_FILES=false
 
 #### Playback compatibility and subtitles
 
-- **CONVERT_H265_TO_H264**: Download setting, disabled by default. Allows server-side H.265-to-H.264 conversion when required, limited to 1080p/30 fps. Compatible clients retain the original video.
+- **VIDEO_CONVERSION**: Download setting: `auto` (default), `always` or `never`. When to convert video a client cannot decode (H.265 it cannot play, 10-bit H.264) to H.264, at most 1080p/30 fps. `auto` plays a comparable source that needs no conversion when there is one, and otherwise converts when the server has CPU to spare (75% of its cores, less the current load and running conversions), at 720p when 1080p does not fit. Compatible clients retain the original video.
+- **CONVERT_H265_TO_H264**: Older form of `VIDEO_CONVERSION`, used only while that is unset: `true` means `always`.
 - **OPENSUBTITLES_API_KEY**: Optional server-side key for movie subtitle searches. Embedded text subtitles and matching torrent subtitle files do not need this integration.
 - **CONTENT_DOWNLOAD_LIMIT / CONTENT_UPLOAD_LIMIT** (media-load): Download settings for peer-transfer bandwidth, expressed as sizes such as `20MB`.
 - **CONTENT_SEED_DURATION_SECONDS** (media-load): Time to keep seeding after the main video finishes downloading; `0` stops seeding immediately. Retained encrypted files can still be reused until cleanup.

@@ -71,6 +71,38 @@ describe('matchEpisodeFile', () => {
   });
 });
 
+describe('anime files naming another work', () => {
+  const anime = ["Gintama'", 'Gin Tama'];
+  const titles = { show: 'Gintama', anime };
+
+  it('refuses a stream addon pick of another show, spin-off or special', () => {
+    for (const path of [
+      'Magi The Kingdom of Magic 01.mkv',
+      '[SHIZA- RAWS] В.подземелье.я.пойду.там.красавицу.найду.S01.RUS.JAP.BDRip.Deadmauvlad.Ep.01.avi',
+      'Gintama/[HorribleSubs] Gintama Jump Festa 2015 - 01 [720p].mkv',
+    ])
+      expect(matchChosenFile(path, 1, 1, false, titles)).toBeNull();
+    expect(matchChosenFile('Pack/01.mkv', 1, 1, false, titles)?.matchKind).toBe('single');
+    expect(matchChosenFile("[Group] Gintama' - 01.mkv", 1, 1, false, titles)?.matchKind).toBe(
+      'single'
+    );
+    // Not anime: a file may carry another title ("The Office US").
+    expect(matchChosenFile('Magi The Kingdom of Magic 01.mkv', 1, 1, false)).not.toBeNull();
+  });
+
+  it('skips a spin-off sharing the show name and number', () => {
+    const source = {
+      files: ['[SubsPlease] Gintama - 3-nen Z-gumi Ginpachi-sensei - 03v2 (1080p).mkv'],
+      season: 1,
+      episode: 3,
+      animeTitles: anime,
+    } as Parameters<typeof matchEpisodeFile>[0];
+    expect(matchEpisodeFile(source, 1, 3, false, { show: 'Gintama' })).toBeNull();
+    const own = { ...source, files: ['[HorribleSubs] Gintama - 03 [480p].mkv'] };
+    expect(matchEpisodeFile(own, 1, 3, false, { show: 'Gintama' })?.matchKind).toBe('single');
+  });
+});
+
 describe('specials (season 0) are matched by title as well', () => {
   const show = 'Gintama';
   const pack = (files: string[], releaseName = 'Gintama Collection') =>
@@ -95,6 +127,85 @@ describe('specials (season 0) are matched by title as well', () => {
         show,
       })
     ).toBeNull();
+  });
+
+  describe("by the anime side's names", () => {
+    const tmdb = { episode: 'A Heart Without Love Does Not Smoke', show };
+    const entry = { titles: ['Gintama: Aizome Kaori-hen'], episodes: 2, number: 2 };
+    const files = [
+      'Gintama - Aizome Kaori-hen - 01 [1080p].mkv',
+      'Gintama - Aizome Kaori-hen - 02 [1080p].mkv',
+    ];
+
+    it("takes a dedicated entry's file by its title and the special's number in it", () => {
+      expect(
+        matchEpisodeFile(pack(files), 0, 9, false, { ...tmdb, special: { titles: [], entry } })
+      ).toEqual({ videoFilePath: files[1], matchKind: 'single' });
+      // The candidate may carry the names itself.
+      expect(
+        matchEpisodeFile({ ...pack(files), specialNames: { titles: [], entry } }, 0, 9, false, tmdb)
+      ).toEqual({ videoFilePath: files[1], matchKind: 'single' });
+      // Without them, TMDB's title alone names neither.
+      expect(matchEpisodeFile(pack(files), 0, 9, false, tmdb)).toBeNull();
+      // Without the number, the title of a two-episode entry names both: neither is taken.
+      expect(
+        matchEpisodeFile(pack(files), 0, 9, false, {
+          ...tmdb,
+          special: { titles: [], entry: { ...entry, number: undefined } },
+        })
+      ).toBeNull();
+    });
+
+    it('takes an entry of one episode by its title alone', () => {
+      const single = { titles: ['Gintama: Jump Festa 2014 Special'], episodes: 1 };
+      expect(
+        matchChosenFile(
+          'Pack/[TheJoint] Gintama - JF 2014 - Jump Festa 2014 [BD].mkv',
+          0,
+          6,
+          false,
+          {
+            episode: 'Jump Festa 2014',
+            show,
+            special: { titles: [], entry: single },
+          }
+        )
+      ).toEqual({
+        videoFilePath: 'Pack/[TheJoint] Gintama - JF 2014 - Jump Festa 2014 [BD].mkv',
+        matchKind: 'single',
+      });
+    });
+
+    it("takes the special's own titles, but never one of numbers only", () => {
+      const special = { titles: ['Jump Festa Anime Tour 2005 Special', 'Episode 2'] };
+      expect(
+        matchChosenFile('[Odd-Jobs] Gintama - JUMP FESTA Anime Tour 2005 [DVD].mkv', 0, 1, false, {
+          // TMDB's title alone would not do.
+          episode: 'Year End Party',
+          show,
+          special,
+        })
+      ).not.toBeNull();
+      expect(
+        matchChosenFile('[Group] Gintama - 2 [1080p].mkv', 0, 1, false, {
+          episode: 'Odd Jobs Special',
+          show,
+          special,
+        })
+      ).toBeNull();
+    });
+  });
+
+  it('reads title words run together', () => {
+    expect(
+      matchChosenFile('Pack/[Group] Gintama Daihanseikai [DVD].mkv', 0, 3, false, {
+        episode: 'Gintama Dai Hanseikai',
+        show,
+      })
+    ).toEqual({
+      videoFilePath: 'Pack/[Group] Gintama Daihanseikai [DVD].mkv',
+      matchKind: 'single',
+    });
   });
 
   it('finds the file carrying the title, whatever its number', () => {
@@ -194,6 +305,92 @@ describe('specials (season 0) are matched by title as well', () => {
     ]);
     expect(
       matchEpisodeFile(theFinal, 0, 17, false, { episode: 'Gintama: The Final', show })?.matchKind
+    ).toBe('single');
+  });
+
+  it('joins title words run together by their letters only', () => {
+    const titles = { episode: 'Gintama x Monster Strike - Episode 1', show };
+    expect(
+      matchChosenFile('Gintama MonsterStrike - Episode 10.mkv', 0, 1, false, titles)
+    ).toBeNull();
+    expect(
+      matchChosenFile('Gintama MonsterStrike - Episode 1.mkv', 0, 1, false, titles)?.matchKind
+    ).toBe('single');
+  });
+
+  it('lets a later rule choose among the files an earlier one could not tell apart', () => {
+    const arc = pack(['Arc/Love Incense Arc - 01.mkv', 'Arc/Love Incense Arc - 02.mkv']);
+    expect(
+      matchEpisodeFile(arc, 0, 9, false, {
+        episode: 'Love Incense Arc',
+        show,
+        special: { titles: [], entry: { titles: ['Love Incense Arc'], episodes: 2, number: 2 } },
+      })?.videoFilePath
+    ).toBe('Arc/Love Incense Arc - 02.mkv');
+  });
+
+  it("refuses another episode of the special's entry, whichever title found it", () => {
+    const titles = {
+      episode: 'Love Incense Arc',
+      show,
+      special: { titles: [], entry: { titles: ['Love Incense Arc'], episodes: 2, number: 2 } },
+    };
+    expect(
+      matchEpisodeFile(pack(['Arc/Love Incense Arc - 01.mkv']), 0, 9, false, titles)
+    ).toBeNull();
+    expect(matchChosenFile('Arc/Love Incense Arc - 01.mkv', 0, 9, false, titles)).toBeNull();
+    expect(matchChosenFile('Arc/Love Incense Arc - 02.mkv', 0, 9, false, titles)?.matchKind).toBe(
+      'single'
+    );
+  });
+
+  it("reads an entry's episode from SxxEyy numbers too", () => {
+    const titles = {
+      episode: 'Love Incense Arc',
+      show,
+      special: { titles: [], entry: { titles: ['Love Incense Arc'], episodes: 2, number: 2 } },
+    };
+    expect(matchChosenFile('Arc/Love Incense Arc S01E01.mkv', 0, 9, false, titles)).toBeNull();
+    expect(matchChosenFile('Arc/Love Incense Arc S01E02.mkv', 0, 9, false, titles)?.matchKind).toBe(
+      'single'
+    );
+  });
+
+  it('joins whole words only', () => {
+    expect(
+      matchChosenFile('[Group] Gintama LoveIncenseArchive.mkv', 0, 9, false, {
+        episode: 'Love Incense Arc',
+        show,
+      })
+    ).toBeNull();
+  });
+
+  it("doesn't let a release's name stand for its file naming another of the entry's episodes", () => {
+    const titles = {
+      episode: 'A Heart Without Love',
+      show,
+      special: { titles: [], entry: { titles: ['Love Incense Arc'], episodes: 2, number: 2 } },
+    };
+    expect(
+      matchEpisodeFile(
+        pack(['Love Incense Arc - 01.mkv'], 'Love Incense Arc - 02'),
+        0,
+        9,
+        false,
+        titles
+      )
+    ).toBeNull();
+    expect(
+      matchEpisodeFile(pack(['video.mkv'], 'Love Incense Arc - 02'), 0, 9, false, titles)?.matchKind
+    ).toBe('single');
+  });
+
+  it('reads a one-word title spelled apart', () => {
+    expect(
+      matchChosenFile('[Group] Gintama Dai Hanseikai [DVD].mkv', 0, 3, false, {
+        episode: 'Gintama Daihanseikai',
+        show,
+      })?.matchKind
     ).toBe('single');
   });
 

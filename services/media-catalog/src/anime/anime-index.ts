@@ -10,6 +10,7 @@ import {
   type CompactRow,
   type FribbRow,
   indexCompact,
+  isCurrentCompact,
   toCompact,
 } from '@miauwatch/anime-mapping';
 
@@ -147,7 +148,8 @@ export class AnimeIndex {
     if (!existsSync(this.file)) return;
     try {
       const rows = JSON.parse(readFileSync(this.file, 'utf8')) as CompactRow[];
-      this.index(rows, statSync(this.file).mtimeMs);
+      // A copy saved before the Kitsu ids were kept serves until it is downloaded again.
+      this.index(rows, isCurrentCompact(rows) ? statSync(this.file).mtimeMs : 1);
     } catch {
       // A damaged copy is replaced by the next download.
     }

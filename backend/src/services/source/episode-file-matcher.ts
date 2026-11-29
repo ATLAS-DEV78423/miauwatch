@@ -1,4 +1,5 @@
-import { parseAnimeRelease } from '@miauwatch/source-metadata-extractor';
+import type { SpecialNames } from '@miauwatch/service-contracts';
+import { namesOtherTitle, parseAnimeRelease } from '@miauwatch/source-metadata-extractor';
 
 import type { SourceMetadata } from '@services/sources-client/source-candidate';
 
@@ -13,6 +14,13 @@ export interface EpisodeFileMatch {
 export interface EpisodeTitles {
   episode?: string | null;
   show?: string | null;
+  /** The anime side's names for the special, which its files may carry instead. */
+  special?: SpecialNames | null;
+  /**
+   * An anime episode's other names for the show (`SourceCandidate.animeTitles`). When set, a file
+   * naming a title that is none of these nor `show` is another work, outside season 0.
+   */
+  anime?: string[] | null;
 }
 
 /** Match exact episode filenames first; a multi-episode video is returned only as fallback. */
@@ -23,10 +31,17 @@ export function matchEpisodeFile(
   allowCombined = false,
   titles: EpisodeTitles = {}
 ): EpisodeFileMatch | null {
+  const anime = titles.anime ?? source.animeTitles;
   const videoFiles = (source.files ?? []).filter(
-    path => isVideoFile(path) && !isSpecialFileFor(path, seasonNumber, titles.show)
+    path =>
+      isVideoFile(path) &&
+      !isSpecialFileFor(path, seasonNumber, titles.show) &&
+      !namesOtherWork(path, seasonNumber, titles.show, anime)
   );
-  const special = specialTitleVariants(seasonNumber, titles);
+  const special = specialRules(seasonNumber, {
+    ...titles,
+    special: titles.special ?? source.specialNames,
+  });
   if (special) return matchSpecialFile(source, videoFiles, special);
   let exact = videoFiles.filter(path => {
     const identity = episodeIdentity(path, seasonNumber);
@@ -70,7 +85,8 @@ export function matchEpisodeFile(
 /**
  * How a file a stream addon chose for an episode (by its index in the torrent) holds that episode:
  * a file naming no episode is taken as the episode itself; one naming several, including it, is a
- * combined file, used only when combined files are allowed; one naming other episodes is refused.
+ * combined file, used only when combined files are allowed; one naming other episodes is refused,
+ * as is an anime file naming another work ("Magi The Kingdom of Magic 01.mkv").
  */
 export function matchChosenFile(
   path: string,
@@ -79,10 +95,17 @@ export function matchChosenFile(
   allowCombined: boolean,
   titles: EpisodeTitles = {}
 ): EpisodeFileMatch | null {
-  if (!isVideoFile(path) || isSpecialFileFor(path, seasonNumber, titles.show)) return null;
-  const special = specialTitleVariants(seasonNumber, titles);
+  if (
+    !isVideoFile(path) ||
+    isSpecialFileFor(path, seasonNumber, titles.show) ||
+    namesOtherWork(path, seasonNumber, titles.show, titles.anime)
+  )
+    return null;
+  const special = specialRules(seasonNumber, titles);
   if (special)
-    return namesSpecial(path, special) ? { videoFilePath: path, matchKind: 'single' } : null;
+    return special.some(names => names(fileName(path)))
+      ? { videoFilePath: path, matchKind: 'single' }
+      : null;
   if (!namesAnyEpisode(path)) return { videoFilePath: path, matchKind: 'single' };
   const { episodes } = episodeIdentity(path, seasonNumber);
   if (!episodes.includes(episodeNumber)) return null;
@@ -93,20 +116,27 @@ export function matchChosenFile(
 /**
  * Specials are numbered differently by TMDB, IMDb (what stream addons are asked in) and release
  * groups ("Mameshiba - 01", "OAD - 02"), so a number alone points at the wrong special. In season
- * 0 a file must also carry the special's title: its full title first, then the title without its
- * last subtitle ("The Semi-Final - Don't Spread…" → "The Semi-Final"). A release of one video may
- * carry it in its own name instead ("[HonokaSubs] Gintama Jump Special Anime Festa 2015 - 01").
+ * 0 a file must also carry the special's name (see `specialRules`), tried in order: a name that
+ * more than one file carries decides nothing itself, and the later rules choose among those
+ * files only. A release of one video may carry it in its own name instead ("[HonokaSubs] Gintama Jump Special Anime Festa 2015 - 01").
  */
 function matchSpecialFile(
   source: SourceMetadata,
   videoFiles: string[],
-  special: SpecialTitle
+  rules: SpecialRules
 ): EpisodeFileMatch | null {
-  for (const words of special.variants) {
-    const named = videoFiles.filter(path => namesWords(path, words, special.ignored));
+  // A name several files carry narrows the files the later rules choose among.
+  let files = videoFiles;
+  for (const names of rules) {
+    const named = files.filter(path => names(fileName(path)));
     if (named.length === 1) return { videoFilePath: named[0], matchKind: 'single' };
-    if (named.length > 1) return null;
-    if (videoFiles.length === 1 && holdsWords(source.releaseName ?? '', words, special.ignored))
+    if (named.length > 1) files = named;
+    // Not a file naming another of the entry's episodes ("- 01" in a release named "- 02").
+    else if (
+      videoFiles.length === 1 &&
+      names(source.releaseName ?? '') &&
+      !rules.otherEpisode?.(fileName(videoFiles[0]))
+    )
       return { videoFilePath: videoFiles[0], matchKind: 'single' };
   }
   return null;
@@ -121,8 +151,8 @@ export function fileNamesSpecialTitle(
   seasonNumber: number,
   titles: EpisodeTitles
 ): boolean | null {
-  const special = specialTitleVariants(seasonNumber, titles);
-  return special ? namesSpecial(path, special) : null;
+  const rules = specialRules(seasonNumber, titles);
+  return rules ? rules.some(names => names(fileName(path))) : null;
 }
 
 /**
@@ -134,10 +164,13 @@ export function releaseNamesSpecialTitle(
   seasonNumber: number,
   titles: EpisodeTitles
 ): boolean | null {
-  const special = specialTitleVariants(seasonNumber, titles);
-  return special
-    ? special.variants.some(words => holdsWords(releaseName, words, special.ignored))
-    : null;
+  const rules = specialRules(seasonNumber, titles);
+  return rules ? rules.some(names => names(releaseName)) : null;
+}
+
+/** A file's own name: not its folder's, nor its extension. */
+function fileName(path: string): string {
+  return (path.split('/').pop() ?? path).replace(/\.[^.]+$/, '');
 }
 
 /** Words too common in special titles and file names to tell one special from another. */
@@ -176,25 +209,19 @@ function titleWords(text: string): string[] {
     .map(word => (/^\d+$/.test(word) ? String(Number(word)) : word));
 }
 
-/** What a file of a special must hold. */
-interface SpecialTitle {
-  /** Word sets, most specific first; a file holding every word of one carries the title. */
-  variants: string[][];
-  /** Words that tell no special apart: the show's name and `GENERIC_TITLE_WORDS`. */
-  ignored: Set<string>;
-}
-
-/** Null outside season 0, or when the title has no word of its own beyond the show's name. */
-function specialTitleVariants(seasonNumber: number, titles: EpisodeTitles): SpecialTitle | null {
-  if (seasonNumber !== 0 || !titles.episode) return null;
-  const show = new Set(titleWords(titles.show ?? ''));
+/**
+ * The word sets a title is found by, most specific first: its distinctive words, then those
+ * without its last subtitle ("The Semi-Final - Don't Spread…" → "The Semi-Final"); empty when it
+ * has no word of its own beyond the show's name.
+ */
+function titleVariants(title: string, show: Set<string>): string[][] {
   const distinctive = (text: string) =>
     [...new Set(titleWords(text))].filter(
       word => !GENERIC_TITLE_WORDS.has(word) && !show.has(word)
     );
-  const full = distinctive(titles.episode);
-  if (!full.length) return null;
-  const parts = titles.episode.split(/\s+[-–]\s+|\s*:\s+/);
+  const full = distinctive(title);
+  if (!full.length) return [];
+  const parts = title.replace(/\s+/g, ' ').split(/ [-–] | ?: /);
   // A dropped subtitle's numbers still tell specials apart ("… Monster Strike - Episode 2").
   const shorter =
     parts.length > 1
@@ -205,19 +232,72 @@ function specialTitleVariants(seasonNumber: number, titles: EpisodeTitles): Spec
           ].join(' ')
         )
       : [];
-  return {
-    variants: shorter.length && shorter.length < full.length ? [full, shorter] : [full],
-    ignored: new Set([...show, ...GENERIC_TITLE_WORDS]),
-  };
+  return shorter.length && shorter.length < full.length ? [full, shorter] : [full];
 }
 
-function namesSpecial(path: string, special: SpecialTitle): boolean {
-  return special.variants.some(words => namesWords(path, words, special.ignored));
+/** Whether a name (a file's own, or a release's) is the special's. */
+type SpecialRule = (name: string) => boolean;
+/** The rules, and what tells a name of another episode of the special's entry. */
+type SpecialRules = SpecialRule[] & { otherEpisode?: (name: string) => boolean };
+
+/**
+ * What names a special's files, most specific first; null outside season 0, or when no title
+ * has a word of its own beyond the show's name (numbers then decide, as elsewhere).
+ *
+ * - The catalog's title, then the anime side's titles of the special itself. Those of only
+ *   numbers once the show's name is left out ("Episode 2", as AniList names an entry's
+ *   episodes) are skipped.
+ * - A dedicated entry's title ("Aizome Kaori-hen"): alone for an entry of one episode, with the
+ *   special's number within it otherwise ("Aizome Kaori-hen - 02").
+ */
+function specialRules(seasonNumber: number, titles: EpisodeTitles): SpecialRules | null {
+  if (seasonNumber !== 0) return null;
+  const show = new Set(titleWords(titles.show ?? ''));
+  // Words that tell no special apart, which a hyphenated word may be made of.
+  const ignored = new Set([...show, ...GENERIC_TITLE_WORDS]);
+  const own = (title: string) =>
+    titleVariants(title, show).filter(words => words.some(word => !/^\d+$/.test(word)));
+  const variants = [
+    ...(titles.episode ? titleVariants(titles.episode, show) : []),
+    ...(titles.special?.titles ?? []).flatMap(own),
+  ];
+  const rules: SpecialRule[] = variants.map(words => name => holdsWords(name, words, ignored));
+  const entry = titles.special?.entry;
+  if (entry && (entry.episodes === 1 || entry.number !== undefined)) {
+    const numbered = (name: string) => {
+      if (entry.episodes === 1) return true;
+      const parsed = parseAnimeRelease(name);
+      return !parsed.extra && entryNumbers(parsed).includes(entry.number!);
+    };
+    for (const words of entry.titles.flatMap(own))
+      rules.push(name => holdsWords(name, words, ignored) && numbered(name));
+  }
+  // A file named for an entry of several episodes with another number is another of its
+  // episodes, whichever title found it ("Love Incense Arc - 01" for the entry's episode 2).
+  if (entry && entry.number !== undefined && entry.episodes !== 1) {
+    const entryWords = entry.titles.flatMap(own);
+    const otherEpisode = (name: string) => {
+      const numbers = entryNumbers(parseAnimeRelease(name));
+      return (
+        numbers.length > 0 &&
+        !numbers.includes(entry.number!) &&
+        entryWords.some(words => holdsWords(name, words, ignored))
+      );
+    };
+    if (!rules.length) return null;
+    const guarded: SpecialRules = rules.map(
+      rule => (name: string) => rule(name) && !otherEpisode(name)
+    );
+    guarded.otherEpisode = otherEpisode;
+    return guarded;
+  }
+  return rules.length ? rules : null;
 }
 
-/** Whether a file's own name (not its folder's, nor its extension) holds every one of `words`. */
-function namesWords(path: string, words: string[], ignored: Set<string>): boolean {
-  return holdsWords((path.split('/').pop() ?? path).replace(/\.[^.]+$/, ''), words, ignored);
+/** The episode numbers a name gives within its entry: its `SxxEyy` ones, or its "- 02". */
+function entryNumbers(parsed: ReturnType<typeof parseAnimeRelease>): number[] {
+  if (parsed.pairs.length) return parsed.pairs.map(pair => pair.episode);
+  return parsed.episode === undefined ? [] : [parsed.episode];
 }
 
 /** Stands for a hyphen inside a word while `titleWords` splits the rest; a letter, so kept. */
@@ -227,7 +307,8 @@ const JOINED = 'ǂ';
  * Whether `text` (a release name: its last dotted part is no extension) holds every word. A
  * hyphenated word counts as its parts ("Jump-Festa" holds "jump" and "festa") only when each part
  * belongs to the title or is `ignored`; otherwise it is a word of its own, so "The Semi-Final"
- * does not hold the "final" of "The Final".
+ * does not hold the "final" of "The Final". All of the title's words run together count too
+ * ("Daihanseikai" for "Dai Hanseikai").
  */
 function holdsWords(text: string, words: string[], ignored: Set<string>): boolean {
   const known = new Set([...words, ...ignored]);
@@ -238,7 +319,33 @@ function holdsWords(text: string, words: string[], ignored: Set<string>): boolea
     if (parts.length > 1 && parts.every(part => known.has(part)))
       for (const part of parts) present.add(part);
   }
-  return words.every(word => present.has(word));
+  if (words.every(word => present.has(word))) return true;
+  // Run together, only letters join: numbers must stand as numbers ("Episode 1" is not in
+  // "Episode 10").
+  const isNumber = (word: string) => /^\d+$/.test(word);
+  const letters = words.filter(word => !isNumber(word));
+  const joined = letters.join('');
+  if (joined.length < 6 || !words.filter(isNumber).every(word => present.has(word))) return false;
+  // Whole words of the name in a row spell the title's words run together ("Daihanseikai" for
+  // "Dai Hanseikai"), or its one word spelled apart ("Dai Hanseikai" for "Daihanseikai"); never
+  // part of a word ("Love Incense Archive" is not "Love Incense Arc").
+  return spelledBy(
+    titleWords(text).filter(word => !isNumber(word)),
+    joined,
+    letters.length > 1 ? 1 : 2
+  );
+}
+
+/** Whether `least` or more of `words` in a row, whole, spell `joined`. */
+function spelledBy(words: readonly string[], joined: string, least: number): boolean {
+  for (let from = 0; from < words.length; from++) {
+    let spelled = '';
+    for (let to = from; to < words.length && spelled.length < joined.length; to++) {
+      spelled += words[to];
+      if (spelled === joined && to - from + 1 >= least) return true;
+    }
+  }
+  return false;
 }
 
 /** Specials, OVAs and recaps count on their own: "Gintama Special - 01" is not episode 1. */
@@ -259,6 +366,24 @@ export function isSpecialFileFor(
   return withoutSequence(titleWords(name), titleWords(showTitle ?? '')).some(word =>
     SPECIAL_MARKER.test(word)
   );
+}
+
+/**
+ * Whether an anime file (by its own name) names a work other than the show before its episode
+ * number: a spin-off or special sharing the show's name ("Gintama - 3-nen Z-gumi Ginpachi-sensei
+ * - 03", "Gintama Jump Festa 2015 - 01"), or another show a stream addon picked ("Magi The Kingdom
+ * of Magic 01.mkv"). Only for anime (`anime` set) outside season 0: other shows' file names often
+ * carry a localized or extended title. A file of just a number ("01.mkv") names no work.
+ */
+export function namesOtherWork(
+  path: string,
+  seasonNumber: number,
+  showTitle?: string | null,
+  anime?: readonly string[] | null
+): boolean {
+  if (seasonNumber === 0 || !anime?.length) return false;
+  const titles = [showTitle ?? '', ...anime].filter(Boolean);
+  return namesOtherTitle(parseAnimeRelease(fileName(path), titles).lead, titles);
 }
 
 /** `words` with every run of `sequence` in it removed. */

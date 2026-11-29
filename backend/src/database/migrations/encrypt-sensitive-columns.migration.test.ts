@@ -13,6 +13,7 @@ import { Episode } from '@entities/episode.entity';
 import { Season } from '@entities/season.entity';
 import { Storage } from '@entities/storage.entity';
 import { TVShow } from '@entities/tvshow.entity';
+import { MEDIA_PROBE_VERSION } from '@repositories/media-probe.repository';
 
 import { COLUMN_RENAMES, renameColumns } from './column-renames';
 import { ENCRYPTED_COLUMNS, encryptSensitiveColumns } from './encrypt-sensitive-columns.migration';
@@ -203,6 +204,9 @@ describe('encrypted sensitive columns', () => {
     await vacuumPlaintext({ db, logger });
     expect((await databaseFile()).includes('Oak Street')).toBe(false);
 
+    // The raw rows are probes of the first version, which are probed again: only their
+    // decryption is checked here.
+    await raw(db, 'UPDATE media_probe SET version = ?', [MEDIA_PROBE_VERSION]);
     await expect(db.getMediaProbeRepository().find(source.id, PATH)).resolves.toBe(
       '{"streams":[]}'
     );

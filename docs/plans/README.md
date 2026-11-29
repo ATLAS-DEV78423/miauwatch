@@ -6,6 +6,7 @@ For how Miauwatch works today, use the [architecture references](../architecture
 
 | Document                                                    | Kind                 | Status                                          |
 | ----------------------------------------------------------- | -------------------- | ----------------------------------------------- |
+| [Anime sources plan](anime-sources-plan.md)                 | Plan                 | In progress                                     |
 | [TV performance plan](tv-performance-plan.md)               | Plan                 | In progress; each phase records what has landed |
 | [TV GL rows plan](tv-gl-rows-plan.md)                       | Spike and plan       | Spike behind a flag; not decided                |
 | [TV GL production plan](tv-gl-production-plan.md)           | Plan                 | Phases 0–1 landed; TV numbers to re-measure     |

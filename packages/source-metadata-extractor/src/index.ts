@@ -1,5 +1,5 @@
 // Export only the main function
-export { type AnimeRelease, parseAnimeRelease } from './core/anime-release';
+export { type AnimeRelease, namesOtherTitle, parseAnimeRelease } from './core/anime-release';
 export { extractSourceMetadata } from './core/extractor';
 
 // Export all types

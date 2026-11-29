@@ -1,4 +1,4 @@
-import { VideoCodec } from '@miauwatch/source-metadata-extractor';
+import { Quality, VideoCodec } from '@miauwatch/source-metadata-extractor';
 
 import type { Database } from '@database/database';
 
@@ -83,7 +83,7 @@ describe('PlaybackSessionService', () => {
       async (_playable: unknown, options: { onSourceAttempt: (attempt: Attempt) => void }) => {
         options.onSourceAttempt({ sourceId: 1, position: 1, total: 3 });
         options.onSourceAttempt({ sourceId: 2, position: 2, total: 3 });
-        return { source: { id: 2 }, target: movie({ id: 2 }), state: 'cold' };
+        return { source: { id: 2, broadcasters: 5 }, target: movie({ id: 2 }), state: 'cold' };
       }
     );
     const service = new PlaybackSessionService({
@@ -120,7 +120,7 @@ describe('PlaybackSessionService', () => {
       db: { getPlaybackGrantRepository: () => ({ create: jest.fn() }) } as never,
       preparation: {
         prepare: jest.fn().mockResolvedValue({
-          source: { id: 2 },
+          source: { id: 2, broadcasters: 5 },
           target: movie({ id: 2 }),
           state: 'cold',
         }),
@@ -169,7 +169,7 @@ describe('PlaybackSessionService', () => {
 
   it('leaves out the sources the player already failed to play', async () => {
     const prepare = jest.fn(async () => ({
-      source: { id: 2 },
+      source: { id: 2, broadcasters: 5 },
       target: movie({ id: 2 }),
       state: 'cold',
     }));
@@ -793,12 +793,21 @@ describe('PlaybackSessionService', () => {
             if (!avoided.includes(1))
               return { source: { id: 1 }, target: movie({ id: 1 }), state: 'ready' };
             if (remuxState.unresolvedAlternative) {
-              if (!avoided.includes(2)) return { source: { id: 2 }, target: null, state: 'ready' };
+              if (!avoided.includes(2))
+                return { source: { id: 2, broadcasters: 5 }, target: null, state: 'ready' };
               if (!avoided.includes(3))
-                return { source: { id: 3 }, target: movie({ id: 3 }), state: 'ready' };
+                return {
+                  source: { id: 3, broadcasters: 5 },
+                  target: movie({ id: 3 }),
+                  state: 'ready',
+                };
             }
             if (remuxState.alternative && !avoided.includes(2))
-              return { source: { id: 2 }, target: movie({ id: 2 }), state: 'ready' };
+              return {
+                source: { id: 2, broadcasters: 5 },
+                target: movie({ id: 2 }),
+                state: 'ready',
+              };
             return { source: null, target: null, state: 'cold' };
           }
         ),
@@ -1068,6 +1077,146 @@ describe('PlaybackSessionService', () => {
     });
   });
 
+  describe('video that needs converting', () => {
+    type Delivery = 'refused' | { mode: string; transcodeVideo?: boolean } | null;
+    /** Sources 1..n ranked in order; preparation picks the first one not avoided. */
+    const setupTest = (
+      deliveries: Record<number, Delivery>,
+      sources: Record<number, Record<string, unknown>> = {},
+      mode: 'always' | 'auto' = 'auto'
+    ) => {
+      const ids = Object.keys(deliveries).map(Number);
+      const preparation = {
+        prepare: jest.fn(async (_playable: unknown, options: { avoidSourceIds?: number[] }) => {
+          const id = ids.find(candidate => !options.avoidSourceIds?.includes(candidate));
+          return id === undefined
+            ? { source: null, target: null, state: 'cold' }
+            : {
+                source: { id, broadcasters: 5, ...sources[id] },
+                target: movie({ id }),
+                state: 'ready',
+              };
+        }),
+      };
+      const audio = {
+        canConvertHevc: () => true,
+        videoConversionMode: () => mode,
+        knownDelivery: jest.fn(async (target: { source: { id: number } }) => {
+          const delivery = deliveries[target.source.id];
+          if (delivery === 'refused')
+            throw new AudioConversionRequiredError('The server has no CPU to spare');
+          return delivery ? { durationSeconds: 60, ...delivery } : null;
+        }),
+        inspect: jest.fn(),
+      };
+      const service = new PlaybackSessionService({
+        db: { getPlaybackGrantRepository: () => ({ create: jest.fn() }) } as never,
+        preparation: preparation as never,
+        config: { getOrThrow: () => 60000 } as never,
+        warmup: { promote: jest.fn() } as never,
+        audioPlaybackService: audio as never,
+        downloads: { releaseClaims: jest.fn(async () => undefined) } as never,
+      });
+      const create = (sourceId?: number) =>
+        service.create(
+          'user',
+          { kind: 'movie', mediaId: 7 },
+          { quality: 'auto', allowHevc: false },
+          { sessionId: 'session', ...(sourceId ? { sourceId } : {}) }
+        );
+      return { create };
+    };
+    const converted = { mode: 'audio-transcode', transcodeVideo: true };
+
+    it('plays another source instead, one that needs converting only its audio included', async () => {
+      const { create } = setupTest({ 1: converted, 2: { mode: 'audio-transcode' } });
+      expect((await create())?.source.id).toBe(2);
+    });
+
+    it('converts when no other source can stand in: dead, lower quality or named 10-bit', async () => {
+      const { create } = setupTest(
+        { 1: converted, 2: null, 3: null, 4: null },
+        {
+          1: { quality: 'FHD' },
+          2: { broadcasters: 0 },
+          3: { quality: 'SD' },
+          4: { videoCodec: 'X264_10BIT' },
+        }
+      );
+      const session = await create();
+      expect(session?.source.id).toBe(1);
+      expect(session?.delivery?.transcodeVideo).toBe(true);
+    });
+
+    it('converts the source the viewer chose, and always when conversion is set to always', async () => {
+      expect((await setupTest({ 1: converted, 2: { mode: 'direct' } }).create(1))?.source.id).toBe(
+        1
+      );
+      const always = setupTest({ 1: converted, 2: { mode: 'direct' } }, {}, 'always');
+      expect((await always.create())?.source.id).toBe(1);
+    });
+
+    it('plays another source when the CPU has no room to convert', async () => {
+      const { create } = setupTest({ 1: 'refused', 2: { mode: 'direct' } });
+      const session = await create();
+      expect(session?.source.id).toBe(2);
+      expect(session?.delivery?.mode).toBe('direct');
+    });
+
+    it('fails clearly when the CPU has no room and nothing else plays', async () => {
+      const { create } = setupTest({ 1: 'refused', 2: 'refused' });
+      await expect(create()).rejects.toThrow('no CPU to spare');
+      await expect(setupTest({ 1: 'refused', 2: { mode: 'direct' } }).create(1)).rejects.toThrow(
+        'no CPU to spare'
+      );
+    });
+  });
+
+  it('gives a session playing unprobed its delivery once a background retry probes the file', async () => {
+    let probed: ((target: unknown) => void) | undefined;
+    const audio = {
+      onProbed: (listener: (target: unknown) => void) => (probed = listener),
+      knownDelivery: jest.fn(async () => null),
+      inspect: jest
+        .fn()
+        .mockRejectedValueOnce(new AudioPlaybackError('timed out', 422))
+        .mockResolvedValueOnce({ mode: 'direct', durationSeconds: 60 }),
+    };
+    const service = new PlaybackSessionService({
+      db: { getPlaybackGrantRepository: () => ({ create: jest.fn() }) } as never,
+      preparation: {
+        prepare: jest.fn(async () => ({
+          source: { id: 1 },
+          target: movie({ id: 1 }),
+          state: 'ready',
+        })),
+      } as never,
+      config: { getOrThrow: () => 60000 } as never,
+      warmup: { promote: jest.fn() } as never,
+      audioPlaybackService: audio as never,
+    });
+    const listener = jest.fn();
+    service.onDeliveryUpdate(listener);
+    await service.create(
+      'user',
+      { kind: 'movie', mediaId: 7 },
+      { quality: 'auto', allowHevc: true }
+    );
+    await new Promise(resolve => setImmediate(resolve));
+    expect(listener).toHaveBeenLastCalledWith(
+      expect.objectContaining({ update: { type: 'unprobed' } })
+    );
+    probed?.(movie({ id: 1 }));
+    await new Promise(resolve => setImmediate(resolve));
+    expect(listener).toHaveBeenLastCalledWith(
+      expect.objectContaining({ update: expect.objectContaining({ type: 'delivery' }) })
+    );
+    // Only once: the session has its delivery now.
+    probed?.(movie({ id: 1 }));
+    await new Promise(resolve => setImmediate(resolve));
+    expect(audio.inspect).toHaveBeenCalledTimes(2);
+  });
+
   describe('a TV that avoids converted audio', () => {
     /** Sources 1..n ranked in order; preparation picks the first one not avoided. */
     const setupTest = (deliveries: Record<number, { mode: string } | null>) => {
@@ -1078,7 +1227,12 @@ describe('PlaybackSessionService', () => {
           const id = ids.find(candidate => !options.avoidSourceIds?.includes(candidate));
           return id === undefined
             ? { source: null, target: null, state: 'cold' }
-            : { source: { id }, target: movie({ id }), state: 'ready' };
+            : {
+                // The first is named 1080p; the rest give no quality.
+                source: { id, broadcasters: 5, ...(id === 1 ? { quality: Quality.FHD } : {}) },
+                target: movie({ id }),
+                state: 'ready',
+              };
         }),
       };
       const downloads = { releaseClaims: jest.fn(async () => undefined) };
@@ -1108,7 +1262,7 @@ describe('PlaybackSessionService', () => {
           { quality: 'auto', allowHevc: true, avoidAudioConversion: true },
           { sessionId: 'session' }
         );
-      return { service, create, grants, audio, deliveries, downloads };
+      return { service, create, grants, audio, deliveries, downloads, preparation };
     };
 
     it('plays the next source that needs no conversion', async () => {
@@ -1131,6 +1285,52 @@ describe('PlaybackSessionService', () => {
       const session = await create();
       expect(session?.source.id).toBe(3);
       expect(session?.deliveryPending).toBe(true);
+    });
+
+    it('probes an unprobed stand-in first, and converts rather than play it two steps lower', async () => {
+      const { create, audio } = setupTest({ 1: { mode: 'audio-transcode' }, 2: null });
+      // Both are named 1080p: the converted file is 1440×1080, the other a DVD upscale.
+      const sizes: Record<number, { width: number; height: number }> = {
+        1: { width: 1440, height: 1080 },
+        2: { width: 760, height: 576 },
+      };
+      const probeOf = (target: { source: { id: number } }) => ({
+        streams: [{ codec_type: 'video', ...sizes[target.source.id] }],
+      });
+      const probeFile = jest.fn(async (target: { source: { id: number } }) => probeOf(target));
+      Object.assign(audio, {
+        knownProbe: jest.fn(async (target: { source: { id: number } }) =>
+          target.source.id === 1 ? probeOf(target) : null
+        ),
+        probeFile,
+      });
+      const session = await create();
+      expect(probeFile).toHaveBeenCalledWith(
+        expect.objectContaining({ source: expect.objectContaining({ id: 2 }) }),
+        expect.any(AbortSignal)
+      );
+      expect(session?.source.id).toBe(1);
+      expect(session?.streamUrl).toContain('/audio');
+
+      // A 720p stand-in is one step lower: it plays instead.
+      sizes[2] = { width: 1280, height: 720 };
+      expect((await create())?.source.id).toBe(2);
+    });
+
+    it('leaves out, before resolving them, sources whose name is two quality steps lower', async () => {
+      const { create, preparation } = setupTest({
+        1: { mode: 'audio-transcode' },
+        2: { mode: 'direct' },
+      });
+      await create();
+      const calls = preparation.prepare.mock.calls as unknown as [
+        unknown,
+        { resolveOnly?: boolean; acceptSource: (source: unknown) => boolean; signal: AbortSignal },
+      ][];
+      const lookup = calls.find(([, options]) => options.resolveOnly)![1];
+      expect(lookup.acceptSource({ quality: Quality.SD, languages: null })).toBe(false);
+      expect(lookup.acceptSource({ quality: Quality.HD, languages: null })).toBe(true);
+      expect(lookup.signal).toBeInstanceOf(AbortSignal);
     });
 
     it('converts when every other source needs conversion too', async () => {
@@ -1299,7 +1499,7 @@ describe('PlaybackSessionService', () => {
     const service = new PlaybackSessionService({
       db: { getPlaybackGrantRepository: () => grants } as never,
       preparation: {
-        prepare: async () => ({ source: { id: 3 }, target: null, state: 'cold' }),
+        prepare: async () => ({ source: { id: 3, broadcasters: 5 }, target: null, state: 'cold' }),
       } as never,
       config: { getOrThrow: () => 60000 } as never,
       audioPlaybackService: audio as never,

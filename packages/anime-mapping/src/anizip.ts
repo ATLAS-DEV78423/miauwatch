@@ -29,8 +29,10 @@ export interface Entry {
   episodes: EntryEpisode[];
 }
 export interface EntryEpisode {
-  /** Number within the entry. */
+  /** Number within the entry; for a special, its number among the specials ("S3" → 3). */
   number: number;
+  /** An "S<n>" special of the entry (only with `toEntry`'s `specials` option). */
+  special?: true;
   info: AniZipEpisode;
   /** Air dates in days since the epoch (ani.zip has two spellings). */
   dates: number[];
@@ -42,16 +44,35 @@ export const days = (value?: string | null): number | null => {
   return Number.isFinite(time) ? Math.floor(time / DAY_MS) : null;
 };
 
-/** The entry's regular episodes (numbered keys; "S1" style specials are left out), in order. */
-export function toEntry(entry: AnimeEntry, data: AniZip): Entry {
-  const episodes = Object.entries(data.episodes ?? {})
+/**
+ * The entry's regular episodes (numbered keys), in order. "S1" style specials are left out
+ * unless `specials` is set, which adds them after the regular ones (TMDB's season 0 is matched
+ * against them by title).
+ */
+export function toEntry(
+  entry: AnimeEntry,
+  data: AniZip,
+  options: { specials?: boolean } = {}
+): Entry {
+  const dated = (info: AniZipEpisode) =>
+    [days(info.airDate), days(info.airdate)].filter((d): d is number => d !== null);
+  const all = Object.entries(data.episodes ?? {});
+  const episodes: EntryEpisode[] = all
     .filter(([key]) => /^\d+$/.test(key))
-    .map(([key, info]) => ({
-      number: Number(key),
-      info,
-      dates: [days(info.airDate), days(info.airdate)].filter((d): d is number => d !== null),
-    }))
+    .map(([key, info]) => ({ number: Number(key), info, dates: dated(info) }))
     .sort((a, b) => a.number - b.number);
+  if (options.specials)
+    episodes.push(
+      ...all
+        .filter(([key]) => /^S\d+$/.test(key))
+        .map(([key, info]) => ({
+          number: Number(key.slice(1)),
+          special: true as const,
+          info,
+          dates: dated(info),
+        }))
+        .sort((a, b) => a.number - b.number)
+    );
   return { entry, data, episodes };
 }
 

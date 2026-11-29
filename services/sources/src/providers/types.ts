@@ -11,6 +11,8 @@ export type Param =
   | 'anidbAid'
   | 'anidbEid'
   | 'anilistId'
+  | 'kitsuId'
+  | 'idEp'
   | 'page';
 export interface ProviderCaps {
   movie: Param[];
@@ -28,6 +30,13 @@ export interface ProviderQuery {
   anidbAid?: number;
   anidbEid?: number;
   anilistId?: number;
+  /** A Kitsu entry (stream addons that accept `kitsu:` ids); `idEp` is its episode. */
+  kitsuId?: number;
+  /**
+   * The episode number the asked id names, when it differs from `ep`: a Kitsu entry's own, or
+   * IMDb's for a special. Results still carry `season`/`ep`, the numbering the request used.
+   */
+  idEp?: number;
   absoluteEpisode?: number;
   episodeCount?: number;
   titles?: string[];

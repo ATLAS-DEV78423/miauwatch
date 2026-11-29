@@ -781,6 +781,29 @@ describe('PlayablePreparationService', () => {
     expect((await prepare('auto', ['fr-FR'])).source).toBe(french);
   });
 
+  it('plays releases named as needing video conversion after the rest', async () => {
+    const hi10p = { ...candidate(1, 9_000), videoCodec: VideoCodec.X264_10BIT };
+    const hevc = { ...candidate(2, 6_000), videoCodec: VideoCodec.X265 };
+    const plain = { ...candidate(3, 3_000), videoCodec: VideoCodec.X264 };
+    const prepare = (decodesHevc: boolean) =>
+      new PlayablePreparationService({
+        mediaService: {
+          getMovieByMediaId: jest.fn().mockResolvedValue({ local: { id: 7 } }),
+        } as never,
+        sourceService: movieService([hi10p, hevc, plain]) as never,
+      }).prepare(
+        { kind: 'movie', mediaId: 42 },
+        {
+          ...warmOptions(),
+          through: 'sources',
+          preferences: { quality: 'auto', allowHevc: true, decodesHevc },
+        }
+      );
+
+    expect((await prepare(false)).source).toBe(plain);
+    expect((await prepare(true)).source).toBe(hevc);
+  });
+
   it('is exhausted without trying anything when every source is known fake', async () => {
     const targets = fakeAwareTargets([]);
     const sourceService = movieService([candidate(1, 9, false), candidate(2, 1, false)]);

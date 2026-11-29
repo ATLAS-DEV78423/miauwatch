@@ -659,7 +659,7 @@ describe('DownloadService', () => {
 
       await expect(
         service.getSourceMetadataFile(`magnet:?xt=urn:btih:${hash}`, hash, 5000)
-      ).resolves.toBe(torrentFile);
+      ).resolves.toEqual(torrentFile);
       expect(mockedTorrentInstance.remove).not.toHaveBeenCalled();
     });
 
@@ -676,10 +676,23 @@ describe('DownloadService', () => {
 
       await expect(
         service.getSourceMetadataFile(`magnet:?xt=urn:btih:${hash}`, hash, 5000)
-      ).resolves.toBe(torrentFile);
+      ).resolves.toEqual(torrentFile);
       expect(mockedTorrentInstance.remove).toHaveBeenCalledWith(hash, { destroyStore: true });
       expect(torrent.listenerCount('error')).toBe(0);
       expect(torrent.listenerCount('close')).toBe(0);
+    });
+
+    it("returns WebTorrent's Uint8Array as a Buffer, so it encodes as base64", async () => {
+      const { service } = setupTest();
+      const hash = 'abcdef1234567890abcdef1234567890abcdef12';
+      const bytes = new TextEncoder().encode('d4:infod4:name1:aee');
+      (mockedTorrentInstance as unknown as { torrents: Torrent[] }).torrents = [
+        { infoHash: hash, torrentFile: bytes } as unknown as Torrent,
+      ];
+
+      const file = await service.getSourceMetadataFile(`magnet:?xt=urn:btih:${hash}`, hash, 5000);
+      expect(Buffer.isBuffer(file)).toBe(true);
+      expect(file.toString('base64')).toBe(Buffer.from(bytes).toString('base64'));
     });
 
     it('fails at once when the metadata torrent errors, with the configured trackers', async () => {
@@ -819,7 +832,7 @@ describe('DownloadService', () => {
         [unknown, { bitfield?: Uint8Array }],
       ];
       expect(metadataId).toBe(`magnet:?xt=urn:btih:${hash}`);
-      expect(contentId).toBe(torrentFile);
+      expect(contentId).toEqual(torrentFile);
       expect(contentOptions.bitfield).toEqual(new Uint8Array(3));
     });
   });

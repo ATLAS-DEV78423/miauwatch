@@ -1,4 +1,4 @@
-import { parseAnimeRelease } from '@miauwatch/source-metadata-extractor';
+import { namesOtherTitle, parseAnimeRelease } from '@miauwatch/source-metadata-extractor';
 
 import type { AnimeContext } from './resolver';
 
@@ -9,19 +9,27 @@ export type AnimeMatch = 'episode' | 'pack';
  * `SxxEyy`, the episode within its cour ("S2 - 07"), or counted from the first episode ("- 31").
  * As in anitorrent, a later season must be named: a bare "- 07" is season 1 unless the release
  * is titled after the season itself ("Jujutsu Kaisen 2nd Season - 07", "Kimetsu no Yaiba
- * Yuukaku-hen - 07").
+ * Yuukaku-hen - 07"). A release naming another work before its number ("Gintama - 3-nen Z-gumi
+ * Ginpachi-sensei - 03", a spin-off; "Gintama Jump Festa 2015 - 01", a special) is not the
+ * episode: its words must all be `showTitles`' (the show's and the season's names) or release
+ * tags.
  */
 export function matchAnimeRelease(
   name: string,
   anime: AnimeContext,
   request: { season?: number; episode?: number },
   namedAfterEntry: boolean,
-  showYear?: number | null
+  showYear?: number | null,
+  showTitles: readonly string[] = []
 ): AnimeMatch | null {
   const episode = anime.episode;
   if (!episode) return null;
   const release = parseAnimeRelease(name, anime.titles);
   if (release.extra) return null;
+  if (
+    namesOtherTitle(release.lead, [...showTitles, ...anime.titles, ...(anime.seasonTitles ?? [])])
+  )
+    return null;
   // Each numbering an anime release may use, with the season it is counted in.
   const numberings: { season: number | undefined; episode: number | undefined }[] = [
     { season: episode.releaseSeason, episode: episode.number },
