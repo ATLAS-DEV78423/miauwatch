@@ -39,12 +39,14 @@ services:
 
   miauwatch-sources:
     network_mode: service:vpn
+    networks: !reset [] # Shares gluetun's network; it cannot also join the internal network
     depends_on:
       vpn:
         condition: service_healthy
 
   miauwatch-media-load:
     network_mode: service:vpn
+    networks: !reset [] # Shares gluetun's network; it cannot also join the internal network
     depends_on:
       vpn:
         condition: service_healthy
