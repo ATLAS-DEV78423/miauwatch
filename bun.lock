@@ -187,6 +187,22 @@
         "ws",
       ],
     },
+    "packages/react-native-tizen": {
+      "name": "@miauwatch/react-native-tizen",
+      "version": "0.1.0",
+      "dependencies": {
+        "react-reconciler": "0.33.0",
+      },
+      "devDependencies": {
+        "@types/react": "19.2.6",
+        "react": "19.2.0",
+        "typescript": "^5.9.3",
+        "vitest": "4.0.10",
+      },
+      "peerDependencies": {
+        "react": "19.2.0",
+      },
+    },
     "packages/service-configuration": {
       "name": "@miauwatch/service-configuration",
       "version": "1.0.0",
@@ -945,6 +961,8 @@
     "@miauwatch/media-catalog": ["@miauwatch/media-catalog@workspace:services/media-catalog"],
 
     "@miauwatch/media-load-service": ["@miauwatch/media-load-service@workspace:services/media-load"],
+
+    "@miauwatch/react-native-tizen": ["@miauwatch/react-native-tizen@workspace:packages/react-native-tizen"],
 
     "@miauwatch/service-configuration": ["@miauwatch/service-configuration@workspace:packages/service-configuration"],
 
@@ -2941,6 +2959,8 @@
     "react-is": ["react-is@18.3.1", "", {}, "sha512-/LLMVyas0ljjAtoYiPqYiL8VWXzUUdThrmU5+n20DZv+a+ClRoevUzw5JxU+Ieh5/c87ytoTBV9G1FiKfNJdmg=="],
 
     "react-qr-code": ["react-qr-code@2.0.18", "", { "dependencies": { "prop-types": "^15.8.1", "qr.js": "0.0.0" }, "peerDependencies": { "react": "*" } }, "sha512-v1Jqz7urLMhkO6jkgJuBYhnqvXagzceg3qJUWayuCK/c6LTIonpWbwxR1f1APGd4xrW/QcQEovNrAojbUz65Tg=="],
+
+    "react-reconciler": ["react-reconciler@0.33.0", "", { "dependencies": { "scheduler": "^0.27.0" }, "peerDependencies": { "react": "^19.2.0" } }, "sha512-KetWRytFv1epdpJc3J4G75I4WrplZE5jOL7Yq0p34+OVOKF4Se7WrdIdVC45XsSSmUTlht2FM/fM1FZb1mfQeA=="],
 
     "react-redux": ["react-redux@9.2.0", "", { "dependencies": { "@types/use-sync-external-store": "^0.0.6", "use-sync-external-store": "^1.4.0" }, "peerDependencies": { "@types/react": "^18.2.25 || ^19", "react": "^18.0 || ^19", "redux": "^5.0.0" }, "optionalPeers": ["@types/react", "redux"] }, "sha512-ROY9fvHhwOD9ySfrF0wmvu//bKCQ6AeZZq1nJNtbDC+kk5DuSuNX/n6YWYF/SYy7bSba4D4FSz8DJeKY/S/r+g=="],
 
