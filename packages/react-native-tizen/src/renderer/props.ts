@@ -1,6 +1,6 @@
 // A host component's React props → the flat props the native side reads (ShadowNode.cs,
 // LayoutStyle.cs and the TV's views): the style flattened, colours normalized, transforms split
-// into translateX/translateY, animated values bound, gradients encoded, plus each component's own
+// into translateX/translateY/scaleX/scaleY, animated values bound, gradients encoded, plus each component's own
 // props (a Text's string, an Image's uri).
 import { isValidElement, type ReactNode } from 'react';
 
@@ -92,7 +92,7 @@ export function nativeProps(
       else warnOnce(`unsupported colour ${String(value)}`);
     } else if (value instanceof AnimatedNode) {
       if (key !== 'opacity')
-        warnOnce(`${key} can't be animated natively; only opacity and translate can`);
+        warnOnce(`${key} can't be animated natively; only opacity, translate and scale can`);
       out[key] = bind(value, animated);
     } else if (
       typeof value === 'number' ||
@@ -122,6 +122,16 @@ export function nativeProps(
   return out;
 }
 
+// translateX/translateY move the node; scale, scaleX and scaleY scale it around its centre (with
+// its children). `scale` sets both axes; a later scaleX or scaleY replaces one of them.
+const TRANSFORM_KEYS: Record<string, readonly string[]> = {
+  translateX: ['translateX'],
+  translateY: ['translateY'],
+  scale: ['scaleX', 'scaleY'],
+  scaleX: ['scaleX'],
+  scaleY: ['scaleY'],
+};
+
 function addTransform(
   out: NativeProps,
   transform: readonly Record<string, unknown>[],
@@ -130,14 +140,14 @@ function addTransform(
   for (const item of transform) {
     for (const key in item) {
       const value = item[key];
-      if (key !== 'translateX' && key !== 'translateY') {
-        warnOnce(`transform ${key} is not drawn on the TV yet; only translateX and translateY are`);
+      const targets = TRANSFORM_KEYS[key];
+      if (!targets) {
+        warnOnce(`transform ${key} is not drawn on the TV yet; only translate and scale are`);
         continue;
       }
-      if (value instanceof AnimatedNode) {
-        out[key] = bind(value, animated);
-      } else if (typeof value === 'number') {
-        out[key] = value;
+      for (const target of targets) {
+        if (value instanceof AnimatedNode) out[target] = bind(value, animated);
+        else if (typeof value === 'number') out[target] = value;
       }
     }
   }

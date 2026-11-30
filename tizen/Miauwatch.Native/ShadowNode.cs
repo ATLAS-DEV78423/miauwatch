@@ -25,13 +25,22 @@ namespace Miauwatch.Native
         public double Left, Top, Width, Height;
 
         // Animatable: a number or a binding to an animated value.
-        internal Animatable TranslateX, TranslateY, Opacity = Animatable.Of(1);
+        internal Animatable TranslateX, TranslateY, ScaleX = Animatable.Of(1), ScaleY = Animatable.Of(1), Opacity = Animatable.Of(1);
         /// <summary>An image's fade-in, driven natively when it finishes decoding.</summary>
         internal Animatable ImageOpacity = Animatable.Of(1);
 
         // What was last drawn, to skip nodes that didn't change.
         internal Frame PaintedFrame = new Frame(int.MinValue, int.MinValue, -1, -1);
         internal double PaintedOpacity = -1, PaintedImageOpacity = -1;
+
+        /// <summary>
+        /// Where the node was last drawn: its top-left on screen and the scale it's drawn at (its
+        /// own times its ancestors'). The frame views get is the layout size times this scale.
+        /// </summary>
+        public double PageX { get; internal set; }
+        public double PageY { get; internal set; }
+        public double PaintedScaleX { get; internal set; } = 1;
+        public double PaintedScaleY { get; internal set; } = 1;
         internal bool Dirty = true;
 
         public string Text { get; private set; } = "";
@@ -54,6 +63,8 @@ namespace Miauwatch.Native
             Props = props;
             TranslateX = Animatable.Parse(Get(props, "translateX"), 0, values);
             TranslateY = Animatable.Parse(Get(props, "translateY"), 0, values);
+            ScaleX = Animatable.Parse(Get(props, "scaleX"), 1, values);
+            ScaleY = Animatable.Parse(Get(props, "scaleY"), 1, values);
             Opacity = Animatable.Parse(Get(props, "opacity"), 1, values);
             WantsLayoutEvents = Bool("onLayout");
             if (IsText)

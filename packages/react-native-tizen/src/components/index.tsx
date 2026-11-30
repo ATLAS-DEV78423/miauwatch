@@ -1,10 +1,7 @@
 // React Native's core components, drawn natively on the TV. View, Text and Image are host
 // components; the others are built from them, as React Native builds them from its host views.
 import {
-  type ComponentType,
   createElement,
-  Fragment,
-  isValidElement,
   type ReactElement,
   type ReactNode,
   type Ref,
@@ -193,42 +190,12 @@ export function ScrollView({
   );
 }
 
-export interface FlatListProps<T> extends Omit<ScrollViewProps, 'children'> {
-  data: readonly T[];
-  renderItem: (info: { item: T; index: number }) => ReactNode;
-  keyExtractor?: (item: T, index: number) => string;
-  ItemSeparatorComponent?: ComponentType;
-  ListHeaderComponent?: ComponentType | ReactElement;
-  ListFooterComponent?: ComponentType | ReactElement;
-}
-
-/** Renders every item (no windowing yet). */
-export function FlatList<T>({
-  data,
-  renderItem,
-  keyExtractor,
-  ItemSeparatorComponent,
-  ListHeaderComponent,
-  ListFooterComponent,
-  ...rest
-}: FlatListProps<T>) {
-  const element = (component: ComponentType | ReactElement | undefined) =>
-    !component ? null : isValidElement(component) ? component : createElement(component);
-  return (
-    <ScrollView {...rest}>
-      {element(ListHeaderComponent)}
-      {data.map((item, index) => (
-        <Fragment key={keyExtractor ? keyExtractor(item, index) : String(index)}>
-          {index > 0 && ItemSeparatorComponent ? <ItemSeparatorComponent /> : null}
-          {renderItem({ item, index })}
-        </Fragment>
-      ))}
-      {element(ListFooterComponent)}
-    </ScrollView>
-  );
-}
-
 const styles = StyleSheet.create({
   scroll: { overflow: 'hidden' },
   horizontal: { flexDirection: 'row', alignSelf: 'flex-start' },
 });
+
+export { ActivityIndicator, type ActivityIndicatorProps } from './ActivityIndicator';
+export { FlatList, type FlatListHandle, type FlatListProps, type ItemLayout } from './FlatList';
+export { Modal, type ModalProps } from './Modal';
+export { TextInput, type TextInputHandle, type TextInputProps } from './TextInput';

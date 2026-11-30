@@ -58,7 +58,8 @@ describe('rendering', () => {
     expect(propsOf(view)).toEqual({ width: 100, height: 50, backgroundColor: '#ffffffff' });
     expect(propsOf(text)).toEqual({ fontSize: 20, text: 'Hello world', numberOfLines: 1 });
     expect(host.ops).toContainEqual(['a', view![1], text![1]]);
-    expect(host.ops).toContainEqual(['a', 0, view![1]]);
+    // The app's root view goes in before the modal layer.
+    expect(host.ops).toContainEqual(['i', 0, view![1], expect.any(Number)]);
   });
 
   it('flattens nested Text into one string', () => {

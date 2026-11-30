@@ -292,6 +292,10 @@ export default defineConfig({
       '@types': path.resolve(__dirname, './src/types'),
       '@utils': path.resolve(__dirname, './src/utils'),
       '@/__test-utils__': path.resolve(__dirname, './src/__test-utils__'),
+      // Screens are written against React Native's API (docs/plans/react-native-plan.md): browsers
+      // get react-native-web, the Tizen app packages/react-native-tizen. Vitest, Storybook and the
+      // SSR build take this config's aliases.
+      'react-native': 'react-native-web',
       // The runtime-free contract modules the app imports, from source: tests and dev servers then
       // work without building the package first (a clean checkout running `vitest` directly)
       '@miauwatch/service-contracts/card-image/v1': path.resolve(

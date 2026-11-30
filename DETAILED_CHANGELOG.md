@@ -95,6 +95,55 @@ Implementation and upgrade notes. For a shorter overview, see the [release notes
 
 - The Release workflow packages the TV app (`scripts/package-tizen.sh`, without a server) before tagging and attaches `dist/miauwatch.wgt` to the GitHub release; a failed package stops the release before anything is tagged.
 - The TV build reads its packaged server from `window.API_URL` in `index.html` (`packagedTvServer` in `shared/config/tv-server.ts`), falling back to the build-time `VITE_API_URL`; a server picked on the TV still wins. A package built without a server has `window.API_URL = '/';`, which an installer can rewrite after the build: `frontend/tizen/apps2samsung/maury91__miauwatch.json` is the manifest for Apps2Samsung's community list (`Apps2Samsung/tizen-community-packages`), whose optional `server_url` setting replaces that line.
+- Native TV runtime, Phase 1 of the [React Native plan](docs/plans/react-native-plan.md) (not shipped; the `.wgt` is unchanged). `tizen/` holds a .NET Tizen app (`com.miauwatch.tv`) that runs React in Jint and draws with Evas: `Miauwatch.Native` (shadow tree with Yoga layout, native-driven animated values, the Jint host with timers, fetch, storage and keys; xunit tests on the Mac), `Miauwatch.Tv` (window, remote, Evas views, Textblock text with Poppins, image cache, `bench=true` benchmark) and `build.sh` (bundle, config, `.tpk`, install with `apps2samsung-cli`). `packages/react-native-tizen` is the `react-native` API for it (View, Text, Image, ScrollView, FlatList, Pressable, StyleSheet, Animated, AppRegistry, useTVEventHandler, BackHandler, `experimental_` gradients, mask and corner caps), with fake-host tests. `tizen/js/home-demo` is the spike's Home on that API with flexbox.
+- Samsung TVs refuse native libraries shipped in an app (`dlopen`: "failed to map segment from shared object" on a TU8072), so Yoga is not the C++ library: `tizen/third_party/Yoga.Net` vendors a C# port of Yoga 3.2.1 (MIT) for netstandard2.0, with React Native's default errata.
+- The flexbox Home demo, on managed Yoga, matches the spike's run 10 on the TU8072: 59–60 fps in all four benchmark windows over three cold launches (numbers in the plan's Progress section).
+- The frontend aliases `react-native` to `react-native-web` 0.21.4 (Vite, hence Vitest, Storybook and the SSR build; TypeScript types it from `packages/react-native-tizen`). The SSR head carries react-native-web's style sheet (`StyleSheet.getSheet()`); nothing renders with it yet, so the web app is unchanged.
+- `packages/react-native-tizen` completes Phase 1's API: `Modal` (portaled into a layer the renderer keeps over the app; `fade` and `slide` animate natively; Back calls `onRequestClose`), `ActivityIndicator` (eight dots on one native loop, since the TV can't rotate yet), `TextInput` (draws its value or placeholder and, once `focus()`ed, takes typed keys from a USB or Bluetooth keyboard; the on-screen keyboard is decided in Phase 4), windowed `FlatList` (`initialNumToRender`, `windowSize`, `getItemLayout` or measured cells, spacers for unmounted items, `scrollToIndex`/`scrollToOffset`/`scrollToEnd`), `Animated.loop`, and `scale`/`scaleX`/`scaleY` transforms, animatable, drawn natively around the node's centre with its children (Text zoomed with an Evas map). The app's root views now go in before the modal layer (`['i', 0, view, layer]` instead of `['a', 0, view]`).
+- CI's `tizen-tv` job runs the native runtime's tests and builds the `.tpk` (artifact `miauwatch-tv-tpk`). `tizen/build.sh` takes `SIGN=false` to skip Tizen Studio's signing, which CI has no install of; apps2samsung-cli signs for the TV when it installs.
+- Native TV runtime fixes (review). Evas views:
+  - a background or corner cap is remade when `borderRadius` changes;
+  - a clipper that changes shape (a mask's size) moves every object it clipped to the new one, and hides once nothing it clips is left;
+  - images and gradients that fail to download, load or rasterize are tried again on a later paint, and a gradient removed while rasterizing no longer shows when it lands;
+  - `resizeMode` changes apply to an existing image, and `fadeDuration: 0` shows an image at once (`ShadowTree.FadeInImage` returns whether it fades);
+  - going back to the drawn image or gradient drops a pending one, so the superseded download or rasterization can't replace it when it lands (and one already loading is drawn over by the wanted one again);
+  - a file Elementary refuses to load counts as a failed load instead of crashing the app, and its cached copy is dropped so the next try downloads it again;
+  - image and gradient requests are matched by request, not uri or key, so a late failure of an earlier request for the same image can't cancel the current one;
+  - a failed image is tried again after 2, 4 and 8 s while it's still wanted, since nothing repaints a still screen, and isn't asked for again by other repaints (each frame of a slide) until its retry is due; after the last it waits for its uri to change;
+  - a gradient that fails to rasterize or load isn't tried again until its spec or size changes, or it's removed and set again;
+  - a scaled text reuses one Evas map;
+  - gradients are rasterized at their layout size and stretched to the painted frame, so a scale animation no longer rasterizes one per size;
+  - an image shown at once (`fadeDuration: 0`) is no longer left at the alpha of the fade it replaced;
+  - frame edges round half up, so a one-point divider stays one pixel wide while it moves.
+
+  Also:
+  - `numberOfLines` caps unwrapped text too;
+  - concurrent downloads of one image no longer fail on publish;
+  - images are streamed to disk, up to 16 MB and 60 s each, and a failed download leaves no `.part` file;
+  - at startup the image folder drops left-over `.part` files and, over 300 MB, its oldest images (skipping any that won't delete);
+  - cards showing the same uncached image share one download;
+  - a text with `numberOfLines` measures its line height once per style, on its own Textblock, instead of switching the measuring block's style twice per measure.
+
+  In the Home demo:
+  - failed rows are asked for again (three tries);
+  - an expired QR code is replaced;
+  - Home with no rows renders.
+
+  In `packages/react-native-tizen`:
+  - `FlatList` keys items by `key`, then `id`, then index, as React Native does, so a row's state and measured length move with it;
+  - `FlatList` clamps its offset when the content shrinks, for both the window and the scroll view;
+  - `Animated.loop` schedules an iteration that finished inside its own `start()` instead of recursing, so `loop(parallel([]))` can't overflow the stack;
+  - a `Modal` keeps Back while it animates out, without calling `onRequestClose` again;
+  - portals into the modal layer share one container object, so a re-rendered `Modal` no longer remounts its content;
+  - a run of `Animated.loop`, `parallel` or `sequence` from before a restart ends only its own `start()` (with `finished: false`), without stopping or advancing the new one's children, and `ActivityIndicator` restarts its loop from 0;
+  - a removed `FlatList` header or footer no longer counts in the content's length, and turning a list `horizontal` remounts it, so nothing measured along the other axis is kept;
+  - only one `TextInput` is focused at a time (focusing another blurs it, even when the blurred one's `onBlur` focuses a third), and `autoFocus` calls `onFocus`; a focused input that stops being controlled types into its own value.
+
+  The demo retries a failed row on its own (2 s, then 4 s, then on the next focus move or OK) and a failed QR request (an error status included) three times, then on OK.
+
+  `tizen/build.sh` rejects an unknown mode before building, prints the whole build log when the build fails (and doesn't fail when the filtered log is empty), and sets `DOTNET_ROOT` only to a Homebrew .NET that exists; the README lists `PROFILE`, `TIZEN` and `SIGN`.
+
+  The benchmark starts on the demo's `home ready` (the first three rows loaded) instead of its first render, and reports `bench: skipped` when Home has no rows.
 
 ## 2026-11-23 v0.4.0 Rename into Miauwatch
 

@@ -1,0 +1,5 @@
+{
+  "@shared/config/constants": "./stubs/constants.ts",
+  "@shared/config/tv-profile": "./stubs/tv-profile.ts",
+  "../i18n": "./stubs/i18n.ts"
+}

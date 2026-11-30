@@ -1,6 +1,6 @@
 // React Native's Animated, native-driven only: values live in .NET (AnimatedValues.cs) while they
 // are used, and timing() runs on the TV's frame clock with no JavaScript per frame. Only props the
-// native side can animate take animated values: opacity, and translateX/translateY in transform.
+// native side can animate take animated values: opacity, and translate and scale in transform.
 //
 // A value exists natively while a mounted node uses it or an animation runs on it (the renderer
 // attaches and detaches it), so `useRef(new Animated.Value(0)).current`, which builds a throwaway
@@ -220,8 +220,12 @@ function parallel(
   config?: { stopTogether?: boolean }
 ): CompositeAnimation {
   const stopTogether = config?.stopTogether ?? true;
+  // Bumped by each start: a child of an earlier start (ending late, after a restart) mustn't stop
+  // this start's children, whose values it shares.
+  let generation = 0;
   return {
     start(callback) {
+      const started = ++generation;
       if (!animations.length) {
         callback?.({ finished: true });
         return;
@@ -230,11 +234,14 @@ function parallel(
       let allFinished = true;
       animations.forEach(animation =>
         animation.start(({ finished }) => {
+          const current = started === generation;
           if (!finished) {
             allFinished = false;
-            if (stopTogether) animations.forEach(other => other !== animation && other.stop());
+            if (stopTogether && current) {
+              animations.forEach(other => other !== animation && other.stop());
+            }
           }
-          if (--remaining === 0) callback?.({ finished: allFinished });
+          if (--remaining === 0) callback?.({ finished: allFinished && current });
         })
       );
     },
@@ -245,9 +252,16 @@ function parallel(
 
 function sequence(animations: CompositeAnimation[]): CompositeAnimation {
   let current = 0;
+  // Bumped by each start: a child of an earlier start ends only that start, without advancing.
+  let generation = 0;
   return {
     start(callback) {
+      const started = ++generation;
       const next = (result: EndResult) => {
+        if (started !== generation) {
+          callback?.({ finished: false });
+          return;
+        }
         if (!result.finished || current >= animations.length) {
           callback?.(result);
           return;
@@ -291,10 +305,76 @@ function delay(ms: number): CompositeAnimation {
   };
 }
 
+export interface LoopConfig {
+  /** How many times to run; -1 (the default) forever. */
+  iterations?: number;
+  /** Reset the animation before each run (the default), so a timing starts from its first value. */
+  resetBeforeIteration?: boolean;
+}
+
+/**
+ * Runs `animation` again each time it finishes. Each run is a native timing; JavaScript only
+ * restarts it, once per iteration.
+ */
+function loop(animation: CompositeAnimation, config: LoopConfig = {}): CompositeAnimation {
+  const iterations = config.iterations ?? -1;
+  const resetBeforeIteration = config.resetBeforeIteration ?? true;
+  let stopped = false;
+  let done = 0;
+  let generation = 0;
+  return {
+    start(callback) {
+      stopped = false;
+      done = 0;
+      const started = ++generation;
+      if (iterations === 0) {
+        callback?.({ finished: true });
+        return;
+      }
+      // An iteration that finished inside its own start() (an empty parallel, say) schedules the
+      // next one instead of recursing, so the stack can't overflow.
+      const next = () => {
+        if (started !== generation || stopped) callback?.({ finished: false });
+        else run();
+      };
+      const run = () => {
+        if (resetBeforeIteration) animation.reset();
+        let starting = true;
+        animation.start(({ finished }) => {
+          // A run from before a restart ends only its own start().
+          if (started !== generation) {
+            callback?.({ finished: false });
+            return;
+          }
+          if (!finished || stopped) {
+            callback?.({ finished: false });
+            return;
+          }
+          if (++done === iterations) callback?.({ finished: true });
+          else if (starting) setTimeout(next, 0);
+          else run();
+        });
+        starting = false;
+      };
+      run();
+    },
+    stop() {
+      stopped = true;
+      animation.stop();
+    },
+    reset() {
+      stopped = true;
+      done = 0;
+      animation.reset();
+    },
+  };
+}
+
 export const Animated = {
   Value: AnimatedValue,
   timing,
   parallel,
   sequence,
   delay,
+  loop,
 };

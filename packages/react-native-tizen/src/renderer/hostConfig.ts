@@ -60,6 +60,31 @@ export class HostInstance {
 type Container = { id: number };
 
 let nextId = 1;
+
+// Modals' layer: the root's last child, so what portals into it draws over the app. The app's
+// own root views go in before it.
+let modalLayer: number | undefined;
+// One container object for every portal into the layer: React compares portal containers by
+// identity, so a new object would remount the portal's children on each render.
+let modalContainer: Container | undefined;
+
+function ensureModalLayer() {
+  if (modalLayer !== undefined) return modalLayer;
+  modalLayer = nextId++;
+  enqueue([
+    'c',
+    modalLayer,
+    'View',
+    { position: 'absolute', left: 0, top: 0, right: 0, bottom: 0 },
+  ]);
+  enqueue(['a', ROOT, modalLayer]);
+  return modalLayer;
+}
+
+function appendToContainer(container: Container, child: HostInstance) {
+  if (container.id === ROOT) enqueue(['i', ROOT, child._nativeTag, ensureModalLayer()]);
+  else enqueue(['a', container.id, child._nativeTag]);
+}
 let currentUpdatePriority = 0;
 
 function listenToLayout(instance: HostInstance) {
@@ -121,8 +146,7 @@ const hostConfig = {
   finalizeInitialChildren: () => false,
   appendChild: (parent: HostInstance, child: HostInstance) =>
     enqueue(['a', parent._nativeTag, child._nativeTag]),
-  appendChildToContainer: (container: Container, child: HostInstance) =>
-    enqueue(['a', container.id, child._nativeTag]),
+  appendChildToContainer: appendToContainer,
   insertBefore: (parent: HostInstance, child: HostInstance, before: HostInstance) =>
     enqueue(['i', parent._nativeTag, child._nativeTag, before._nativeTag]),
   insertInContainerBefore: (container: Container, child: HostInstance, before: HostInstance) =>
@@ -238,6 +262,12 @@ export function render(element: ReactNode) {
   );
   reconciler.updateContainerSync(element, root, null, null);
   reconciler.flushSyncWork();
+}
+
+/** Renders `children` in the modal layer, over the whole app (Modal's portal). */
+export function createRootPortal(children: ReactNode, key?: string): ReactNode {
+  modalContainer ??= { id: ensureModalLayer() };
+  return reconciler.createPortal(children, modalContainer, null, key ?? null);
 }
 
 /** Runs `fn`'s state updates and commits them before returning (React Native's discrete events). */

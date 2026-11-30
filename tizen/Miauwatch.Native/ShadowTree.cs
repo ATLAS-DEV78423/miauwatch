@@ -250,33 +250,53 @@ namespace Miauwatch.Native
         // --- Drawing and animation -----------------------------------------------------------------
 
         // Walks the tree from the root and updates the views of nodes whose position, size, opacity
-        // or props changed. Positions are absolute: the parent's plus the node's layout and translate.
+        // or props changed. Positions are absolute: the parent's plus the node's layout and
+        // translate, all times the ancestors' scale. A node's own scale is around its centre, as in
+        // React Native, and applies to its children too.
         void Paint()
         {
-            foreach (var child in _root.Children) Paint(child, 0, 0, 1, false);
+            foreach (var child in _root.Children) Paint(child, 0, 0, 1, 1, 1, false);
             if (!_restack && !_views.WantsRestack) return;
             _restack = false;
             _views.Restack(_root);
         }
 
-        void Paint(ShadowNode node, double parentX, double parentY, double parentOpacity, bool parentChanged)
+        void Paint(ShadowNode node, double parentX, double parentY, double parentScaleX, double parentScaleY, double parentOpacity, bool parentChanged)
         {
-            var x = parentX + node.Left + node.TranslateX.Value;
-            var y = parentY + node.Top + node.TranslateY.Value;
-            var frame = new Frame((int)Math.Round(x), (int)Math.Round(y), (int)Math.Round(node.Width), (int)Math.Round(node.Height));
+            // Unscaled by its own scale: where layout and translate put it under its ancestors'.
+            var x = parentX + (node.Left + node.TranslateX.Value) * parentScaleX;
+            var y = parentY + (node.Top + node.TranslateY.Value) * parentScaleY;
+            var ownX = node.ScaleX.Value;
+            var ownY = node.ScaleY.Value;
+            var scaleX = parentScaleX * ownX;
+            var scaleY = parentScaleY * ownY;
+            if (ownX != 1) x += node.Width * parentScaleX * (1 - ownX) / 2;
+            if (ownY != 1) y += node.Height * parentScaleY * (1 - ownY) / 2;
+            var left = Px(x);
+            var top = Px(y);
+            var frame = new Frame(left, top, Px(x + node.Width * scaleX) - left, Px(y + node.Height * scaleY) - top);
             var opacity = parentOpacity * node.Opacity.Value;
             var imageOpacity = node.ImageOpacity.Value;
-            var changed = parentChanged || node.Dirty || !frame.Equals(node.PaintedFrame) || opacity != node.PaintedOpacity || imageOpacity != node.PaintedImageOpacity;
+            var changed = parentChanged || node.Dirty || !frame.Equals(node.PaintedFrame) || opacity != node.PaintedOpacity || imageOpacity != node.PaintedImageOpacity
+                || scaleX != node.PaintedScaleX || scaleY != node.PaintedScaleY;
+            node.PageX = x;
+            node.PageY = y;
             if (changed)
             {
+                node.PaintedScaleX = scaleX;
+                node.PaintedScaleY = scaleY;
                 node.View?.Update(node, frame, opacity);
                 node.PaintedFrame = frame;
                 node.PaintedOpacity = opacity;
                 node.PaintedImageOpacity = imageOpacity;
                 node.Dirty = false;
             }
-            foreach (var child in node.Children) Paint(child, x, y, opacity, changed);
+            foreach (var child in node.Children) Paint(child, x, y, scaleX, scaleY, opacity, changed);
         }
+
+        // Edges round half up, always: Math.Round's ties to even would make a 1-point divider at
+        // x = 0.5 two pixels wide and at 1.5 none, so it would flicker while it moves.
+        static int Px(double v) => (int)Math.Floor(v + 0.5);
 
         void StartTicking()
         {
@@ -302,14 +322,21 @@ namespace Miauwatch.Native
         /// Fades an image in natively once its view has decoded it, over the Image's fadeDuration
         /// (React Native's Android prop; 250 ms unless set, 0 to show it at once).
         /// </summary>
-        public void FadeInImage(ShadowNode node)
+        /// <returns>Whether a fade started; with fadeDuration 0 the image shows at once.</returns>
+        public bool FadeInImage(ShadowNode node)
         {
             var duration = node.Num("fadeDuration", ImageFadeMs);
-            if (duration <= 0) return;
+            if (duration <= 0)
+            {
+                // Not left on a fade of the image this one replaces.
+                node.ImageOpacity = Animatable.Of(1);
+                return false;
+            }
             var value = Values.CreateInternal(0);
             node.ImageOpacity = Animatable.Parse("@" + value.Id, 1, Values);
             Values.Start(value.Id, value.Id, 1, duration, AnimatedValues.EaseOutCubic(duration), 0);
             StartTicking();
+            return true;
         }
 
         // --- Measuring -----------------------------------------------------------------------------
@@ -321,12 +348,10 @@ namespace Miauwatch.Native
                 Events?.Measured(callbackId, 0, 0, 0, 0, 0, 0);
                 return;
             }
-            double pageX = 0, pageY = 0;
-            for (var n = node; n != null && n != _root; n = n.Parent)
-            {
-                pageX += n.Left + n.TranslateX.Value;
-                pageY += n.Top + n.TranslateY.Value;
-            }
+            // As drawn by the last paint (Apply paints before it measures): translate and scale
+            // included in pageX/pageY; width and height are the layout's, as in React Native.
+            var pageX = node.PageX;
+            var pageY = node.PageY;
             Events?.Measured(callbackId, node.Left, node.Top, node.Width, node.Height, pageX, pageY);
         }
     }

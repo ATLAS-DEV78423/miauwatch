@@ -1,0 +1,23 @@
+<Project Sdk="Tizen.NET.Sdk/1.1.7">
+  <!--
+    The Samsung TV app: a window, the remote, and Evas views for Miauwatch.Native's tree.
+    tizen/build.sh builds the JavaScript bundle first, then this into a .tpk. No native libraries:
+    Samsung TVs refuse to load them from an app, so everything here is managed code.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>tizen40</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>Miauwatch.Tv</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Tizen.NET" Version="9.0.0.16760" />
+    <ProjectReference Include="../Miauwatch.Native/Miauwatch.Native.csproj" />
+  </ItemGroup>
+
+  <!-- The design system's font, in the weights the app uses. -->
+  <Target Name="CopyFonts" BeforeTargets="PrepareForBuild">
+    <Copy SourceFiles="../../frontend/src/assets/Poppins/Poppins-Regular.ttf;../../frontend/src/assets/Poppins/Poppins-Medium.ttf;../../frontend/src/assets/Poppins/Poppins-SemiBold.ttf;../../frontend/src/assets/Poppins/Poppins-Bold.ttf" DestinationFolder="res/fonts" SkipUnchangedFiles="true" />
+  </Target>
+</Project>
