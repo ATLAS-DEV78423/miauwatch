@@ -19,6 +19,7 @@ const setupTest = (ready: boolean, enabled = true) => {
     SOURCE_METADATA_SEARCH_INTERVAL: 1,
     SOURCE_STATS_INTERVAL: 30,
     CACHE_CLEANUP_INTERVAL: 21600,
+    WATCH_ONCE_CLEANUP_INTERVAL: 3600,
     REFRESH_LISTS_INTERVAL: 3600,
     CATALOG_MOVIE_SYNC_INTERVAL: 5400,
     CATALOG_SHOW_SYNC_INTERVAL: 5400,
@@ -72,12 +73,19 @@ describe('ServiceScheduleCoordinator', () => {
     const { coordinator, jobs } = setupTest(true);
     await jest.advanceTimersByTimeAsync(0);
 
-    expect(jobs.schedule).toHaveBeenCalledTimes(11);
+    expect(jobs.schedule).toHaveBeenCalledTimes(12);
     expect(jobs.schedule).toHaveBeenCalledWith(
       expect.objectContaining({ job: 'source.discover', intervalSeconds: 5, runOnStart: true })
     );
     expect(jobs.schedule).toHaveBeenCalledWith(
       expect.objectContaining({ job: 'cache.cleanup', intervalSeconds: 21600, runOnStart: false })
+    );
+    expect(jobs.schedule).toHaveBeenCalledWith(
+      expect.objectContaining({
+        job: 'watchOnce.cleanup',
+        intervalSeconds: 3600,
+        runOnStart: false,
+      })
     );
     expect(jobs.schedule).toHaveBeenCalledWith(
       expect.objectContaining({ job: 'security.cleanup', intervalSeconds: 86400, runOnStart: true })
@@ -90,7 +98,7 @@ describe('ServiceScheduleCoordinator', () => {
     await jest.advanceTimersByTimeAsync(0);
 
     expect(jobs.schedule).not.toHaveBeenCalled();
-    expect(jobs.removeSchedule).toHaveBeenCalledTimes(10);
+    expect(jobs.removeSchedule).toHaveBeenCalledTimes(11);
     expect(jobs.removeSchedulesByPrefix).toHaveBeenCalledWith('miauflix-list-refresh', 'refresh-');
     expect(jobs.removeScheduleByQueue).toHaveBeenCalledTimes(3);
     await coordinator.stop();

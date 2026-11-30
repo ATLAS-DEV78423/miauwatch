@@ -44,8 +44,6 @@ RUN npm run build:libs
 # Copy backend source (will be overridden by volume mount)
 COPY backend/ ./backend/
 
-COPY .env ./backend
-
 # Create entrypoint script to handle dynamic user permissions like LinuxServer.io
 COPY backend/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh

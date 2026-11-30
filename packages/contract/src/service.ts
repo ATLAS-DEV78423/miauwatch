@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 
 import { type Contract, type MethodDef, methodName } from './define.js';
 import { BUILT_IN_STATUS, ContractError, toWireError } from './errors.js';
@@ -151,6 +151,7 @@ export class Service {
 
   /** Key that signs `bytes` URLs; set by the connecting host (or the local transport). */
   setTicketKey(key: string): void {
+    if (key.length < 32) throw new Error('ticketKey must be at least 32 characters');
     this.ticketKey = key;
   }
 
@@ -315,7 +316,8 @@ class ServerSession implements ConnectionHandler {
     private readonly service: Service,
     private readonly connection: ServerConnection
   ) {
-    this.authorized = !service.token;
+    // A socket must identify itself before it can reach management or data-plane handlers.
+    this.authorized = false;
     this.send([F.hello, 0, service.hello]);
     this.heartbeat = setInterval(() => {
       if (Date.now() - this.lastSeen > HEARTBEAT_TIMEOUT_MS) {
@@ -349,12 +351,24 @@ class ServerSession implements ConnectionHandler {
 
     if (type === F.init) {
       const init = (a ?? {}) as { token?: string; ticketKey?: string };
-      if (this.service.token && init.token !== this.service.token) {
-        this.connection.close(4401, 'Unauthorized');
-        return this.onClose();
+      const expected = this.service.token;
+      if (expected) {
+        const supplied = Buffer.from(String(init.token ?? ''));
+        const secret = Buffer.from(expected);
+        if (supplied.length !== secret.length || !timingSafeEqual(supplied, secret)) {
+          this.connection.close(4401, 'Unauthorized');
+          return this.onClose();
+        }
+      }
+      if (init.ticketKey) {
+        try {
+          this.service.setTicketKey(init.ticketKey);
+        } catch {
+          this.connection.close(4400, 'Invalid ticket key');
+          return this.onClose();
+        }
       }
       this.authorized = true;
-      if (init.ticketKey) this.service.setTicketKey(init.ticketKey);
       return this.send([F.ready, 0]);
     }
     if (!this.authorized) {

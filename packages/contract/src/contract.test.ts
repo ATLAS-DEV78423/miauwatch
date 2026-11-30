@@ -10,7 +10,9 @@ import {
   createClient,
   defineService,
   event,
+  F,
   isContractError,
+  methodName,
   localTransport,
   type ManagedConfiguration,
   type RemoteConnection,
@@ -134,7 +136,7 @@ type Harness = {
   server?: RunningServer;
 };
 
-const TICKET_KEY = 'test-ticket-key';
+const TICKET_KEY = 'test-ticket-key-0123456789abcdefghijklmnopqrst';
 
 const harnesses: Record<string, (service: Service) => Promise<Harness>> = {
   local: async service => {
@@ -522,6 +524,27 @@ describe('remote connection lifecycle', () => {
       connection.close();
       await server.stop();
     }
+  });
+
+  test('rejects frames until the connection has sent F.init', () => {
+    const fixture = setup();
+    let closed: number | undefined;
+    const sent: string[] = [];
+    const session = fixture.service.accept({
+      send: data => sent.push(String(data)),
+      close: code => {
+        closed = code;
+      },
+    });
+    session.onMessage(JSON.stringify([F.call, 1, methodName(demo, 'echo'), { text: 'x' }]));
+    assert.equal(closed, 4401);
+    assert.equal(sent.length, 1); // only the hello frame
+    session.onClose();
+  });
+
+  test('rejects a ticket key shorter than 32 characters', () => {
+    const fixture = setup();
+    assert.throws(() => fixture.service.setTicketKey('short'), /32/);
   });
 });
 

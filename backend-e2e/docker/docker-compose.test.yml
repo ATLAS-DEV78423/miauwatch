@@ -108,6 +108,8 @@ services:
       - BUNQUEUE_PORT=6789
       - CATALOG_DATA_DIR=/app/data/catalog
       - CATALOG_DISABLE_BACKGROUND_TASKS=${CATALOG_DISABLE_BACKGROUND_TASKS:-true}
+      # Isolated harness: provider mocks are plain-HTTP container hostnames.
+      - MIAUWATCH_ALLOW_INTERNAL_PROVIDER_URLS=true
       - LIST_SERVICE_PORT=3002
       - LIST_SERVICE_DATA_DIR=/app/data/list-service
       - ANILIST_API_URL=http://anilist-mock/

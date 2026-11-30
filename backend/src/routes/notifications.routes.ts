@@ -32,23 +32,35 @@ export const createNotificationRoutes = ({
 
   return (
     new Hono()
-      .get('/', authGuard(), zValidator('query', notificationListSchema), async c => {
-        const { user } = c.get('sessionInfo');
-        return c.json(await notificationService.list(user.id, c.req.valid('query')));
-      })
-      .get('/unread-count', authGuard(), async c => {
+      .get(
+        '/',
+        rateLimitGuard(10),
+        authGuard(),
+        zValidator('query', notificationListSchema),
+        async c => {
+          const { user } = c.get('sessionInfo');
+          return c.json(await notificationService.list(user.id, c.req.valid('query')));
+        }
+      )
+      .get('/unread-count', rateLimitGuard(10), authGuard(), async c => {
         const { user } = c.get('sessionInfo');
         return c.json(await notificationService.counts(user.id));
       })
-      .post('/read-all', authGuard(), async c => {
+      .post('/read-all', rateLimitGuard(2), authGuard(), async c => {
         const { user } = c.get('sessionInfo');
         return c.json({ read: await notificationService.markAllRead(user.id) });
       })
-      .post('/:id/read', authGuard(), zValidator('param', notificationIdSchema), async c => {
-        const { user } = c.get('sessionInfo');
-        const { id } = c.req.valid('param');
-        return c.json({ read: await notificationService.markRead(user.id, id) });
-      })
+      .post(
+        '/:id/read',
+        rateLimitGuard(2),
+        authGuard(),
+        zValidator('param', notificationIdSchema),
+        async c => {
+          const { user } = c.get('sessionInfo');
+          const { id } = c.req.valid('param');
+          return c.json({ read: await notificationService.markRead(user.id, id) });
+        }
+      )
       // "Notify me": hear about it once the playable gets a real source.
       .post(
         '/availability',

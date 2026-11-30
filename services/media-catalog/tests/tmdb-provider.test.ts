@@ -21,6 +21,21 @@ describe('TmdbClient', () => {
     jest.useRealTimers();
   });
 
+  it('never sends the bearer token to an internal URL', async () => {
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls++;
+      return new Response('{}');
+    }) as unknown as typeof fetch;
+    const client = new TmdbClient(makeCache([]), {
+      apiUrl: 'http://127.0.0.1:9117',
+      accessToken: 'secret-token',
+    });
+
+    await expect(client.test()).rejects.toThrow(/public|internal/i);
+    expect(calls).toBe(0);
+  });
+
   it('rejects a timed-out request as a provider error', async () => {
     jest.useFakeTimers();
     let requestStarted: (() => void) | undefined;

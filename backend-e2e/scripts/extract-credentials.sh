@@ -47,7 +47,6 @@ EOF
                 
                 echo "✅ Admin credentials found and saved to $credentials_file"
                 echo "  📧 Email: $ADMIN_EMAIL"
-                echo "  🔑 Password: $ADMIN_PASSWORD"
                 return 0
             fi
         fi

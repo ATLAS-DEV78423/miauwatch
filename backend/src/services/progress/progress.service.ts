@@ -27,7 +27,7 @@ export class ProgressService {
     /** Optional: absent means watch-once is off and no grant lookup happens. */
     private readonly grants?: Pick<
       PlaybackGrantRepository,
-      'deleteById' | 'findWatchOnceForCompletion' | 'hasOtherActiveWatchOnceGrants'
+      'deleteByIds' | 'findActiveForCompletion' | 'findAllForSource' | 'findWatchOnceForCompletion'
     >,
     private readonly watchOnce?: Pick<WatchOnceService, 'hasSiblingVideoFiles' | 'release'>
   ) {
@@ -42,36 +42,48 @@ export class ProgressService {
     await this.progressRepository.upsert(userId, update);
     if (update.state === 'completed' && this.grants && this.watchOnce) {
       try {
+        const now = new Date();
+        const key = playableKey(update.playable);
         const grant = await this.grants.findWatchOnceForCompletion(
           userId,
           update.playable.kind,
-          playableKey(update.playable),
-          new Date()
+          key,
+          now
         );
         if (grant) {
-          // A second live grant for the same playable may still be streaming this file,
-          // including one from another profile: storage is global, not per user.
-          // Consume the finished grant without releasing storage in that case.
-          const shared = await this.grants.hasOtherActiveWatchOnceGrants(
+          // A leave-and-return playback creates a second grant on this source; consume those
+          // or a stale one would keep the file pinned after this completion. Grants for other
+          // sources of the same title are untouched: their storage is not being released here.
+          const userGrants = await this.grants.findActiveForCompletion(
+            userId,
             grant.playableKind,
             grant.playableKey,
-            grant.id,
-            new Date()
+            grant.sourceId,
+            now
           );
+          // Storage is global: any live grant for this source holds the file, including one
+          // from a viewer without watch-once. A grant for the same title on another source is
+          // irrelevant, so the check is by sourceId, not playableKey.
+          const sourceGrants = await this.grants.findAllForSource(grant.sourceId);
+          const shared = sourceGrants.some(other => other.id !== grant.id && other.expiresAt > now);
           // A season pack shares one storage record: deleting it would also remove unplayed
           // episodes. Keep the source until a per-file reclaim exists.
           const siblings =
             shared || grant.matchKind === 'combined'
               ? false
               : await this.watchOnce.hasSiblingVideoFiles(grant.sourceId);
-          // Keep the grant while release is still retryable: a later completion report can
-          // finish the cleanup. Combined files have no release, so their grant ends here.
           const outcome =
             shared || siblings || grant.matchKind === 'combined'
               ? undefined
               : await this.watchOnce.release(grant.sourceId);
-          if (!outcome || outcome.status === 'removed' || outcome.status === 'not_found')
-            await this.grants.deleteById(grant.id);
+          // Keep one grant as the pending-delete marker while someone else holds the file or
+          // release is still retryable; the sweep finishes cleanup once the last holder goes.
+          const keepMarker =
+            shared || (outcome !== undefined && !['removed', 'not_found'].includes(outcome.status));
+          const consumed = keepMarker
+            ? userGrants.filter(other => other.id !== grant.id)
+            : userGrants;
+          if (consumed.length) await this.grants.deleteByIds(consumed.map(other => other.id));
         }
       } catch (error) {
         // Cleanup is best-effort: a grant or storage failure must not lose the saved progress.

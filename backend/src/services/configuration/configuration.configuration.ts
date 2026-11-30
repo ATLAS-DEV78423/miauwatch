@@ -195,6 +195,23 @@ export const serverConfigurationDefinition = serviceConfiguration({
       example: '21600',
       transform: transforms.number({ min: 1 }),
     }),
+    WATCH_ONCE_CLEANUP_INTERVAL: variable({
+      description: 'Interval in seconds between watch-once storage reclaim sweeps',
+      required: false,
+      advanced: true,
+      defaultValue: '3600',
+      example: '3600',
+      transform: transforms.number({ min: 1 }),
+    }),
+    WATCH_ONCE_ABANDONED_HOURS: variable({
+      description:
+        'Hours without a new grant or progress update before watch-once media is reclaimed',
+      required: false,
+      advanced: true,
+      defaultValue: '48',
+      example: '48',
+      transform: transforms.number({ min: 1 }),
+    }),
     ALLOW_CREATE_ADMIN_ON_FIRST_RUN: variable({
       description:
         'When enabled, the initial admin user is not automatically created on first run. ' +

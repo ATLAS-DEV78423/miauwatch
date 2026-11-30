@@ -23,10 +23,12 @@ different IP versions don't match, so serve it over IPv4 only (an `A` record, no
 every network you care about is IPv6 end to end.
 
 An announcement is dropped 5 minutes after it was made. At most 16 servers are kept per network
-(the one silent the longest goes first) and 100,000 networks at once (`503` beyond); each network
-may send 30 requests a minute (`429` beyond). Everything lives in memory: a restart forgets every
-server until it announces again, within two minutes. CORS allows any origin without credentials
-(the TV app runs from local files).
+(the one silent the longest goes first), 2000 networks and 8000 servers at once (`503` beyond);
+each network may send 30 requests a minute (`429` beyond). Announced URLs must be LAN addresses
+(private IPv4/IPv6, loopback, link-local or `*.local`). Everything lives in memory: a restart
+forgets every server until it announces again, within two minutes. No CORS headers are sent by
+except for the opaque `null` origin used by the packaged Tizen app, which is always allowed
+so TV discovery works. Set `TV_PAIRING_ALLOWED_ORIGINS` to allow additional browser origins.
 
 Anyone behind the same public IP can announce a server, or read the announced addresses: that
 includes the other customers of a carrier-grade NAT. The addresses are private ones, and the TV
@@ -44,11 +46,13 @@ A standalone Bun service, not one of the Miauwatch workspaces: it has no depende
 code with Miauwatch. From a checkout: `cd tv-pairing && bun run src/index.ts`; tests: `bun test`;
 types: `npx tsc --noEmit`.
 
-| Variable                      | Default   | Meaning                                                                                                                                                                                                           |
-| ----------------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `TV_PAIRING_PORT`             | `3003`    | Port to listen on                                                                                                                                                                                                 |
-| `TV_PAIRING_HOST`             | `0.0.0.0` | Address to listen on                                                                                                                                                                                              |
-| `TV_PAIRING_TTL_SECONDS`      | `300`     | How long an announcement counts                                                                                                                                                                                   |
-| `TV_PAIRING_CLIENT_IP_HEADER` | unset     | Header a reverse proxy puts the client IP in (`cf-connecting-ip`, `x-real-ip`, `x-forwarded-for`: last entry). Required behind a proxy, or every client shares its IP; only behind one that overwrites the header |
+| Variable                      | Default   | Meaning                                                                                                                                                                   |
+| ----------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TV_PAIRING_PORT`             | `3003`    | Port to listen on                                                                                                                                                         |
+| `TV_PAIRING_HOST`             | `0.0.0.0` | Address to listen on                                                                                                                                                      |
+| `TV_PAIRING_TTL_SECONDS`      | `300`     | How long an announcement counts                                                                                                                                           |
+| `TV_PAIRING_CLIENT_IP_HEADER` | unset     | Header a reverse proxy puts the client IP in (`cf-connecting-ip`, `x-real-ip`, `x-forwarded-for`: last entry). Ignored unless the peer is in `TV_PAIRING_TRUSTED_PROXIES` |
+| `TV_PAIRING_TRUSTED_PROXIES`  | unset     | Comma-separated proxy IPs or CIDRs (`10.0.0.0/8`, `2001:db8::/32`) allowed to set the client-IP header. Default: never trust it                                           |
+| `TV_PAIRING_ALLOWED_ORIGINS`  | unset     | Comma-separated browser origins that may read discovery responses; exact match required. The TV app's `null` origin is always allowed                                     |
 
 Serve it over HTTPS (a reverse proxy in front).

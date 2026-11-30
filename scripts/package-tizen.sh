@@ -80,7 +80,20 @@ VITE_TIZEN=true VITE_API_URL="${API_URL:-/}" VITE_TV_PAIRING_URL="${PAIRING_URL}
   VITE_TV_GL_ROWS="${MIAUWATCH_TV_GL_ROWS:-true}" \
   npx turbo run build:tizen --filter='./frontend'
 
-sed "s/version=\"[^\"]*\" viewmodes/version=\"${VERSION}\" viewmodes/" \
+# Restrict network access to the origins this widget actually needs. Without a baked-in server
+# the TV discovers or is given one at runtime, so a wildcard is the only working policy there.
+sed_escape() { printf '%s' "$1" | sed 's/[\\&|]/\\&/g'; }
+if [[ -n "${API_URL}" ]]; then
+  ACCESS_RULES="  <access origin=\"$(sed_escape "${API_URL}")\" subdomains=\"false\"></access>"
+else
+  ACCESS_RULES='  <access origin="*" subdomains="true"></access>'
+fi
+if [[ "${PAIRING_URL}" != "off" ]]; then
+  ACCESS_RULES="${ACCESS_RULES}\\n  <access origin=\"$(sed_escape "${PAIRING_URL}")\" subdomains=\"false\"></access>"
+fi
+
+sed -e "s/version=\"[^\"]*\" viewmodes/version=\"${VERSION}\" viewmodes/" \
+  -e "s|  <access origin=\"https://backend.example.com\" subdomains=\"false\"></access>|${ACCESS_RULES}|" \
   "${PROJECT_ROOT}/frontend/tizen/config.xml" > "${BUILD_DIR}/config.xml"
 # The launcher icon, generated from frontend/public/favicon.svg
 node "${SCRIPT_DIR}/generate-tv-icons.mjs" "${BUILD_DIR}"

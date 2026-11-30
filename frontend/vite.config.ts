@@ -27,6 +27,46 @@ if (tizenBuild) {
 }
 
 /**
+ * The TV serves a file:// page, so the backend's HTTP CSP headers never apply. Restrict what the
+ * page can load to the package itself plus the backend and pairing origins it was built for.
+ * A relative VITE_API_URL (the packager's "pick a server on the TV" default) has no origin: only
+ * `connect-src` opens up in that case, since the server is chosen at runtime.
+ */
+function tizenCsp(): string {
+  const origins = (value: string | undefined): string[] => {
+    if (!value || value === 'off') return [];
+    try {
+      const url = new URL(value);
+      return url.protocol === 'http:' || url.protocol === 'https:' ? [url.origin] : [];
+    } catch {
+      return [];
+    }
+  };
+  const api = origins(process.env['VITE_API_URL']);
+  const pairing = origins(process.env['VITE_TV_PAIRING_URL'] ?? 'https://pair.miau.watch');
+  // With no baked-in server the TV picks one at runtime (discovery or manual address), so its
+  // origins cannot be known at build time. Script/style origins stay strict either way.
+  const network = [...new Set([...api, ...pairing])];
+  // CSP treats ws/wss separately from http/https; realtime uses the same hosts.
+  const sockets = network.map(origin => origin.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:'));
+  return [
+    "default-src 'self' file:",
+    "script-src 'self' file:",
+    // React sets dynamic values through inline `style` props; Tizen's Chromium honours them only
+    // with unsafe-inline for styles. Scripts stay strict, which is the XSS-relevant half.
+    "style-src 'self' file: 'unsafe-inline'",
+    `img-src 'self' file: data: blob: https://image.tmdb.org ${network.join(' ')}`,
+    "font-src 'self' file: data:",
+    `media-src 'self' file: data: blob: ${network.join(' ')}`,
+    `connect-src 'self' ${network.length ? [...network, ...sockets].join(' ') : '*'}`,
+    "worker-src 'self' blob: file:",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'self'",
+  ].join('; ');
+}
+
+/**
  * Make the built page load from the TV's local files (file://): Tizen 5.5 and older block
  * module scripts from file:// and the absolute <base href="/"> points at the filesystem root,
  * so the bundle is a single classic script with paths relative to index.html. The page is
@@ -39,6 +79,10 @@ const tizenHtml = {
     order: 'post' as const,
     handler: (html: string) =>
       html
+        .replace(
+          '<head>',
+          () => `<head>\n    <meta http-equiv="Content-Security-Policy" content="${tizenCsp()}" />`
+        )
         // Design system density (docs/plans/style-guide.md): the TV's root font size
         .replace('<html lang="en">', '<html lang="en" data-density="tv">')
         .replace(/\s*<base href="\/"\s*\/?>/, '')
@@ -186,7 +230,8 @@ export default defineConfig({
     Icons({
       compiler: 'jsx',
       jsx: 'react',
-      autoInstall: true,
+      // Never pull unvetted packages at build time; every used icon set is a devDependency.
+      autoInstall: false,
       scale: 1,
       defaultStyle: '',
       defaultClass: '',

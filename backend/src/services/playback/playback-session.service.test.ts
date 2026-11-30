@@ -1318,6 +1318,7 @@ describe('PlaybackSessionService', () => {
       const claim = jest.fn(async () => undefined);
       const release = jest.fn(async (_sourceId: number) => ({ status: 'removed' }));
       const releaseClaim = jest.fn(async () => undefined);
+      const claimSettled = jest.fn();
       const audio = { knownDelivery: jest.fn().mockResolvedValue({ mode: 'direct' }) };
       const service = new PlaybackSessionService({
         db: { getPlaybackGrantRepository: () => grants } as never,
@@ -1325,9 +1326,9 @@ describe('PlaybackSessionService', () => {
         config: { getOrThrow: () => 60_000 } as never,
         audioPlaybackService: audio as never,
         users: users as never,
-        watchOnce: { claim, verify, release, releaseClaim } as never,
+        watchOnce: { claim, verify, release, releaseClaim, claimSettled } as never,
       });
-      return { service, grants, users, claim, verify, release, releaseClaim, audio };
+      return { service, grants, users, claim, verify, release, releaseClaim, claimSettled, audio };
     };
 
     it('waits for verification and grants the target match kind', async () => {
@@ -1349,6 +1350,32 @@ describe('PlaybackSessionService', () => {
         expect.objectContaining({ watchOnce: true, matchKind: 'combined' })
       );
       expect(release).not.toHaveBeenCalled();
+    });
+
+    it('ends the claim window once the verified source has a grant', async () => {
+      const target = { source: { id: 1 }, filePath: 'Show.mkv', matchKind: 'combined' as const };
+      const prepare = jest.fn(async () => ({ source: { id: 1 }, target, state: 'ready' }));
+      const { service, claimSettled } = setup(true, prepare);
+
+      await service.create('user', playable, preferences);
+
+      expect(claimSettled).toHaveBeenCalledWith(target, 'user:user:m:1');
+    });
+
+    it('ends the claim window for a rejected source so the sweep can reclaim it later', async () => {
+      const rejected = movie({ id: 1 });
+      const prepare = jest
+        .fn()
+        .mockResolvedValueOnce({ source: { id: 1 }, target: rejected, state: 'ready' })
+        .mockResolvedValueOnce({ source: { id: 2 }, target: movie({ id: 2 }), state: 'ready' });
+      const { service, verify, claimSettled } = setup(true, prepare);
+      verify.mockImplementation(async (target: { source: { id: number } }) => {
+        if (target.source.id === 1) throw new WatchOnceRejectedError('not a video');
+      });
+
+      await service.create('user', playable, preferences);
+
+      expect(claimSettled).toHaveBeenCalledWith(rejected, 'user:user:m:1');
     });
 
     it('releases a rejected source, avoids it, and plays the next good source', async () => {

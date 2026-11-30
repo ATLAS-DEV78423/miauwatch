@@ -111,4 +111,23 @@ describe('createRateLimitMiddlewareFactory', () => {
     expect((await post('/integrations/trakt/poll')).status).toBe(429);
     expect((await post('/auth/login')).status).toBe(200);
   });
+
+  it('ignores RATE_LIMIT_TEST_MODE outside tests', async () => {
+    const previousEnv = { ...process.env };
+    process.env.NODE_ENV = 'production';
+    process.env.RATE_LIMIT_TEST_MODE = 'true';
+    try {
+      const rateLimitGuard = createRateLimitMiddlewareFactory(
+        { logRateLimitExceeded: jest.fn() } as unknown as AuditLogService,
+        { get: jest.fn(() => undefined) } as unknown as ConfigService
+      );
+      const app = new Hono().get('/x', rateLimitGuard(1), c => c.text('ok'));
+      const server = { requestIP: () => ({ address: '198.51.100.21', family: 'IPv4', port: 1 }) };
+      const get = () => app.request('/x', {}, server);
+      expect((await get()).status).toBe(200);
+      expect((await get()).status).toBe(429);
+    } finally {
+      process.env = previousEnv;
+    }
+  });
 });

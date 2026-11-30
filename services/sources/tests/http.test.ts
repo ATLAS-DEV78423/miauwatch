@@ -247,3 +247,26 @@ it('refuses internal destinations for provider-supplied URLs, including redirect
   });
   expect(await allowed.text()).toBe('ok');
 });
+
+it('does not let allowHosts bypass the resolved-address check', async () => {
+  let calls = 0;
+  const http = new HttpClient(
+    { timeout: () => 1000, flareSolverr: () => '' },
+    fixtureFetch(() => {
+      calls++;
+      return new Response('ok');
+    }),
+    Date.now,
+    async () => [{ address: '10.0.0.5', family: 4 }]
+  );
+  await expect(
+    http.request('http://trusted.invalid/a', {
+      blockInternal: true,
+      allowHosts: ['trusted.invalid'],
+    })
+  ).rejects.toThrow('internal');
+  await expect(
+    http.request('http://127.0.0.1/a', { blockInternal: true, allowHosts: ['127.0.0.1'] })
+  ).rejects.toThrow('internal');
+  expect(calls).toBe(0);
+});

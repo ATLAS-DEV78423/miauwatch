@@ -106,13 +106,12 @@ export class CardigannProvider implements Provider {
     this.maxPages = this.paged ? 3 : 1;
     this.settingsSchema = settingsOf(definition);
     this.description = definition.description;
-    this.hosts = [...definition.links, ...(definition.legacylinks ?? [])].flatMap(link => {
-      try {
-        return [new URL(link).host];
-      } catch {
-        return [];
-      }
-    });
+    // Definition links come from a remote source and cannot grant network access.
+    // Only an explicit local allowlist may name trusted hosts.
+    this.hosts = (process.env.SOURCES_TRUSTED_HOSTS ?? '')
+      .split(/[\s,;]+/)
+      .map(host => host.trim().toLowerCase())
+      .filter(Boolean);
   }
 
   private config(): Settings {

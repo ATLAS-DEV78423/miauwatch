@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { checkServerIdentity } from 'node:tls';
 
@@ -13,8 +14,9 @@ export interface HttpOptions extends RequestInit {
   /** Maximum wait for minute tokens; ordinary minIntervalMs spacing is always honored. */
   maxRateWaitMs?: number;
   requiresFlareSolverr?: boolean;
-  /** Refuse loopback, link-local and private destinations (including redirects) unless allowlisted. */
+  /** Refuse loopback, link-local and private destinations (including redirects). */
   blockInternal?: boolean;
+  /** Trusted hosts that skip the internal-name check; resolved addresses are still checked. */
   allowHosts?: string[];
   /** Called immediately before each wire request, including redirects and retries. */
   beforeRequest?: () => void;
@@ -87,6 +89,29 @@ export class HttpClient {
       throw new Error('Invalid provider URL');
   }
 
+  /**
+   * Every guarded hop must resolve to a public address. allowHosts only spares an explicitly
+   * trusted host from the name check; it never skips the check on the resolved addresses.
+   */
+  private async checkedAddress(
+    url: URL,
+    options: HttpOptions,
+    signal: AbortSignal
+  ): Promise<string> {
+    if (!options.allowHosts?.includes(url.host)) return publicAddress(url, this.resolve, signal);
+    const host = url.hostname.replace(/^\[|\]$/g, '');
+    const family = isIP(host);
+    const addresses = family
+      ? [{ address: host, family }]
+      : await withAbort(this.resolve(host), signal);
+    if (
+      !addresses.length ||
+      addresses.some(({ address }) => !isIP(address) || isInternalHost(address))
+    )
+      throw new Error('Provider URL resolves to an internal or invalid address');
+    return addresses[0].address;
+  }
+
   private async gate(url: URL, options: HttpOptions, signal: AbortSignal): Promise<void> {
     // Spacing protects public sites; an internal host (mock, LAN indexer) has nothing to protect.
     if (isInternalHost(url.hostname)) {
@@ -142,8 +167,8 @@ export class HttpClient {
     depth: number
   ): Promise<Response> {
     this.validUrl(url);
-    const guarded = options.blockInternal && !options.allowHosts?.includes(url.host);
-    const address = guarded ? await publicAddress(url, this.resolve, signal) : undefined;
+    const guarded = !!options.blockInternal;
+    const address = guarded ? await this.checkedAddress(url, options, signal) : undefined;
     await this.gate(url, options, signal);
     const headers = new Headers(options.headers);
     if (!headers.has('user-agent'))
@@ -175,54 +200,50 @@ export class HttpClient {
       cap,
       signal
     );
-    if (
-      options.requiresFlareSolverr ||
-      ([403, 503].includes(response.status) &&
-        /cf-chl|just a moment/i.test(await response.clone().text()))
-    ) {
-      const endpoint = this.config.flareSolverr();
-      if (endpoint) {
-        // The external solver follows redirects and resolves DNS outside our pinned connection.
-        if (guarded) throw new Error('FlareSolverr is unavailable for guarded provider URLs');
-        const solverUrl = new URL(`${endpoint.replace(/\/$/, '')}/v1`);
-        this.validUrl(solverUrl);
-        await this.gate(solverUrl, options, signal);
-        const solver = await withAbort(
-          this.fetchImpl(solverUrl, {
-            method: 'POST',
-            signal,
-            headers: {
-              'content-type': 'application/json',
-              'user-agent': headers.get('user-agent')!,
-            },
-            body: JSON.stringify({
-              cmd: 'request.get',
-              url: url.href,
-              maxTimeout: Math.min(options.timeoutMs ?? this.config.timeout(), 60_000),
-            }),
+    // Guarded destinations are fetched directly: the solver escapes our pinned DNS/TLS checks.
+    const challenged =
+      [403, 503].includes(response.status) &&
+      /cf-chl|just a moment/i.test(await response.clone().text());
+    const endpoint = this.config.flareSolverr();
+    if (guarded && challenged && endpoint)
+      throw new Error('FlareSolverr is unavailable for guarded provider URLs');
+    if (endpoint && ((!guarded && options.requiresFlareSolverr) || challenged)) {
+      const solverUrl = new URL(`${endpoint.replace(/\/$/, '')}/v1`);
+      this.validUrl(solverUrl);
+      await this.gate(solverUrl, options, signal);
+      const solver = await withAbort(
+        this.fetchImpl(solverUrl, {
+          method: 'POST',
+          signal,
+          headers: {
+            'content-type': 'application/json',
+            'user-agent': headers.get('user-agent')!,
+          },
+          body: JSON.stringify({
+            cmd: 'request.get',
+            url: url.href,
+            maxTimeout: Math.min(options.timeoutMs ?? this.config.timeout(), 60_000),
           }),
-          signal
-        );
-        // JSON escaping can expand every source byte sixfold; cap both the envelope and solution.
-        const payload = (await (
-          await this.bounded(solver, cap * 6 + 64 * 1024, signal)
-        ).json()) as {
-          status: string;
-          solution?: { status: number; response: string; headers?: Record<string, string> };
-        };
-        if (
-          payload.status !== 'ok' ||
-          !payload.solution ||
-          typeof payload.solution.response !== 'string'
-        )
-          throw new Error('FlareSolverr failed');
-        if (Buffer.byteLength(payload.solution.response) > cap)
-          throw new Error('Response exceeds byte limit');
-        response = new Response(payload.solution.response, {
-          status: payload.solution.status,
-          headers: payload.solution.headers,
-        });
-      }
+        }),
+        signal
+      );
+      // JSON escaping can expand every source byte sixfold; cap both the envelope and solution.
+      const payload = (await (await this.bounded(solver, cap * 6 + 64 * 1024, signal)).json()) as {
+        status: string;
+        solution?: { status: number; response: string; headers?: Record<string, string> };
+      };
+      if (
+        payload.status !== 'ok' ||
+        !payload.solution ||
+        typeof payload.solution.response !== 'string'
+      )
+        throw new Error('FlareSolverr failed');
+      if (Buffer.byteLength(payload.solution.response) > cap)
+        throw new Error('Response exceeds byte limit');
+      response = new Response(payload.solution.response, {
+        status: payload.solution.status,
+        headers: payload.solution.headers,
+      });
     }
     if (isRedirect(response.status) && response.headers.has('location')) {
       if (options.redirect === 'manual') return response;

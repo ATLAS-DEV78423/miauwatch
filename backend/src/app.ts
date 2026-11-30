@@ -34,6 +34,7 @@ import { SeekThumbnailService } from '@services/playback/seek-thumbnail.service'
 import { StreamService } from '@services/playback/stream.service';
 import { TvRemuxService } from '@services/playback/tv-remux.service';
 import { WatchOnceService } from '@services/playback/watch-once.service';
+import { WatchOnceCleanupService } from '@services/playback/watch-once-cleanup.service';
 import { PlayablePreparationService } from '@services/preload/playable-preparation.service';
 import { PreloadIntentService } from '@services/preload/preload-intent.service';
 import { SourceWarmupController } from '@services/preload/source-warmup.controller';
@@ -203,6 +204,12 @@ try {
     audio: audioPlaybackService,
     clamAv: clamAvService,
   });
+  const watchOnceCleanup = new WatchOnceCleanupService({
+    grants: db.getPlaybackGrantRepository(),
+    progress: db.getProgressRepository(),
+    watchOnce: watchOnceService,
+    abandonedHours: configurationService.getOrThrow('WATCH_ONCE_ABANDONED_HOURS'),
+  });
   const progressService = new ProgressService(
     db,
     listClient,
@@ -312,6 +319,7 @@ try {
       mediaLoadClient,
       progressService,
       playbackTargets: playbackTargetService,
+      watchOnceCleanup,
       securityCleanup: createSecurityCleanup({
         'audit logs': () => auditLogService.cleanupOldLogs(),
         'QR login requests': () => qrLoginService.cleanup(),

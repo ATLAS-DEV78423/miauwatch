@@ -1,3 +1,4 @@
+import { isAllowedProviderUrl } from '@miauwatch/service-configuration';
 import type { PlaybackEntry, PlaybackProgress } from '@miauwatch/service-contracts';
 import { z } from 'zod';
 
@@ -86,7 +87,11 @@ export class TraktClient {
       await waitForCooldown();
       // Trakt serves OAuth (device codes, token exchange and refresh, revocation) on its own host.
       const baseUrl = path.startsWith('/oauth/') ? this.authUrl : this.apiUrl;
-      const response = await fetch(`${baseUrl}${path}`, {
+      const url = `${baseUrl}${path}`;
+      // Client id and bearer token must never reach an internal destination.
+      if (!isAllowedProviderUrl(url))
+        throw new TraktProviderError('Trakt URL is not a public HTTPS URL');
+      const response = await fetch(url, {
         ...init,
         signal: init.signal ?? AbortSignal.timeout(this.requestTimeoutMs),
         headers: {

@@ -39,7 +39,7 @@ export function isInternalHost(raw: string): boolean {
   const family = isIP(host);
   if (family === 6) return !globalV6.check(host, 'ipv6') || privateAddresses.check(host, 'ipv6');
   if (family === 4) return privateAddresses.check(host, 'ipv4');
-  return !host.includes('.') || /\.(localhost|local|internal)$/.test(host);
+  return !host.includes('.') || /\.(localhost|local|internal|lan)$/.test(host);
 }
 
 /** Resolve every answer, reject mixed public/private answers, and return one checked address. */

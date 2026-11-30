@@ -1,9 +1,88 @@
+import { BlockList, isIP } from 'node:net';
+
 import {
   type ServiceConfigApplyResult,
   type ServiceConfigSchema,
   type ServiceConfigTestResult,
   type ServiceLifecycleState,
 } from '@miauwatch/contract';
+
+const blockedV4 = new BlockList();
+for (const [address, prefix] of [
+  ['0.0.0.0', 8],
+  ['10.0.0.0', 8],
+  ['100.64.0.0', 10],
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16],
+  ['172.16.0.0', 12],
+  ['192.0.0.0', 24],
+  ['192.0.2.0', 24],
+  ['192.168.0.0', 16],
+  ['198.18.0.0', 15],
+  ['198.51.100.0', 24],
+  ['203.0.113.0', 24],
+  ['224.0.0.0', 4],
+  ['240.0.0.0', 4],
+] as const)
+  blockedV4.addSubnet(address, prefix, 'ipv4');
+const blockedV6 = new BlockList();
+const globalV6 = new BlockList();
+globalV6.addSubnet('2000::', 3, 'ipv6');
+for (const [address, prefix] of [
+  ['::', 128],
+  ['::ffff:0:0', 96],
+  ['2001::', 23],
+  ['2001:db8::', 32],
+  ['2002::', 16],
+  ['fc00::', 7],
+  ['fe80::', 10],
+] as const)
+  blockedV6.addSubnet(address, prefix, 'ipv6');
+
+/**
+ * Guard for every URL-valued configuration entry: public HTTPS only, with plain HTTP
+ * reserved for loopback so local development mocks keep working. DNS names that look
+ * internal (and well-known metadata hosts) are refused before a credential is used.
+ * DNS resolution is checked at request time by each guarded caller.
+ */
+export function isPublicConfigUrl(value: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  const host = url.hostname
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.$/, '')
+    .toLowerCase();
+  const family = isIP(host);
+  const loopback = family === 4 ? host.startsWith('127.') : host === '::1';
+  const localName = host === 'localhost' || host.endsWith('.localhost');
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && (loopback || localName)))
+    return false;
+  if (loopback || localName) return url.protocol === 'http:';
+  if (family === 4) return !blockedV4.check(host, 'ipv4');
+  if (family === 6) return !blockedV6.check(host, 'ipv6') && globalV6.check(host, 'ipv6');
+  if (!host.includes('.') || /\.(local|internal)$/.test(host)) return false;
+  return !/(^|\.)(metadata|instance-data)(\.|$)/.test(host);
+}
+
+/**
+ * Base URLs that will receive provider credentials. Production requires public HTTPS;
+ * isolated E2E stacks opt into their mock containers with an explicit env flag.
+ */
+export function isAllowedProviderUrl(value: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (process.env.MIAUWATCH_ALLOW_INTERNAL_PROVIDER_URLS === 'true')
+    return url.protocol === 'http:' || url.protocol === 'https:';
+  return url.protocol === 'https:' && isPublicConfigUrl(value);
+}
 
 export type ConfigurationProbeResult = { success: boolean; message: string };
 
@@ -111,11 +190,7 @@ export class ServiceConfiguration {
         )
           invalidKeys.push(key);
       } else if (variable.inputType === 'text' && key.endsWith('_URL')) {
-        try {
-          new URL(value);
-        } catch {
-          invalidKeys.push(key);
-        }
+        if (!isAllowedProviderUrl(value)) invalidKeys.push(key);
       }
     }
     return invalidKeys;

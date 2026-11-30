@@ -52,6 +52,7 @@ export class TorrentFileService {
             maxBytes: 2 * 1024 * 1024,
             perMinute: 90,
             headers: { 'accept-encoding': 'identity' },
+            blockInternal: true,
             ...directOptions.get(url),
           });
           if (url.includes('torrage.info')) {
@@ -73,6 +74,7 @@ export class TorrentFileService {
                 maxBytes: 2 * 1024 * 1024,
                 perMinute: 90,
                 headers: { 'accept-encoding': 'identity' },
+                blockInternal: true,
               });
             }
           }

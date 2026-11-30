@@ -37,6 +37,8 @@ export class WatchOnceService {
   private readonly timeoutMs: number;
   private readonly intervalMs: number;
   private readonly maxReleaseRetries: number;
+  /** Source -> claim owners between `claim` and a grant (or a rejected claim). */
+  private readonly inFlight = new Map<number, Set<string>>();
 
   constructor(options: WatchOnceServiceOptions) {
     this.mediaLoad = options.mediaLoad;
@@ -54,11 +56,28 @@ export class WatchOnceService {
   async claim(target: PlaybackTarget, ownerKey: string): Promise<void> {
     const claim: ClaimRequest = { kind: 'watched', ownerKey, ttlMs: null };
     await this.mediaLoad.predownload(target, claim);
+    const owners = this.inFlight.get(target.source.id) ?? new Set<string>();
+    owners.add(ownerKey);
+    this.inFlight.set(target.source.id, owners);
   }
 
   /** Drop a non-expiring claim when the source was skipped without a scan verdict. */
   async releaseClaim(target: PlaybackTarget, ownerKey: string): Promise<void> {
     await this.mediaLoad.releaseClaims(target.source.id, ownerKey, 'watched');
+    this.claimSettled(target, ownerKey);
+  }
+
+  /** Verification is over and a grant now holds the source; the in-flight flag can go. */
+  claimSettled(target: PlaybackTarget, ownerKey: string): void {
+    const owners = this.inFlight.get(target.source.id);
+    if (!owners) return;
+    owners.delete(ownerKey);
+    if (!owners.size) this.inFlight.delete(target.source.id);
+  }
+
+  /** A claim is verifying this source; storage must not be reclaimed in that window. */
+  hasInFlight(sourceId: number): boolean {
+    return this.inFlight.has(sourceId);
   }
 
   /** A season pack shares one storage record across several video files; keep it intact. */

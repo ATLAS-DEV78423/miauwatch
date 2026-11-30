@@ -93,17 +93,10 @@ export const createAuthRoutes = ({
       async c => {
         const { email, password } = c.req.valid('json');
 
-        // Per account, on top of the per-IP limit: guesses spread over many addresses add up here
+        // Per account, on top of the per-IP limit: guesses spread over many addresses add up here.
+        // A locked account still checks the password: refusing a correct one would let anyone
+        // lock out an account by sending ten bad guesses from other addresses.
         const retryAfter = loginThrottle.begin(email);
-        if (retryAfter > 0) {
-          await auditLogService.logSuspiciousActivity({
-            userEmail: email,
-            context: c,
-            description: 'Login refused: too many failed attempts for this account',
-          });
-          c.header('Retry-After', String(retryAfter));
-          throw new HttpError(429, 'Too many failed login attempts. Try again later.');
-        }
 
         let user: Awaited<ReturnType<typeof authService.validateUser>>;
         try {
@@ -119,6 +112,15 @@ export const createAuthRoutes = ({
             userEmail: email,
             context: c,
           });
+          if (retryAfter > 0) {
+            await auditLogService.logSuspiciousActivity({
+              userEmail: email,
+              context: c,
+              description: 'Login refused: too many failed attempts for this account',
+            });
+            c.header('Retry-After', String(retryAfter));
+            throw new HttpError(429, 'Too many failed login attempts. Try again later.');
+          }
           throw new HttpError(401, 'Invalid credentials');
         }
         loginThrottle.succeed(email);

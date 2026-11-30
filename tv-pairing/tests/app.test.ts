@@ -2,10 +2,12 @@ import { describe, expect, it } from 'bun:test';
 
 import {
   type AnnouncedServer,
+  clientIpFrom,
   createDiscoveryApp,
   networkKey,
   normalizeServerUrl,
 } from '../src/app';
+import { RateLimiter } from '../src/rate-limit';
 
 const HOME = '203.0.113.1';
 const NEIGHBOUR = '198.51.100.7';
@@ -13,11 +15,11 @@ const NEIGHBOUR = '198.51.100.7';
 const setupTest = (options: Parameters<typeof createDiscoveryApp>[0] = {}) => {
   let time = 1_000_000;
   const app = createDiscoveryApp({ now: () => time, ...options });
-  const post = (body: unknown, ip = HOME) =>
+  const post = (body: unknown, ip = HOME, headers: Record<string, string> = {}) =>
     app.fetch(
       new Request('https://pair.test/v1/discovery', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...headers },
         body: JSON.stringify(body),
       }),
       ip
@@ -106,6 +108,7 @@ describe('tv discovery', () => {
     expect((await announce({ id: 'short' })).status).toBe(400);
     expect((await announce({ urls: [] })).status).toBe(400);
     expect((await announce({ urls: ['http://x.example/path'] })).status).toBe(400);
+    expect((await announce({ urls: ['http://8.8.8.8:3000'] })).status).toBe(400);
     expect((await announce({ urls: ['ftp://x.example'] })).status).toBe(400);
     expect((await post({ role: 'admin' })).status).toBe(400);
   });
@@ -126,15 +129,121 @@ describe('tv discovery', () => {
     expect((await announce({}, NEIGHBOUR)).status).toBe(503);
   });
 
-  it('allows any origin without credentials', async () => {
-    const { app } = setupTest();
-    const response = await app.fetch(
-      new Request('https://pair.test/v1/discovery', { method: 'OPTIONS' }),
+  it('defaults to 2000 networks', async () => {
+    const { announce } = setupTest();
+    for (let i = 0; i < 2000; i++) {
+      expect((await announce({}, `10.0.${i >> 8}.${i & 255}`)).status).toBe(200);
+    }
+
+    expect((await announce({}, '10.4.0.1')).status).toBe(503);
+  });
+
+  it('caps total announced servers across networks', async () => {
+    const { announce, lookup } = setupTest({ maxTotalServers: 2 });
+    expect((await announce({ id: 'server-one' }, '10.0.0.1')).status).toBe(200);
+    expect((await announce({ id: 'server-two' }, '10.0.0.2')).status).toBe(200);
+    expect((await announce({ id: 'server-three' }, '10.0.0.3')).status).toBe(503);
+
+    expect((await announce({ id: 'server-one' }, '10.0.0.1')).status).toBe(200);
+    expect(await lookup('10.0.0.3')).toEqual([]);
+  });
+
+  it('sends no CORS headers by default', async () => {
+    const { app, post } = setupTest();
+    const options = await app.fetch(
+      new Request('https://pair.test/v1/discovery', {
+        method: 'OPTIONS',
+        headers: { Origin: 'https://evil.example' },
+      }),
       HOME
     );
 
-    expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*');
-    expect(response.headers.get('Access-Control-Allow-Credentials')).toBeNull();
+    expect(options.status).toBe(204);
+    expect(options.headers.get('Access-Control-Allow-Origin')).toBeNull();
+    expect(
+      (await post({ role: 'client' }, HOME, { Origin: 'https://evil.example' })).headers.get(
+        'Access-Control-Allow-Origin'
+      )
+    ).toBeNull();
+  });
+
+  it('allows the opaque origin used by the packaged TV app', async () => {
+    const { app, post } = setupTest();
+    const options = await app.fetch(
+      new Request('https://pair.test/v1/discovery', {
+        method: 'OPTIONS',
+        headers: { Origin: 'null' },
+      }),
+      HOME
+    );
+
+    expect(options.headers.get('Access-Control-Allow-Origin')).toBe('null');
+    expect(
+      (await post({ role: 'client' }, HOME, { Origin: 'null' })).headers.get(
+        'Access-Control-Allow-Origin'
+      )
+    ).toBe('null');
+  });
+
+  it('only allows exact configured origins', async () => {
+    const { app, post } = setupTest({ allowedOrigins: ['https://tv.example'] });
+    const options = (origin: string) =>
+      app.fetch(
+        new Request('https://pair.test/v1/discovery', {
+          method: 'OPTIONS',
+          headers: { Origin: origin },
+        }),
+        HOME
+      );
+
+    expect((await options('https://tv.example')).status).toBe(204);
+    expect((await options('https://tv.example')).headers.get('Access-Control-Allow-Origin')).toBe(
+      'https://tv.example'
+    );
+    expect(
+      (await post({ role: 'client' }, HOME, { Origin: 'https://tv.example' })).headers.get(
+        'Access-Control-Allow-Origin'
+      )
+    ).toBe('https://tv.example');
+    expect(
+      (await options('https://tv.example.evil')).headers.get('Access-Control-Allow-Origin')
+    ).toBeNull();
+    expect(
+      (await post({ role: 'client' }, HOME, { Origin: 'https://tv.example.evil' })).headers.get(
+        'Access-Control-Allow-Origin'
+      )
+    ).toBeNull();
+  });
+});
+
+describe('clientIpFrom', () => {
+  it('ignores the client IP header unless the peer is trusted', () => {
+    expect(clientIpFrom('9.9.9.9', '203.0.113.1', [])).toBe('203.0.113.1');
+    expect(clientIpFrom('9.9.9.9', '203.0.113.1', ['203.0.113.1'])).toBe('9.9.9.9');
+    expect(clientIpFrom(' 1.1.1.1, 9.9.9.9 ', '203.0.113.1', ['203.0.113.0/24'])).toBe('9.9.9.9');
+    expect(clientIpFrom('9.9.9.9', undefined, ['203.0.113.1'])).toBe('unknown');
+    expect(clientIpFrom(null, '203.0.113.1', ['203.0.113.1'])).toBe('203.0.113.1');
+  });
+
+  it('matches IPv4 and IPv6 CIDRs without mixing address families', () => {
+    expect(clientIpFrom('9.9.9.9', '10.1.2.3', ['10.0.0.0/8'])).toBe('9.9.9.9');
+    expect(clientIpFrom('9.9.9.9', '11.1.2.3', ['10.0.0.0/8'])).toBe('11.1.2.3');
+    expect(clientIpFrom('9.9.9.9', '192.168.1.9', ['192.168.1.0/24'])).toBe('9.9.9.9');
+    expect(clientIpFrom('9.9.9.9', '2001:db8:1::5', ['2001:db8::/32'])).toBe('9.9.9.9');
+    expect(clientIpFrom('9.9.9.9', '2001:db9::5', ['2001:db8::/32'])).toBe('2001:db9::5');
+    expect(clientIpFrom('9.9.9.9', '10.0.0.1', ['::1/128'])).toBe('10.0.0.1');
+    expect(clientIpFrom('9.9.9.9', 'nope', ['10.0.0.0/8'])).toBe('nope');
+  });
+});
+
+describe('RateLimiter', () => {
+  it('keeps its window map bounded', () => {
+    const limiter = new RateLimiter(30, 60_000, () => 0, 2);
+    expect(limiter.take('a')).toBe(true);
+    expect(limiter.take('b')).toBe(true);
+    expect(limiter.take('c')).toBe(true);
+    expect(limiter.size).toBe(2);
+    expect(limiter.take('a')).toBe(true);
   });
 });
 
@@ -151,5 +260,37 @@ describe('normalizeServerUrl', () => {
   it('keeps the origin', () => {
     expect(normalizeServerUrl('http://192.168.1.10:3000/')).toBe('http://192.168.1.10:3000');
     expect(normalizeServerUrl('http://u:p@x.example')).toBeNull();
+    expect(normalizeServerUrl('http://192.168.1.10/' + 'x'.repeat(300))).toBeNull();
+  });
+
+  it('allows loopback, RFC1918, link-local, ULA and mDNS hosts', () => {
+    for (const url of [
+      'http://10.0.0.1',
+      'http://172.16.5.4:3000',
+      'http://172.31.255.255',
+      'http://192.168.1.10:3000',
+      'http://127.0.0.1:3000',
+      'http://169.254.1.1',
+      'http://[::1]:3000',
+      'http://[fe80::1]',
+      'http://[fc00::1]',
+      'http://[fd12:3456::1]',
+      'http://localhost:3000',
+      'http://nas.local:3000',
+    ]) {
+      expect(normalizeServerUrl(url)).not.toBeNull();
+    }
+  });
+
+  it('rejects public hosts', () => {
+    for (const url of [
+      'http://8.8.8.8',
+      'http://203.0.113.1',
+      'http://172.32.0.1',
+      'http://[2001:4860:4860::8888]',
+      'http://example.com',
+    ]) {
+      expect(normalizeServerUrl(url)).toBeNull();
+    }
   });
 });

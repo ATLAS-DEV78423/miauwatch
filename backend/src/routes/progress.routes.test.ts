@@ -18,6 +18,9 @@ const setupTest = (authenticated = true) => {
     update: jest.fn().mockResolvedValue(undefined),
     findByUser: jest.fn().mockResolvedValue([]),
   };
+  const rateLimitGuard = jest.fn(
+    () => async (_context: unknown, next: () => Promise<void>) => next()
+  );
   const app = new Hono();
   app.use('*', async (c, next) => {
     if (authenticated)
@@ -30,12 +33,20 @@ const setupTest = (authenticated = true) => {
   app.onError(handleError);
   app.route(
     '/progress',
-    createProgressRoutes({ progressService: service as unknown as ProgressService })
+    createProgressRoutes({
+      progressService: service as unknown as ProgressService,
+      rateLimitGuard: rateLimitGuard as never,
+    })
   );
-  return { app, service };
+  return { app, service, rateLimitGuard };
 };
 
 describe('progress routes', () => {
+  it('rate limits progress writes', async () => {
+    const { rateLimitGuard } = setupTest();
+    expect(rateLimitGuard).toHaveBeenCalledWith(expect.any(Number));
+  });
+
   it('delegates validated updates for the authenticated user and returns 204', async () => {
     const { app, service } = setupTest();
     const response = await app.request('/progress', {

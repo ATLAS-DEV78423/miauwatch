@@ -360,6 +360,7 @@ export class PlaybackSessionService {
           if (!(error instanceof WatchOnceRejectedError)) throw error;
           if (!result.source) throw new PlaybackUnavailableError('not_found');
           const rejectedId = result.source.id;
+          watchOnce.claimSettled(result.target, watchOwner);
           await watchOnce.release(rejectedId);
           if (!avoidSourceIds.includes(rejectedId)) avoidSourceIds.push(rejectedId);
           if (++failures >= 3) throw new PlaybackUnavailableError('not_found');
@@ -504,6 +505,7 @@ export class PlaybackSessionService {
       watchOnce: verifiedTarget !== undefined && verifiedTarget === prepared.target,
       matchKind: prepared.target?.matchKind ?? 'single',
     });
+    if (verifiedTarget) watchOnce?.claimSettled(verifiedTarget, watchOwner);
 
     const playbackId = randomBytes(16).toString('hex');
     this.rememberSession(playbackId, {

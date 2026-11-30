@@ -3,6 +3,9 @@ import type { Repository } from 'typeorm';
 import type { Database } from '@database/database';
 import { PlaybackGrant } from '@entities/playback-grant.entity';
 
+/** Same batch size in the repository query and the sweep loop. */
+export const WATCH_ONCE_SWEEP_BATCH = 500;
+
 export class PlaybackGrantRepository {
   private readonly repository: Repository<PlaybackGrant>;
 
@@ -28,7 +31,7 @@ export class PlaybackGrantRepository {
       .getOne();
   }
 
-  /** The still-valid watch-once grant for a playable, used to release storage on completion. */
+  /** The newest still-valid watch-once grant for a playable, used to release storage on completion. */
   async findWatchOnceForCompletion(
     userId: string,
     playableKind: PlaybackGrant['playableKind'],
@@ -42,26 +45,51 @@ export class PlaybackGrantRepository {
       .andWhere('grant.playableKey = :playableKey', { playableKey })
       .andWhere('grant.watchOnce = :watchOnce', { watchOnce: true })
       .andWhere('grant.expiresAt > :now', { now })
+      .orderBy('grant.createdAt', 'DESC')
+      .addOrderBy('grant.id', 'DESC')
       .getOne();
   }
 
-  /** Another live grant for the same playable means its session may still be streaming. */
-  async hasOtherActiveWatchOnceGrants(
+  /** Active grants of a user for a playable on one source, so stale grants on other files survive. */
+  async findActiveForCompletion(
+    userId: string,
     playableKind: PlaybackGrant['playableKind'],
     playableKey: string,
-    excludeId: number,
+    sourceId: number,
     now: Date
-  ): Promise<boolean> {
-    // Storage is shared by all profiles: another profile's grant may keep the file in use.
-    const count = await this.repository
+  ): Promise<PlaybackGrant[]> {
+    return this.repository
       .createQueryBuilder('grant')
-      .where('grant.playableKind = :playableKind', { playableKind })
+      .where('grant.userId = :userId', { userId })
+      .andWhere('grant.playableKind = :playableKind', { playableKind })
       .andWhere('grant.playableKey = :playableKey', { playableKey })
-      .andWhere('grant.watchOnce = :watchOnce', { watchOnce: true })
+      .andWhere('grant.sourceId = :sourceId', { sourceId })
       .andWhere('grant.expiresAt > :now', { now })
-      .andWhere('grant.id != :excludeId', { excludeId })
-      .getCount();
-    return count > 0;
+      .getMany();
+  }
+
+  /** All grants for a source, regardless of watch-once flag or expiry: storage is shared. */
+  async findAllForSource(sourceId: number): Promise<PlaybackGrant[]> {
+    return this.repository
+      .createQueryBuilder('grant')
+      .where('grant.sourceId = :sourceId', { sourceId })
+      .getMany();
+  }
+
+  /** Watch-once grants, including expired ones, in id order so the sweep can page through them. */
+  async findWatchOnceGrants(afterId = 0, limit = WATCH_ONCE_SWEEP_BATCH): Promise<PlaybackGrant[]> {
+    return this.repository
+      .createQueryBuilder('grant')
+      .where('grant.watchOnce = :watchOnce', { watchOnce: true })
+      .andWhere('grant.id > :afterId', { afterId })
+      .orderBy('grant.id', 'ASC')
+      .take(limit)
+      .getMany();
+  }
+
+  async deleteByIds(ids: number[]): Promise<void> {
+    if (!ids.length) return;
+    await this.repository.delete(ids);
   }
 
   async deleteById(id: number): Promise<void> {

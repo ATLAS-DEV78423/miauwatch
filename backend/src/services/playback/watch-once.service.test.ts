@@ -74,6 +74,37 @@ const setup = (overrides: Partial<WatchOnceServiceOptions> = {}) => {
   };
 };
 
+describe('WatchOnceService claim window', () => {
+  it('tracks a source from claim until the grant exists', async () => {
+    const { service } = setup();
+
+    expect(service.hasInFlight(7)).toBe(false);
+    await service.claim(target, 'owner-1');
+    expect(service.hasInFlight(7)).toBe(true);
+    service.claimSettled(target, 'owner-1');
+    expect(service.hasInFlight(7)).toBe(false);
+  });
+
+  it('drops the in-flight flag when a claim is released', async () => {
+    const { service } = setup();
+
+    await service.claim(target, 'owner-1');
+    await service.releaseClaim(target, 'owner-1');
+
+    expect(service.hasInFlight(7)).toBe(false);
+  });
+
+  it('keeps the flag while another viewer is still verifying the same source', async () => {
+    const { service } = setup();
+
+    await service.claim(target, 'owner-1');
+    await service.claim(target, 'owner-2');
+    service.claimSettled(target, 'owner-1');
+
+    expect(service.hasInFlight(7)).toBe(true);
+  });
+});
+
 describe('WatchOnceService.verify', () => {
   it('rejects an executable target without polling, probing or scanning it', async () => {
     const { service, isFileComplete, probeFresh, scan, sleep } = setup();
