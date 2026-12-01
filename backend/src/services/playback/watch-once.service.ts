@@ -10,6 +10,9 @@ import type { PlaybackTarget } from './playback-target';
 /** A file that cannot be admitted for watch-once playback; the caller releases and tries another. */
 export class WatchOnceRejectedError extends Error {}
 
+/** A file over the scanner's ceiling: skip the source rather than delete storage another profile keeps. */
+export class WatchOnceSizeRejectedError extends WatchOnceRejectedError {}
+
 /** clamd caps its size directives at 4 GB and streams at 2 GB; keep scans inside that limit. */
 export const MAX_CLAMAV_SCAN_BYTES = 2_000_000_000;
 
@@ -19,7 +22,12 @@ export interface WatchOnceServiceOptions {
     'getMediaFiles' | 'isFileComplete' | 'predownload' | 'releaseClaims' | 'removeStorageWithResult'
   >;
   audio: Pick<AudioPlaybackService, 'probeFresh'>;
-  clamAv: Pick<ClamAvService, 'scan'>;
+  /** Absent when no scanner is configured: extension and ffprobe alone gate playback. */
+  clamAv?: Pick<ClamAvService, 'scan'>;
+  /** Admit files over the scanner ceiling without a scan instead of skipping their source. */
+  skipOversize?: boolean;
+  /** Never scan; a complete file that passes ffprobe is the gate. */
+  probeOnly?: boolean;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
   timeoutMs?: number;
@@ -32,6 +40,8 @@ export class WatchOnceService {
   private readonly mediaLoad: WatchOnceServiceOptions['mediaLoad'];
   private readonly audio: WatchOnceServiceOptions['audio'];
   private readonly clamAv: WatchOnceServiceOptions['clamAv'];
+  private readonly skipOversize: boolean;
+  private readonly probeOnly: boolean;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly now: () => number;
   private readonly timeoutMs: number;
@@ -44,6 +54,8 @@ export class WatchOnceService {
     this.mediaLoad = options.mediaLoad;
     this.audio = options.audio;
     this.clamAv = options.clamAv;
+    this.skipOversize = options.skipOversize ?? false;
+    this.probeOnly = options.probeOnly ?? false;
     this.sleep =
       options.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
     this.now = options.now ?? Date.now;
@@ -90,16 +102,25 @@ export class WatchOnceService {
     return layout.files.filter(file => isVideoFile(file.path)).length > 1;
   }
 
+  /**
+   * Reject a file the scanner can never read before it is claimed, so an oversized movie or
+   * episode is skipped before anything downloads. Accepts files when no scan will run.
+   */
+  async checkSize(target: PlaybackTarget): Promise<void> {
+    if (!this.scannerApplies() || this.skipOversize) return;
+    const length = (await this.fileLength(target)) ?? 0;
+    if (length > MAX_CLAMAV_SCAN_BYTES) throw this.oversize(target);
+  }
+
   /** Reject unless the file is a complete, probed video. */
   async verify(target: PlaybackTarget): Promise<void> {
     if (!isVideoFile(target.filePath))
       throw new WatchOnceRejectedError(`Not a video file: ${target.filePath}`);
-    const layout = await this.mediaLoad.getMediaFiles(target);
-    const file = layout.files.find(entry => entry.path === target.filePath);
-    if (file && file.length > MAX_CLAMAV_SCAN_BYTES)
-      throw new WatchOnceRejectedError(
-        `File exceeds the antivirus scan limit of ${MAX_CLAMAV_SCAN_BYTES} bytes: ${target.filePath}`
-      );
+    // An unknown length (0 here) still waits for the complete file; only a known oversize need
+    // never be downloaded or scanned.
+    const oversize =
+      this.scannerApplies() && ((await this.fileLength(target)) ?? 0) > MAX_CLAMAV_SCAN_BYTES;
+    if (oversize && !this.skipOversize) throw this.oversize(target);
     const deadline = this.now() + this.timeoutMs;
     for (;;) {
       if (this.now() >= deadline) throw new WatchOnceRejectedError('File download timed out.');
@@ -109,8 +130,24 @@ export class WatchOnceService {
     const probe = await this.audio.probeFresh(target);
     if (!probe.streams?.some(stream => stream.codec_type === 'video'))
       throw new WatchOnceRejectedError(`No video stream: ${target.filePath}`);
-    if ((await this.clamAv.scan(target)) === 'found')
+    if (this.scannerApplies() && !oversize && (await this.clamAv!.scan(target)) === 'found')
       throw new WatchOnceRejectedError(`Malware found in ${target.filePath}`);
+  }
+
+  /** Whether a configured scanner will run; `probeOnly` turns it off even when it is reachable. */
+  private scannerApplies(): boolean {
+    return !!this.clamAv && !this.probeOnly;
+  }
+
+  private async fileLength(target: PlaybackTarget): Promise<number | null> {
+    const layout = await this.mediaLoad.getMediaFiles(target);
+    return layout.files.find(file => file.path === target.filePath)?.length ?? null;
+  }
+
+  private oversize(target: PlaybackTarget): WatchOnceSizeRejectedError {
+    return new WatchOnceSizeRejectedError(
+      `File exceeds the antivirus scan limit of ${MAX_CLAMAV_SCAN_BYTES} bytes: ${target.filePath}`
+    );
   }
 
   /** Remove source storage once viewers stop streaming it, or give up with the last outcome. */

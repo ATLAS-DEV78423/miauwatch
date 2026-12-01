@@ -8,6 +8,7 @@
 #   docker-compose.all-in-one.yml    run every service in one container (no VPN), to save resources
 #   docker-compose.https.yml         HTTPS for a domain with Caddy
 #   docker-compose.flaresolverr.yml  FlareSolverr for Cloudflare-protected sources
+#   docker-compose.av.yml            ClamAV scanning of watch-once downloads
 #   docker-compose.tracing.yml       OpenTelemetry tracing to Jaeger
 #   docker-compose.build.yml         build the images from a clone of the repository
 # e.g. COMPOSE_FILE=docker-compose.yml:docker-compose.vpn.yml:docker-compose.https.yml
@@ -47,12 +48,9 @@ services:
       # it then shares the VPN's network with the source service.
       FLARESOLVERR_URL: http://flaresolverr:8191
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+      # No scanner by default: docker-compose.av.yml adds ClamAV and points CLAMAV_HOST at it.
+      # Without it watch-once relies on its extension and ffprobe checks.
       DEBUG: ${DEBUG:-}
-      # Optional ClamAV scan of watch-once downloads; needs the av profile, see
-      # docs/setup/docker-setup.md#antivirus-scanning-watch-once. Defaults match the config keys.
-      CLAMAV_HOST: ${CLAMAV_HOST:-clamav}
-      CLAMAV_PORT: ${CLAMAV_PORT:-3310}
-      CLAMAV_SCAN_TIMEOUT_MS: ${CLAMAV_SCAN_TIMEOUT_MS:-120000}
       # Samsung TV discovery, see docs/setup/samsung-tv.md#how-the-tv-finds-your-server. In Docker the server
       # cannot see its network address, so set TV_PAIRING_ADDRESSES (e.g. http://192.168.1.10:3000) in .env.
       TV_PAIRING_ENABLED: ${TV_PAIRING_ENABLED:-true}
@@ -60,9 +58,6 @@ services:
       TV_PAIRING_ADDRESSES: ${TV_PAIRING_ADDRESSES:-}
     volumes:
       - miauflix_data:/usr/src/app/data
-    networks:
-      - default
-      - internal
     depends_on:
       miauwatch-catalog-services:
         condition: service_healthy
@@ -87,9 +82,6 @@ services:
     volumes:
       # Shared by the service containers: each service keeps its own directory in it.
       - miauflix_services_data:/app/data
-    networks:
-      - default
-      - internal
     restart: unless-stopped
     labels:
       com.centurylinklabs.watchtower.enable: 'true'
@@ -104,9 +96,6 @@ services:
       SOURCES_DATA_DIR: /app/data/sources
     volumes:
       - miauflix_services_data:/app/data
-    networks:
-      - default
-      - internal
     restart: unless-stopped
     labels:
       com.centurylinklabs.watchtower.enable: 'true'
@@ -124,9 +113,6 @@ services:
       - miauflix_services_data:/app/data
       # Same path the backend used, so storage recorded before media-load ran the engine resolves.
       - ${DOWNLOADS_HOST_PATH:-./downloads}:/usr/src/app/downloads
-    networks:
-      - default
-      - internal
     restart: unless-stopped
     labels:
       com.centurylinklabs.watchtower.enable: 'true'
@@ -145,9 +131,6 @@ services:
     volumes:
       - miauflix_services_data:/app/data
       - ${DOWNLOADS_HOST_PATH:-./downloads}:/usr/src/app/downloads
-    networks:
-      - default
-      - internal
     restart: unless-stopped
     labels:
       com.centurylinklabs.watchtower.enable: 'true'
@@ -175,26 +158,6 @@ services:
       COLLECTOR_OTLP_ENABLED: 'true'
     ports:
       - '127.0.0.1:16686:16686' # Jaeger UI, this computer only
-    restart: unless-stopped
-
-  # Off until COMPOSE_PROFILES=av is set in .env. Scans watch-once downloads before playback.
-  # The default network lets freshclam fetch signatures; internal is where the backend scans.
-  clamav:
-    # Debian tag is multi-arch (amd64 + arm64); clamav/clamav:stable is amd64-only.
-    image: clamav/clamav-debian:stable
-    profiles: [av]
-    environment:
-      # clamd caps size directives at 4 GB and streams at 2 GB; watch-once rejects bigger files.
-      CLAMD_CONF_StreamMaxLength: '2000000000'
-      CLAMD_CONF_MaxFileSize: '2000000000'
-      CLAMD_CONF_MaxScanSize: '2000000000'
-      # Report skipped oversize files as an alert instead of silently calling them clean.
-      CLAMD_CONF_AlertExceedsMax: 'yes'
-    volumes:
-      - clamav_data:/var/lib/clamav
-    networks:
-      - default
-      - internal
     restart: unless-stopped
 
   # Docker only marks a container unhealthy, it never restarts it (restart: only covers exits).
@@ -235,15 +198,8 @@ services:
       - no-new-privileges:true
     restart: unless-stopped
 
-networks:
-  # Private segment for backend <-> services traffic. FlareSolverr, Jaeger and the VPN
-  # container stay on the default network only.
-  internal:
-    internal: true
-
 volumes:
   # Named before the rename to Miauwatch: renaming them would start from empty volumes
   miauflix_data:
   miauflix_services_data:
   flaresolverr_config:
-  clamav_data: # ClamAV signature database, so restarts don't re-download it

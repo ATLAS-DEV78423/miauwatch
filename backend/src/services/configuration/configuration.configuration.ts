@@ -89,11 +89,12 @@ export const serverConfigurationDefinition = serviceConfiguration({
       transform: transforms.number({ min: 1, max: 65535, integer: true }),
     }),
     CLAMAV_HOST: variable({
-      description: 'ClamAV server host. Only used for watch-once virus scanning',
+      description:
+        'ClamAV server host. Only used for watch-once virus scanning; unset, no scan runs and watch-once relies on its extension and ffprobe checks',
       required: false,
-      defaultValue: 'clamav',
+      defaultValue: '',
       example: 'clamav',
-      transform: transforms.string({ minLength: 1 }),
+      transform: transforms.optional(transforms.string({ minLength: 1 })),
     }),
     CLAMAV_PORT: variable({
       description: 'ClamAV server port. Only used for watch-once virus scanning',
@@ -109,6 +110,32 @@ export const serverConfigurationDefinition = serviceConfiguration({
       defaultValue: '120000',
       example: '120000',
       transform: transforms.number({ min: 1000, integer: true }),
+    }),
+    WATCH_ONCE_AV_SKIP_OVERSIZE: variable({
+      description:
+        'Skip the ClamAV scan for files above its 2 GB limit and admit them after the extension and ffprobe checks, instead of skipping those sources',
+      booleanStateDescriptions: {
+        true: 'Oversize files play without a scan',
+        false: 'Oversize files are skipped',
+      },
+      required: false,
+      advanced: true,
+      defaultValue: 'false',
+      example: 'true',
+      transform: transforms.boolean(),
+    }),
+    WATCH_ONCE_AV_PROBE_ONLY: variable({
+      description:
+        'Never run ClamAV for watch-once; only a complete file that passes ffprobe plays',
+      booleanStateDescriptions: {
+        true: 'No antivirus scan; ffprobe only',
+        false: 'Antivirus scan when configured',
+      },
+      required: false,
+      advanced: true,
+      defaultValue: 'false',
+      example: 'true',
+      transform: transforms.boolean(),
     }),
     DATA_DIR: variable({
       description:

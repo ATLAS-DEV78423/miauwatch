@@ -6,7 +6,7 @@ import type { Database } from '@database/database';
 import { AudioConversionRequiredError, AudioPlaybackError } from './audio-playback.service';
 import { ClamAvUnavailableError } from './clamav.service';
 import { PlaybackSessionService, PlaybackUnavailableError } from './playback-session.service';
-import { WatchOnceRejectedError } from './watch-once.service';
+import { WatchOnceRejectedError, WatchOnceSizeRejectedError } from './watch-once.service';
 
 const movie = <T>(source: T) => ({ source, filePath: 'movie.mkv', matchKind: 'movie' as const });
 
@@ -1530,6 +1530,7 @@ describe('PlaybackSessionService', () => {
       };
       const verify = jest.fn(async (_target: { source: { id: number } }) => undefined);
       const claim = jest.fn(async () => undefined);
+      const checkSize = jest.fn(async (_target: { source: { id: number } }) => undefined);
       const release = jest.fn(async (_sourceId: number) => ({ status: 'removed' }));
       const releaseClaim = jest.fn(async () => undefined);
       const claimSettled = jest.fn();
@@ -1540,9 +1541,20 @@ describe('PlaybackSessionService', () => {
         config: { getOrThrow: () => 60_000 } as never,
         audioPlaybackService: audio as never,
         users: users as never,
-        watchOnce: { claim, verify, release, releaseClaim, claimSettled } as never,
+        watchOnce: { claim, checkSize, verify, release, releaseClaim, claimSettled } as never,
       });
-      return { service, grants, users, claim, verify, release, releaseClaim, claimSettled, audio };
+      return {
+        service,
+        grants,
+        users,
+        claim,
+        checkSize,
+        verify,
+        release,
+        releaseClaim,
+        claimSettled,
+        audio,
+      };
     };
 
     it('waits for verification and grants the target match kind', async () => {
@@ -1590,6 +1602,28 @@ describe('PlaybackSessionService', () => {
       await service.create('user', playable, preferences);
 
       expect(claimSettled).toHaveBeenCalledWith(rejected, 'user:user:m:1');
+    });
+
+    it('skips an oversized source without deleting storage another profile keeps', async () => {
+      const prepare = jest
+        .fn()
+        .mockResolvedValueOnce({ source: { id: 1 }, target: movie({ id: 1 }), state: 'ready' })
+        .mockResolvedValueOnce({ source: { id: 2 }, target: movie({ id: 2 }), state: 'ready' });
+      const { service, grants, checkSize, verify, release, claim } = setup(true, prepare);
+      checkSize.mockImplementation(async (target: { source: { id: number } }) => {
+        if (target.source.id === 1) throw new WatchOnceSizeRejectedError('too large');
+      });
+
+      const session = await service.create('user', playable, preferences);
+
+      expect(release).not.toHaveBeenCalled();
+      expect(claim).toHaveBeenCalledTimes(1);
+      expect(verify).toHaveBeenCalledTimes(1);
+      expect(verify).toHaveBeenCalledWith(movie({ id: 2 }));
+      expect(session?.source.id).toBe(2);
+      expect(grants.create).toHaveBeenCalledWith(
+        expect.objectContaining({ sourceId: 2, watchOnce: true })
+      );
     });
 
     it('releases a rejected source, avoids it, and plays the next good source', async () => {

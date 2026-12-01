@@ -10,6 +10,7 @@ import {
   WatchOnceRejectedError,
   WatchOnceService,
   type WatchOnceServiceOptions,
+  WatchOnceSizeRejectedError,
 } from './watch-once.service';
 
 const target = {
@@ -102,6 +103,57 @@ describe('WatchOnceService claim window', () => {
     service.claimSettled(target, 'owner-1');
 
     expect(service.hasInFlight(7)).toBe(true);
+  });
+});
+
+describe('WatchOnceService size policy', () => {
+  const oversize = {
+    storeName: 's',
+    filenameSalt: 'k',
+    pieceLength: 1,
+    files: [{ path: 'movie.mkv', length: MAX_CLAMAV_SCAN_BYTES + 1, offset: 0 }],
+  };
+
+  it('rejects an oversized file before it is claimed or downloaded', async () => {
+    const { service, getMediaFiles, predownload } = setup();
+    getMediaFiles.mockResolvedValueOnce(oversize);
+
+    await expect(service.checkSize(target)).rejects.toBeInstanceOf(WatchOnceSizeRejectedError);
+    expect(getMediaFiles).toHaveBeenCalledWith(target);
+    expect(predownload).not.toHaveBeenCalled();
+  });
+
+  it('skips the size check when oversized files may play unscanned', async () => {
+    const { service, getMediaFiles } = setup({ skipOversize: true });
+
+    await expect(service.checkSize(target)).resolves.toBeUndefined();
+    expect(getMediaFiles).not.toHaveBeenCalled();
+  });
+
+  it('skips an oversize scan after the complete-file probe', async () => {
+    const { service, getMediaFiles, probeFresh, scan } = setup({ skipOversize: true });
+    getMediaFiles.mockResolvedValueOnce(oversize);
+
+    await expect(service.verify(target)).resolves.toBeUndefined();
+    expect(probeFresh).toHaveBeenCalledWith(target);
+    expect(scan).not.toHaveBeenCalled();
+  });
+
+  it('never scans in probe-only mode', async () => {
+    const { service, probeFresh, scan } = setup({ probeOnly: true });
+
+    await expect(service.verify(target)).resolves.toBeUndefined();
+    expect(probeFresh).toHaveBeenCalledWith(target);
+    expect(scan).not.toHaveBeenCalled();
+  });
+
+  it('uses extension and ffprobe alone when no scanner is configured', async () => {
+    const { service, getMediaFiles, probeFresh, scan } = setup({ clamAv: undefined });
+
+    await expect(service.verify(target)).resolves.toBeUndefined();
+    expect(getMediaFiles).not.toHaveBeenCalled();
+    expect(probeFresh).toHaveBeenCalledWith(target);
+    expect(scan).not.toHaveBeenCalled();
   });
 });
 

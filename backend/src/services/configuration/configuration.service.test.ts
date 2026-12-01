@@ -86,14 +86,19 @@ describe('ClamAV configuration', () => {
       clearEnvironmentVariable('CLAMAV_HOST'),
       clearEnvironmentVariable('CLAMAV_PORT'),
       clearEnvironmentVariable('CLAMAV_SCAN_TIMEOUT_MS'),
+      clearEnvironmentVariable('WATCH_ONCE_AV_SKIP_OVERSIZE'),
+      clearEnvironmentVariable('WATCH_ONCE_AV_PROBE_ONLY'),
     ];
     try {
       const configuration = new ConfigurationService();
       await configuration.init();
 
-      expect(configuration.get('CLAMAV_HOST')).toBe('clamav');
+      // No scanner unless the deployment names one; watch-once then uses extension + ffprobe.
+      expect(configuration.get('CLAMAV_HOST')).toBe('');
       expect(configuration.get('CLAMAV_PORT')).toBe(3310);
       expect(configuration.get('CLAMAV_SCAN_TIMEOUT_MS')).toBe(120000);
+      expect(configuration.get('WATCH_ONCE_AV_SKIP_OVERSIZE')).toBe(false);
+      expect(configuration.get('WATCH_ONCE_AV_PROBE_ONLY')).toBe(false);
     } finally {
       for (const undo of restore) undo();
     }

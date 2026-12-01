@@ -166,7 +166,7 @@ const watchOnceGrant = (matchKind: PlaybackGrant['matchKind'] = 'single'): Playb
   sourceId: 42,
   playableKind: 'movie',
   playableKey: 'm:123',
-  expiresAt: new Date('2026-12-01T00:00:00Z'),
+  expiresAt: new Date('2099-12-01T00:00:00Z'),
   watchOnce: true,
   matchKind,
   createdAt: new Date('2026-11-28T00:00:00Z'),

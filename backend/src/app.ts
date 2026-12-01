@@ -193,16 +193,21 @@ try {
     sourceWarmupController,
     db.getProgressRepository()
   );
-  const clamAvService = new ClamAvService({
-    host: configurationService.getOrThrow('CLAMAV_HOST'),
-    port: configurationService.getOrThrow('CLAMAV_PORT'),
-    timeoutMs: configurationService.getOrThrow('CLAMAV_SCAN_TIMEOUT_MS'),
-    mediaLoad: mediaLoadClient,
-  });
+  const clamAvHost = configurationService.getOrThrow('CLAMAV_HOST');
+  const clamAvService = clamAvHost
+    ? new ClamAvService({
+        host: clamAvHost,
+        port: configurationService.getOrThrow('CLAMAV_PORT'),
+        timeoutMs: configurationService.getOrThrow('CLAMAV_SCAN_TIMEOUT_MS'),
+        mediaLoad: mediaLoadClient,
+      })
+    : undefined;
   const watchOnceService = new WatchOnceService({
     mediaLoad: mediaLoadClient,
     audio: audioPlaybackService,
-    clamAv: clamAvService,
+    ...(clamAvService ? { clamAv: clamAvService } : {}),
+    skipOversize: configurationService.getOrThrow('WATCH_ONCE_AV_SKIP_OVERSIZE'),
+    probeOnly: configurationService.getOrThrow('WATCH_ONCE_AV_PROBE_ONLY'),
   });
   const watchOnceCleanup = new WatchOnceCleanupService({
     grants: db.getPlaybackGrantRepository(),

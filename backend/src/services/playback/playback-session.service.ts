@@ -45,7 +45,11 @@ import {
   type RemuxRequest,
   type TvRemuxService,
 } from './tv-remux.service';
-import { WatchOnceRejectedError, type WatchOnceService } from './watch-once.service';
+import {
+  WatchOnceRejectedError,
+  type WatchOnceService,
+  WatchOnceSizeRejectedError,
+} from './watch-once.service';
 
 /** How often live sessions' sources are sampled. */
 const HEALTH_SAMPLE_MS = 1_000;
@@ -394,11 +398,29 @@ export class PlaybackSessionService {
           throw new PlaybackUnavailableError('not_found');
         }
         try {
+          // Before claiming: an oversized file can never pass the scan, so download nothing.
+          await watchOnce.checkSize(result.target);
           await watchOnce.claim(result.target, watchOwner);
           await watchOnce.verify(result.target);
           verifiedTarget = result.target;
           return result;
         } catch (error) {
+          if (error instanceof WatchOnceSizeRejectedError) {
+            // Storage is shared with other profiles: skip the source instead of deleting it. The
+            // size check runs before the claim, so there is no claim to release.
+            const skippedId = result.source?.id;
+            if (skippedId === undefined) throw new PlaybackUnavailableError('not_found');
+            logger.info(
+              'PlaybackSessionService',
+              `Source ${skippedId} is larger than the antivirus scan limit; skipping it`
+            );
+            if (!avoidSourceIds.includes(skippedId)) avoidSourceIds.push(skippedId);
+            if (++failures >= 3) throw new PlaybackUnavailableError('not_found');
+            result = await prepare(hevc);
+            if (result.exhausted) throw new PlaybackUnavailableError('exhausted');
+            if (result.noRoom) throw new PlaybackUnavailableError('insufficient_storage');
+            continue;
+          }
           if (error instanceof ClamAvUnavailableError) {
             // A scanner outage is infrastructure: keep the file, skip the source, never delete it.
             // The watched claim never expires, so drop it or this source pins storage forever.
