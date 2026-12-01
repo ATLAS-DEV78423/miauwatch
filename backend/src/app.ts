@@ -194,6 +194,11 @@ try {
     db.getProgressRepository()
   );
   const clamAvHost = configurationService.getOrThrow('CLAMAV_HOST');
+  if (!clamAvHost)
+    logger.warn(
+      'App',
+      'CLAMAV_HOST is not set: watch-once admits files after the extension and ffprobe checks with no antivirus scan. Add docker-compose.av.yml to scan.'
+    );
   const clamAvService = clamAvHost
     ? new ClamAvService({
         host: clamAvHost,

@@ -188,6 +188,8 @@ It uses the same data volume, so you can switch either way and run `docker compo
 COMPOSE_FILE=docker-compose.yml:docker-compose.av.yml
 ```
 
+If you previously enabled the scanner with `COMPOSE_PROFILES=av`, replace that with the `COMPOSE_FILE` line above: the `clamav` service now lives in `docker-compose.av.yml`.
+
 Restart the stack with `docker compose up -d`, then wait for the first signature update to finish before playing a watch-once title (`docker compose logs clamav` shows the download). Signatures are kept in the `clamav_data` volume, so later restarts don't fetch them again.
 
 Without that file no scanner is configured: `CLAMAV_HOST` is unset and watch-once relies on its extension and ffprobe checks on the complete file. With the scanner configured, playback **fails closed** if it is unreachable or a scan times out: Miauwatch does not play the file, avoids that source and tries another one, and keeps the file. A file ClamAV reports as infected is deleted and the source is skipped.

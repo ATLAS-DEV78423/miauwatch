@@ -407,9 +407,10 @@ export class PlaybackSessionService {
         } catch (error) {
           if (error instanceof WatchOnceSizeRejectedError) {
             // Storage is shared with other profiles: skip the source instead of deleting it. The
-            // size check runs before the claim, so there is no claim to release.
+            // pre-claim check usually throws before claiming, but the post-claim re-check can too.
             const skippedId = result.source?.id;
             if (skippedId === undefined) throw new PlaybackUnavailableError('not_found');
+            if (result.target) await watchOnce.releaseClaim(result.target, watchOwner);
             logger.info(
               'PlaybackSessionService',
               `Source ${skippedId} is larger than the antivirus scan limit; skipping it`

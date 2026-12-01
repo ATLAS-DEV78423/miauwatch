@@ -1609,7 +1609,7 @@ describe('PlaybackSessionService', () => {
         .fn()
         .mockResolvedValueOnce({ source: { id: 1 }, target: movie({ id: 1 }), state: 'ready' })
         .mockResolvedValueOnce({ source: { id: 2 }, target: movie({ id: 2 }), state: 'ready' });
-      const { service, grants, checkSize, verify, release, claim } = setup(true, prepare);
+      const { service, grants, checkSize, verify, release, releaseClaim } = setup(true, prepare);
       checkSize.mockImplementation(async (target: { source: { id: number } }) => {
         if (target.source.id === 1) throw new WatchOnceSizeRejectedError('too large');
       });
@@ -1617,13 +1617,31 @@ describe('PlaybackSessionService', () => {
       const session = await service.create('user', playable, preferences);
 
       expect(release).not.toHaveBeenCalled();
-      expect(claim).toHaveBeenCalledTimes(1);
+      expect(releaseClaim).toHaveBeenCalledWith(movie({ id: 1 }), 'user:user:m:1');
       expect(verify).toHaveBeenCalledTimes(1);
       expect(verify).toHaveBeenCalledWith(movie({ id: 2 }));
       expect(session?.source.id).toBe(2);
       expect(grants.create).toHaveBeenCalledWith(
         expect.objectContaining({ sourceId: 2, watchOnce: true })
       );
+    });
+
+    it('drops the claim when the post-claim re-check rejects an oversized file', async () => {
+      const prepare = jest
+        .fn()
+        .mockResolvedValueOnce({ source: { id: 1 }, target: movie({ id: 1 }), state: 'ready' })
+        .mockResolvedValueOnce({ source: { id: 2 }, target: movie({ id: 2 }), state: 'ready' });
+      const { service, verify, claim, release, releaseClaim } = setup(true, prepare);
+      verify.mockImplementation(async (target: { source: { id: number } }) => {
+        if (target.source.id === 1) throw new WatchOnceSizeRejectedError('too large');
+      });
+
+      const session = await service.create('user', playable, preferences);
+
+      expect(claim).toHaveBeenCalledWith(movie({ id: 1 }), 'user:user:m:1');
+      expect(releaseClaim).toHaveBeenCalledWith(movie({ id: 1 }), 'user:user:m:1');
+      expect(release).not.toHaveBeenCalled();
+      expect(session?.source.id).toBe(2);
     });
 
     it('releases a rejected source, avoids it, and plays the next good source', async () => {

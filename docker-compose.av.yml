@@ -22,7 +22,8 @@ services:
 
   miauwatch:
     environment:
-      CLAMAV_HOST: clamav
+      # Respects a CLAMAV_HOST from .env, so a host running elsewhere can win over this service.
+      CLAMAV_HOST: ${CLAMAV_HOST:-clamav}
     depends_on:
       clamav:
         condition: service_started
