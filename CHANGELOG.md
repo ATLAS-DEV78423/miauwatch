@@ -7,6 +7,29 @@ Release notes for viewers and self-hosters. See the [detailed changelog](DETAILE
 ### Playback
 
 - Hover over the seek bar to preview the frame at that point. On Samsung TVs, Left and Right pause the video and show a strip of frames 10 seconds apart. OK or Play jumps to the selected frame, and Back returns to where you were.
+- A short buffering pause no longer makes the player switch sources in a loop. A source that has been playing reloads where you are instead of being dropped, and a new source is no longer marked as failed just because the server took a while to start it.
+- Videos in 10-bit H.264 (Hi10P, common in older anime releases), which no TV or browser can play, are no longer sent to the player as they are: they're converted, or playback moves to another source.
+- Video conversion now turns itself on when needed. The new "Video conversion" setting is automatic by default: a source that needs no conversion is played when a comparable one is available (alive, at most one quality step lower, in your language), and otherwise the video is converted if the server has CPU to spare, at 720p when 1080p doesn't fit. It can also be set to always or never; servers with "Convert H.265 to H.264" on keep converting always. Conversion uses more than one CPU thread when the video needs it, and a 24 fps film is no longer converted to 30 fps.
+- Releases whose name says 10-bit H.264, or H.265 your device can't play, are tried after the others. When the server can't inspect a file right away, it tries again in the background, and a video already playing gets converted then if it needs it.
+- On Samsung TVs, subtitles show every line on screen at once. A long on-screen sign ("[The Plot Thus Far]") no longer hides the dialogue under it.
+
+### Sources
+
+- Miauwatch no longer comes with source providers. Setup now asks you to add the ones you choose: it explains the three kinds (Stremio addon, your own Jackett or Prowlarr, or an indexer from the public catalog), each on its own page with step-by-step instructions, and turns on each source you add (also on servers configured from `.env`, where an admin is asked while no source is on), and you can change them later under Settings → Sources. Existing servers keep the providers they had.
+- Newly found sources that hadn't been downloaded before could fail to play right away ("Invalid torrent identifier"). They play again, including the ones already saved, and start without waiting for the server to check an empty download.
+- An episode no longer plays a special from a season pack instead (for example "Gintama Special - 01" for Gintama episode 1). Links already saved that way are removed when the server updates.
+- Specials are matched by their title as well as their number, so a special no longer plays a different one that shares its number ("Gintama x Mameshiba - 01" for "Jump Festa 2005 Special").
+- Anime specials and OVAs are looked up by the anime databases' own entries, so more of them find a source and fewer find the wrong one. Stremio addons that support Kitsu ids, such as Torrentio, are also asked by Kitsu id for regular anime episodes, which finds more sources. When Kitsu splits a season in two (JoJo's Stone Ocean Part 2), later episodes are asked in Kitsu's own numbering, so they no longer find another episode's sources. OVAs with an entry of their own are also searched on anime sites by that entry's title, in other languages too.
+- Anime specials that belong to the main series (Gintama's "Jump Festa 2005 Special") are searched for by their title on anime sites. A file whose name runs the title's words together ("Daihanseikai" for "Dai Hanseikai") counts as named for the special.
+- A source whose torrent file had to be fetched from peers could never be downloaded afterwards ("Invalid torrent identifier"), so it couldn't serve as a backup when the playing source slowed down. The file is now saved correctly, and the ones saved broken are fetched again when the server updates.
+- A special's file can now be named the way anime databases name it rather than as the catalog does, so Gintama's "A Heart Without Love Does Not Smoke" plays `Aizome Kaori-hen - 02`. For a special with several episodes, the file must also give the right number.
+- An anime episode no longer plays a spin-off, special or different show that shares its number (Gintama episode 3 played "3-nen Z-gumi Ginpachi-sensei - 03", episode 1 a Magi episode). Links already saved that way are removed when the server updates.
+- An anime episode found only in complete-series packs (Gintama episode 3) could fail to load: the search stopped at the first pack and never asked Torrentio, which knows which file holds the episode. An anime pack now counts only once it is known to hold the episode.
+- When the TV avoids converted audio, playback no longer moves to a much lower-resolution source whose name only claims the same quality (Gintama episode 3 left a 1080p file with Opus audio for a "1080p" release that is a 576p DVD upscale). The other source is checked first, and is used only when it is at most one step lower (720p for 1080p). Looking for that other source takes at most 20 seconds, skips releases whose name already rules them out, and refuses one whose name gives no quality, so playback no longer takes minutes to start.
+
+### Samsung TV
+
+- Each release now includes the Samsung TV app (`miauwatch.wgt`). When installing it with Apps2Samsung, you can enter your server's address, or leave it empty and pick the server on the TV.
 
 ## 2026-11-23 v0.4.0 Rename into Miauwatch
 

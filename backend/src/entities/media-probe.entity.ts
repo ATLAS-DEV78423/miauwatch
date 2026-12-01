@@ -15,6 +15,13 @@ export class MediaProbe {
   @Column({ type: 'text', name: 'k', transformer: encryptedText({ deterministic: true }) })
   filePath: string;
 
+  /**
+   * What the probe asked ffprobe for (see `MEDIA_PROBE_VERSION`): an older one lacks fields
+   * delivery decisions now need, so the file is probed again.
+   */
+  @Column({ type: 'integer', default: 1 })
+  version: number;
+
   /** Raw ffprobe JSON, so delivery decisions can change without probing again. */
   @Column({ type: 'text', name: 'v', transformer: encryptedText({ deterministic: false }) })
   result: string;

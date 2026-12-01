@@ -1,7 +1,14 @@
-import type { MatchedBy, SourceCandidate, SourceSearchRequest } from '@miauwatch/service-contracts';
+import { namesSpecial } from '@miauwatch/anime-mapping';
+import type {
+  MatchedBy,
+  SourceCandidate,
+  SourceSearchRequest,
+  SpecialNames,
+} from '@miauwatch/service-contracts';
 import {
   calculateApproximateBitrate,
   extractSourceMetadata,
+  parseAnimeRelease,
 } from '@miauwatch/source-metadata-extractor';
 
 import { type AnimeMatch, episodeAliases, matchAnimeRelease } from '../anime/release';
@@ -74,11 +81,12 @@ export function toCandidate(
     finalEpisode = episode;
   // Anime releases number by cour or from the first episode, so their own rules decide first; a
   // match is reported in TMDB's numbering so the backend files it under the episode it asked for.
-  const show = [
+  const showTitles = [
     request.media.title,
     request.media.originalTitle,
     ...(request.media.localizedTitles ?? []),
-  ].map(t => normalized(t ?? ''));
+  ].filter((t): t is string => !!t);
+  const show = showTitles.map(normalized);
   const animeMatch: AnimeMatch | null =
     isShow && anime?.episode
       ? matchAnimeRelease(
@@ -86,12 +94,68 @@ export function toCandidate(
           anime,
           request,
           (anime.seasonTitles ?? []).some(t => !show.includes(normalized(t)) && startsWith(t)),
-          request.media.year
+          request.media.year,
+          showTitles
         )
       : null;
   const providerSaysSo =
     raw.season === request.season && raw.episode !== undefined && raw.episode === request.episode;
-  if (animeMatch) {
+  // A stream addon's pick of a file for a special: releases name specials by title, not by
+  // season 0 numbers, and the backend checks the file's title before using it.
+  const addonPickedSpecial =
+    request.season === 0 &&
+    raw.streamFile?.season === 0 &&
+    raw.streamFile.episode === request.episode;
+  // A release named for the special (TMDB's title or the anime side's) is that special whatever
+  // numbers it carries. Not one found by AniDB episode id alone: AnimeTosho answers those with
+  // other episodes too ("Gintama - 202" for a 2005 special).
+  const namedSpecial =
+    isShow &&
+    request.season === 0 &&
+    !addonPickedSpecial &&
+    namesSpecial(
+      withoutGroup(raw.title),
+      [request.episodeTitle, ...(anime?.special?.titles ?? [])].filter((t): t is string => !!t),
+      [request.media.title, request.media.originalTitle ?? '', ...(anime?.titles ?? [])]
+    );
+  // A release named for the dedicated entry the special is ("Aizome Kaori-hen - 02"): the
+  // special's episode of it, or the whole entry for a movie or one-episode entry.
+  const special = anime?.special;
+  const entryRelease =
+    isShow && request.season === 0 && !addonPickedSpecial && !namedSpecial && special?.dedicated
+      ? parseAnimeRelease(withoutGroup(raw.title), anime!.titles)
+      : null;
+  const namedEntry =
+    !!entryRelease &&
+    !entryRelease.extra &&
+    namesSpecial(withoutGroup(raw.title), anime!.titles, [
+      request.media.title,
+      request.media.originalTitle ?? '',
+    ]) &&
+    (special!.movie ||
+      special!.entryEpisodes === 1 ||
+      entryRelease.episode === special!.number ||
+      // Numbered within the entry "S01E02".
+      entryRelease.pairs.some(pair => pair.episode === special!.number) ||
+      (entryRelease.episode === undefined &&
+        !entryRelease.pairs.length &&
+        (entryRelease.pack ||
+          (!!entryRelease.range &&
+            special!.number !== undefined &&
+            entryRelease.range[0] <= special!.number &&
+            special!.number <= entryRelease.range[1]))));
+  if (
+    namedEntry &&
+    entryRelease!.episode === undefined &&
+    !entryRelease!.pairs.length &&
+    !special!.movie &&
+    special!.entryEpisodes !== 1
+  )
+    batch = true;
+  if (namedSpecial || namedEntry) {
+    finalSeason = 0;
+    finalEpisode = batch ? undefined : request.episode;
+  } else if (animeMatch) {
     finalSeason = request.season;
     finalEpisode = animeMatch === 'episode' ? request.episode : undefined;
     batch = animeMatch === 'pack';
@@ -101,10 +165,24 @@ export function toCandidate(
     request.media.kind === 'show' &&
     request.season !== undefined &&
     !(season === request.season && (episode === request.episode || batch)) &&
+    !addonPickedSpecial &&
     !(raw.absoluteEpisode && raw.absoluteEpisode === query.absoluteEpisode)
   )
     return null;
+  // Filed under the special asked for, whatever numbers its name carries ("S00E14" for TMDB's
+  // special 3): the backend checks the file the addon picked by its title.
+  if (addonPickedSpecial) {
+    finalSeason = 0;
+    finalEpisode = batch ? undefined : request.episode;
+  }
   const aliases = isShow && anime ? episodeAliases(anime, request) : [];
+  const specialNames = isShow && request.season === 0 ? namesOfSpecial(anime) : undefined;
+  // The anime side's names for the show and season, which the backend accepts in file names
+  // besides the catalog's title.
+  const animeTitles =
+    isShow && request.season !== 0 && anime
+      ? [...new Set([...anime.titles, ...(anime.seasonTitles ?? [])])]
+      : [];
   const date = new Date(raw.date ?? 0);
   return {
     hash,
@@ -134,6 +212,8 @@ export function toCandidate(
     episode: finalEpisode,
     batch,
     ...(aliases.length ? { episodeAliases: aliases } : {}),
+    ...(specialNames ? { specialNames } : {}),
+    ...(animeTitles.length ? { animeTitles } : {}),
     absoluteEpisode: raw.absoluteEpisode,
     release: raw.release,
     files: raw.files,
@@ -144,6 +224,25 @@ export function toCandidate(
     trailerCode: raw.trailerCode,
   };
 }
+/**
+ * What the anime side calls a special, for the backend's season 0 check: its own titles and,
+ * for a dedicated entry, the entry's titles, size and the special's number in it.
+ */
+function namesOfSpecial(anime: AnimeContext | null | undefined): SpecialNames | undefined {
+  const special = anime?.special;
+  if (!special) return undefined;
+  const entry =
+    special.dedicated && anime.titles.length
+      ? {
+          titles: anime.titles,
+          episodes: special.movie ? 1 : (special.entryEpisodes ?? 0),
+          ...(special.number !== undefined ? { number: special.number } : {}),
+        }
+      : undefined;
+  if (!special.titles.length && !entry) return undefined;
+  return { titles: special.titles, ...(entry ? { entry } : {}) };
+}
+
 export function mergeCandidate(first: SourceCandidate, next: SourceCandidate): SourceCandidate {
   const ranks = { low: 0, medium: 1, high: 2 };
   const magnet = new URL(first.magnetLink);

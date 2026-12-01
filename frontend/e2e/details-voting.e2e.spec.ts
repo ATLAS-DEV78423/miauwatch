@@ -2,7 +2,11 @@ import { resolve } from 'node:path';
 
 import type { Page, Route } from '@playwright/test';
 
-import { fulfillCardArtwork, isCardArtworkRequest } from './utils/details-harness';
+import {
+  enabledProvidersFixture,
+  fulfillCardArtwork,
+  isCardArtworkRequest,
+} from './utils/details-harness';
 import { waitForHomeReady } from './utils/login';
 import { expect, test } from './fixtures';
 
@@ -93,6 +97,8 @@ async function installVotingHarness(page: Page): Promise<void> {
       return json(route, { status: 'pending' });
     if (path === '/api/config' && request.method() === 'GET') return json(route, []);
     if (path === '/api/status' && request.method() === 'GET') return json(route, { services: {} });
+    if (path === '/api/sources/providers' && request.method() === 'GET')
+      return json(route, enabledProvidersFixture);
     if (path === '/api/notifications' && request.method() === 'GET')
       return json(route, { notifications: [], nextCursor: null });
     if (path === '/api/notifications/unread-count' && request.method() === 'GET')

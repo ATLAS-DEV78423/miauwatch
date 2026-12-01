@@ -1,0 +1,5 @@
+bin/
+obj/
+# Built by tizen/build.sh and the build: the JavaScript bundle, its config, fonts and the icon.
+res/
+shared/res/icon.png

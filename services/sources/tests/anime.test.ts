@@ -55,7 +55,45 @@ const fribb = [
   { type: 'SPECIAL', anilist_id: 1003, anidb_id: 503, themoviedb_id: { tv: 900 } },
   { type: 'MOVIE', anilist_id: 1004, anidb_id: 504, themoviedb_id: { movie: [77] } },
   { type: 'TV', anilist_id: 1005, anidb_id: 505 },
+  // Another show (TMDB 901) with specials: "S<n>" ones in its TV entry, and an OVA of its own.
+  {
+    type: 'TV',
+    anilist_id: 2001,
+    anidb_id: 601,
+    kitsu_id: 7001,
+    themoviedb_id: { tv: 901 },
+    season: { tvdb: 1, tmdb: 1 },
+  },
+  {
+    type: 'OVA',
+    anilist_id: 2002,
+    kitsu_id: 7002,
+    themoviedb_id: { tv: 901 },
+    season: { tmdb: 0 },
+  },
 ];
+const SPECIALS: Record<number, object> = {
+  2001: {
+    titles: { 'x-jat': 'Kaizoku Gakuen', en: 'Pirate School' },
+    episodes: {
+      '1': { anidbEid: 60101, seasonNumber: 1, episodeNumber: 1, airDate: '2020-04-04' },
+      S1: { anidbEid: 60191, airDate: '2020-09-01', title: { en: 'Summer Festival Special' } },
+      S2: {
+        anidbEid: 60192,
+        seasonNumber: 0,
+        episodeNumber: 14,
+        airDate: '2021-03-31',
+        title: { en: 'Pirate School Daihanseikai' },
+      },
+    },
+    episodeCount: 1,
+  },
+  2002: {
+    titles: { 'x-jat': 'Kaizoku Gakuen: Ai no Kaori-hen', en: 'Pirate School: Love Incense Arc' },
+    episodes: { '1': { airDate: '2022-08-04' }, '2': { airDate: '2022-11-04' } },
+    episodeCount: 2,
+  },
+};
 const day = (offset: number) => new Date(Date.UTC(2024, 0, 6) + offset * 86400_000);
 const iso = (d: Date) => d.toISOString().slice(0, 10);
 const aniZip = (anilistId: number) => {
@@ -94,8 +132,10 @@ const setup = () => {
     fixtureFetch(url => {
       calls.push(url.href);
       if (url.href === LISTS) return Response.json(fribb);
-      if (url.href.startsWith(ANI_ZIP))
-        return Response.json(aniZip(Number(url.searchParams.get('anilist_id'))));
+      if (url.href.startsWith(ANI_ZIP)) {
+        const id = Number(url.searchParams.get('anilist_id'));
+        return Response.json(SPECIALS[id] ?? aniZip(id));
+      }
       return new Response('unexpected', { status: 500 });
     }),
     () => NOW,
@@ -112,7 +152,8 @@ const setup = () => {
     store,
     http,
     () => NOW,
-    ANI_ZIP
+    ANI_ZIP,
+    ''
   );
   return { dir, http, store, resolver, calls };
 };
@@ -189,7 +230,8 @@ it('keeps the anime list on disk and the mappings in the cache', async () => {
     store,
     http,
     () => NOW,
-    ANI_ZIP
+    ANI_ZIP,
+    ''
   );
   expect((await restarted.resolve(show(2, iso(day(7))), signal()))?.anilistId).toBe(1001);
   expect(calls.filter(c => c === LISTS)).toHaveLength(1);
@@ -210,7 +252,14 @@ it('is not anime when the list cannot be read', async () => {
     s => s,
     () => NOW
   );
-  const resolver = new AnimeResolver(new AnimeLists(dir, http, () => NOW, LISTS), store, http);
+  const resolver = new AnimeResolver(
+    new AnimeLists(dir, http, () => NOW, LISTS),
+    store,
+    http,
+    () => NOW,
+    undefined,
+    ''
+  );
   expect(await resolver.resolve(show(1), signal())).toBeNull();
 });
 
@@ -251,12 +300,31 @@ it.each([
 });
 
 it('reads a season named by its own title or year', () => {
-  expect(matchAnimeRelease('[Group] Majutsu Gakuen Ni - 07', secondCour, tmdb19, true)).toBe(
-    'episode'
-  );
+  const named = { ...secondCour, seasonTitles: ['Majutsu Gakuen 2nd Season', 'Majutsu Gakuen Ni'] };
+  expect(matchAnimeRelease('[Group] Majutsu Gakuen Ni - 07', named, tmdb19, true)).toBe('episode');
   const withYear = { ...secondCour, episode: { ...secondCour.episode!, year: 2025 } };
   expect(
     matchAnimeRelease('[Group] Majutsu Gakuen (2025) - 07', withYear, tmdb19, false, 2024)
+  ).toBe('episode');
+});
+
+it('turns down a release naming another work before the number', () => {
+  const firstCour = { ...secondCour, episode: { ...secondCour.episode!, releaseSeason: 1 } };
+  const tmdb7 = { season: 1, episode: 7 };
+  // A spin-off and a special share the show's name, and number their own episodes.
+  expect(
+    matchAnimeRelease('[Group] Majutsu Gakuen - Gakuen Hen - 07 [1080p]', firstCour, tmdb7, false)
+  ).toBeNull();
+  expect(
+    matchAnimeRelease('[Group] Majutsu Gakuen Jump Festa 2015 - 07', firstCour, tmdb7, false)
+  ).toBeNull();
+  expect(
+    matchAnimeRelease('[Group] Sorcery Academy - 07 [1080p]', firstCour, tmdb7, false, null, [
+      'Sorcery Academy',
+    ])
+  ).toBe('episode');
+  expect(
+    matchAnimeRelease('[Group] Majutsu Gakuen ITA - 07 [1080p]', firstCour, tmdb7, false)
   ).toBe('episode');
 });
 
@@ -405,10 +473,13 @@ it('searches an anime episode end to end and reports it in TMDB numbering', asyn
     resolveHost: fixtureResolver,
     animeListsUrl: LISTS,
     aniZipUrl: ANI_ZIP,
+    kitsuUrl: '',
     fetch: fixtureFetch(url => {
       if (url.href === LISTS) return Response.json(fribb);
-      if (url.href.startsWith(ANI_ZIP))
-        return Response.json(aniZip(Number(url.searchParams.get('anilist_id'))));
+      if (url.href.startsWith(ANI_ZIP)) {
+        const id = Number(url.searchParams.get('anilist_id'));
+        return Response.json(SPECIALS[id] ?? aniZip(id));
+      }
       if (url.host === 'animeids.invalid') {
         feed.push(url.search);
         return Response.json(
@@ -524,6 +595,7 @@ it.each(['interactive', 'background'] as const)(
       resolveHost: fixtureResolver,
       animeListsUrl: LISTS,
       aniZipUrl: ANI_ZIP,
+      kitsuUrl: '',
       fetch: fixtureFetch(url => {
         if (url.href === LISTS) return Response.json(fribb);
         if (url.href.startsWith(ANI_ZIP))
@@ -599,10 +671,13 @@ it('searches providers with an anime category in the first tier of an anime sear
     resolveHost: fixtureResolver,
     animeListsUrl: LISTS,
     aniZipUrl: ANI_ZIP,
+    kitsuUrl: '',
     fetch: fixtureFetch(url => {
       if (url.href === LISTS) return Response.json(fribb);
-      if (url.href.startsWith(ANI_ZIP))
-        return Response.json(aniZip(Number(url.searchParams.get('anilist_id'))));
+      if (url.href.startsWith(ANI_ZIP)) {
+        const id = Number(url.searchParams.get('anilist_id'));
+        return Response.json(SPECIALS[id] ?? aniZip(id));
+      }
       const release = (title: string, hash: string) => ({
         title,
         info_hash: hash.repeat(40),
@@ -643,4 +718,282 @@ it('searches providers with an anime category in the first tier of an anime sear
   } finally {
     await created.stop();
   }
+});
+
+const special = (episode: number, episodeTitle: string, airDate: string): SourceSearchRequest => ({
+  media: { kind: 'show', tmdbId: 901, imdbId: 'tt0000901', title: 'Pirate School', year: 2020 },
+  season: 0,
+  episode,
+  episodeTitle,
+  airDate,
+  purpose: 'interactive',
+});
+
+it('matches TMDB specials by title, then air date, never by number', async () => {
+  const { resolver } = setup();
+  // An "S<n>" special of the TV entry, by title despite a date weeks apart; IMDb numbers it as
+  // TVDB does.
+  expect(
+    await resolver.resolve(special(3, 'Pirate School Dai Hanseikai', '2021-05-01'), signal())
+  ).toEqual({
+    titles: ['Kaizoku Gakuen', 'Pirate School'],
+    special: {
+      dedicated: false,
+      titles: ['Pirate School Daihanseikai'],
+      anidbEid: 60192,
+      tvdb: { season: 0, episode: 14 },
+    },
+  });
+  // A dedicated entry: TMDB's title is not the anime one, its air date decides the episode.
+  expect(
+    await resolver.resolve(special(9, 'A Heart Without Love', '2022-11-04'), signal())
+  ).toMatchObject({
+    anilistId: 2002,
+    kitsuId: 7002,
+    titles: ['Kaizoku Gakuen: Ai no Kaori-hen', 'Pirate School: Love Incense Arc'],
+    special: { dedicated: true, number: 2, entryEpisodes: 2 },
+  });
+  // Nothing matches: no special, no numbers to go by.
+  const unmatched = await resolver.resolve(special(1, 'Monster Strike', '2019-01-01'), signal());
+  expect(unmatched?.special).toBeUndefined();
+  expect(unmatched?.episode).toBeUndefined();
+  // Regular episodes carry the entry's Kitsu id.
+  expect(
+    (await resolver.resolve({ ...special(1, '', '2020-04-04'), season: 1 }, signal()))?.kitsuId
+  ).toBe(7001);
+});
+
+const addon = (): Provider =>
+  ({
+    id: 'addon',
+    name: 'Addon',
+    kind: 'stremio',
+    caps: {
+      movie: ['imdbid', 'kitsuId'],
+      tv: ['imdbid', 'season', 'ep', 'idEp', 'kitsuId'],
+      anime: [],
+    },
+  }) as unknown as Provider;
+
+it('asks stream addons by Kitsu id, and by IMDb only with a special IMDb numbers alike', () => {
+  const regular = { ...special(1, '', '2020-04-04'), season: 1 };
+  const context: AnimeContext = {
+    titles: ['Kaizoku Gakuen'],
+    kitsuId: 7001,
+    episode: { number: 1, releaseSeason: 1 },
+    kitsuEpisode: { kitsuId: 7001, episode: 1 },
+  };
+  expect(variantsFor(addon(), regular, context).map(v => [v.matchedBy, v.query])).toEqual([
+    ['kitsu', { kind: 'tv', kitsuId: 7001, idEp: 1, imdbid: 'tt0000901', season: 1, ep: 1 }],
+    ['imdb', { kind: 'tv', imdbid: 'tt0000901', season: 1, ep: 1 }],
+  ]);
+  // Kitsu splits the entry: the episode is asked by its place in Kitsu's own entry.
+  const split = { ...context, kitsuEpisode: { kitsuId: 7003, episode: 2 } };
+  expect(variantsFor(addon(), regular, split)[0]?.query).toMatchObject({ kitsuId: 7003, idEp: 2 });
+  // Kitsu doesn't have the episode (or it's ambiguous): IMDb alone.
+  expect(
+    variantsFor(addon(), regular, { ...context, kitsuEpisode: undefined }).map(v => v.matchedBy)
+  ).toEqual(['imdb']);
+  // A dedicated special: its Kitsu entry replaces IMDb's number, which names another special.
+  const dedicated: AnimeContext = {
+    titles: [],
+    kitsuId: 7002,
+    special: { dedicated: true, number: 2, titles: [] },
+  };
+  expect(variantsFor(addon(), special(9, 'x', '2022-11-04'), dedicated).map(v => v.query)).toEqual([
+    { kind: 'tv', kitsuId: 7002, idEp: 2, imdbid: 'tt0000901', season: 0, ep: 9 },
+  ]);
+  // An "S<n>" special: IMDb by its TVDB number, else not by number at all.
+  const inShow: AnimeContext = {
+    titles: [],
+    special: { dedicated: false, titles: [], tvdb: { season: 0, episode: 14 } },
+  };
+  expect(variantsFor(addon(), special(3, 'x', '2021-03-31'), inShow).map(v => v.query)).toEqual([
+    { kind: 'tv', imdbid: 'tt0000901', season: 0, ep: 3, idEp: 14 },
+  ]);
+  expect(
+    variantsFor(addon(), special(3, 'x', '2021-03-31'), {
+      titles: [],
+      special: { dedicated: false, titles: [] },
+    })
+  ).toEqual([]);
+});
+
+it("keeps a stream addon's pick of a special named by title alone", () => {
+  const candidate = toCandidate(
+    {
+      title: '[Group] Pirate School - Love Incense Arc',
+      hash: 'a'.repeat(40),
+      season: 0,
+      batch: true,
+      files: ['Pirate School - Love Incense Arc - 02.mkv'],
+      streamFile: { season: 0, episode: 9, index: 1 },
+    },
+    addon(),
+    'kitsu',
+    { kind: 'tv', kitsuId: 7002, idEp: 2, season: 0, ep: 9 },
+    special(9, 'x', '2022-11-04'),
+    s => s,
+    { titles: [], kitsuId: 7002, special: { dedicated: true, number: 2, titles: [] } }
+  );
+  expect(candidate).toMatchObject({ season: 0, matchedBy: 'kitsu' });
+  expect(candidate?.streamFile).toEqual({ season: 0, episode: 9, index: 1 });
+});
+
+it("gives a special's candidates the anime side's names for it", () => {
+  const raw = {
+    title: '[Group] Pirate School - Love Incense Arc',
+    hash: 'b'.repeat(40),
+    season: 0,
+    batch: true,
+    streamFile: { season: 0, episode: 9, index: 1 },
+  };
+  const dedicated = toCandidate(
+    raw,
+    addon(),
+    'kitsu',
+    { kind: 'tv', kitsuId: 7002, idEp: 2, season: 0, ep: 9 },
+    special(9, 'x', '2022-11-04'),
+    s => s,
+    {
+      titles: ['Kaizoku Gakuen: Aizome Kaori-hen', 'Pirate School: Love Incense Arc'],
+      kitsuId: 7002,
+      special: { dedicated: true, number: 2, entryEpisodes: 2, titles: ['Episode 2'] },
+    }
+  );
+  expect(dedicated?.specialNames).toEqual({
+    titles: ['Episode 2'],
+    entry: {
+      titles: ['Kaizoku Gakuen: Aizome Kaori-hen', 'Pirate School: Love Incense Arc'],
+      episodes: 2,
+      number: 2,
+    },
+  });
+  // A special inside the TV entry has titles of its own only; outside season 0, none.
+  const inShow = toCandidate(
+    { ...raw, hash: 'c'.repeat(40) },
+    addon(),
+    'kitsu',
+    { kind: 'tv', kitsuId: 7002, idEp: 2, season: 0, ep: 9 },
+    special(9, 'x', '2022-11-04'),
+    s => s,
+    { titles: ['Kaizoku Gakuen'], special: { dedicated: false, titles: ['Daihanseikai'] } }
+  );
+  expect(inShow?.specialNames).toEqual({ titles: ['Daihanseikai'] });
+});
+
+it('searches anime providers by the title of a special without an entry of its own', () => {
+  const inShow: AnimeContext = {
+    titles: ['Kaizoku Gakuen'],
+    special: {
+      dedicated: false,
+      titles: ['Pirate School Daihanseikai'],
+      anidbEid: 60192,
+    },
+  };
+  const request = special(3, 'Pirate School Dai Hanseikai', '2021-03-31');
+  const queries = variantsFor(
+    animeProvider({ movie: [], tv: [], anime: ['q', 'anidbEid'] }),
+    request,
+    inShow
+  ).map(v => v.query.q ?? `anidbEid ${v.query.anidbEid}`);
+  expect(queries.slice(0, 5)).toEqual([
+    'anidbEid 60192',
+    'Kaizoku Gakuen dai hanseikai',
+    'Kaizoku Gakuen daihanseikai',
+    'Pirate School dai hanseikai',
+    'Pirate School daihanseikai',
+  ]);
+  // An unmatched special is searched by TMDB's title alone.
+  expect(
+    variantsFor(
+      animeProvider({ movie: [], tv: [], anime: ['q'] }),
+      special(1, 'Summer Festival Special', '2020-09-01'),
+      { titles: [] }
+    ).map(v => v.query.q)[0]
+  ).toBe('Pirate School summer festival');
+
+  const provider = animeProvider({ movie: [], tv: [], anime: ['q'] });
+  const candidate = (title: string) =>
+    toCandidate(
+      { title, hash: 'a'.repeat(40) },
+      provider,
+      'title',
+      { kind: 'anime', q: 'Pirate School daihanseikai' },
+      request,
+      s => s,
+      inShow
+    );
+  expect(candidate('[Group] Pirate School Daihanseikai [DVD 480p]')).toMatchObject({
+    season: 0,
+    episode: 3,
+  });
+  expect(candidate('[Group] Pirate School - 03 [1080p]')).toBeNull();
+  // An AniDB episode id query's answer must still carry the title.
+  expect(
+    toCandidate(
+      { title: '[Group] Pirate School - 202 [720p].mkv', hash: 'b'.repeat(40) },
+      provider,
+      'anidb',
+      { kind: 'anime', anidbEid: 60192 },
+      request,
+      s => s,
+      inShow
+    )
+  ).toBeNull();
+});
+
+it("searches anime providers by a dedicated entry's title with the special's number", () => {
+  const dedicated: AnimeContext = {
+    titles: ['Kaizoku Gakuen: Ai no Kaori-hen'],
+    kitsuId: 7002,
+    special: { dedicated: true, number: 2, entryEpisodes: 2, titles: [] },
+  };
+  const request = special(9, 'A Heart Without Love', '2022-11-04');
+  const provider = animeProvider({ movie: [], tv: [], anime: ['q'] });
+  const queries = variantsFor(provider, request, dedicated).map(v => v.query.q);
+  expect(queries[0]).toBe('Kaizoku Gakuen: Ai no Kaori-hen 02');
+  // A search in a language gets them too, tagged.
+  expect(
+    variantsFor(provider, { ...request, language: 'it' }, dedicated).map(v => v.query.q)
+  ).toContain('Kaizoku Gakuen: Ai no Kaori-hen 02 ITA');
+  const candidate = (title: string) =>
+    toCandidate(
+      { title, hash: 'c'.repeat(40) },
+      provider,
+      'title',
+      { kind: 'anime', q: queries[0] },
+      request,
+      s => s,
+      dedicated
+    );
+  expect(candidate('[Group] Kaizoku Gakuen - Ai no Kaori-hen - 02 [720p]')).toMatchObject({
+    season: 0,
+    episode: 9,
+  });
+  expect(candidate('[Group] Kaizoku Gakuen - Ai no Kaori-hen - 01 [720p]')).toBeNull();
+  // Numbered within the entry: S01E02 is its episode 2.
+  expect(candidate('Kaizoku Gakuen Ai no Kaori-hen S01E02 1080p')).toMatchObject({
+    season: 0,
+    episode: 9,
+  });
+  expect(candidate('Kaizoku Gakuen Ai no Kaori-hen S01E01 1080p')).toBeNull();
+});
+
+it("files an addon's pick of a special under the special, whatever its name numbers", () => {
+  const candidate = toCandidate(
+    {
+      title: 'Pirate School S00E14 Love Incense 1080p',
+      hash: 'd'.repeat(40),
+      season: 0,
+      streamFile: { season: 0, episode: 9, index: 0 },
+    },
+    addon(),
+    'kitsu',
+    { kind: 'tv', kitsuId: 7002, idEp: 2, season: 0, ep: 9 },
+    special(9, 'x', '2022-11-04'),
+    s => s,
+    { titles: [], kitsuId: 7002, special: { dedicated: true, number: 2, titles: [] } }
+  );
+  expect(candidate).toMatchObject({ season: 0, episode: 9 });
 });

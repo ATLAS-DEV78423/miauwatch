@@ -20,6 +20,7 @@ const { service } = createSourcesService({
   // public URLs; an empty value turns that lookup off.
   animeListsUrl: process.env.SOURCES_ANIME_LISTS_URL,
   aniZipUrl: process.env.SOURCES_ANI_ZIP_URL,
+  kitsuUrl: process.env.SOURCES_KITSU_URL,
 });
 
 const server = await serve(service, { hostname: HOST, port: PORT });

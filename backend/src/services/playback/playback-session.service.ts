@@ -22,6 +22,7 @@ import type {
 import type { SourceWarmupController } from '@services/preload/source-warmup.controller';
 import { findResumeFraction } from '@services/progress/resume-fraction';
 import type { SourceHealthService } from '@services/source/source-health.service';
+import { viewerLanguages } from '@utils/release-language.util';
 
 import {
   AudioConversionRequiredError,
@@ -30,8 +31,10 @@ import {
   type AudioPlaybackService,
   type AudioStreamStage,
   type PlaybackDelivery,
+  type ProbeResult,
 } from './audio-playback.service';
 import { ClamAvUnavailableError } from './clamav.service';
+import { namedStandIn, standsIn, type VideoSize } from './conversion-alternatives';
 import { assessSwarm, type SwarmSample } from './swarm-health';
 import {
   codecsPlayable,
@@ -134,6 +137,10 @@ const INSPECTION_RETRY_DELAYS_MS = [5_000, 15_000];
 
 /** Other sources checked for one that plays without converting audio, before converting. */
 const MAX_CONVERSION_ALTERNATIVES = 3;
+/** How long a stand-in's file may take to probe before its name alone decides. */
+const STAND_IN_PROBE_MS = 10_000;
+/** How long the whole look for a stand-in may take before the source is converted instead. */
+const STAND_IN_SEARCH_MS = 20_000;
 
 interface LiveSession {
   /** Hash of the session's streaming key, to tell which playback a stream request serves. */
@@ -149,6 +156,12 @@ interface LiveSession {
   filePath?: string;
   durationSeconds?: number;
   samples: SwarmSample[];
+  /**
+   * When its source was first observed with the viewer waiting on it (a torrent fetching the file
+   * list, or an open stream). Startup starvation counts from here, not from `createdAt`: time
+   * spent preparing the source on the server is not the swarm's fault.
+   */
+  watchedSince?: number;
   healthySince?: number;
   /**
    * When the current unstarved, delivering stretch began; cleared when the stream starves,
@@ -169,6 +182,33 @@ interface LiveSession {
    * reason to keep its source for the viewer, so the replacement's admission can reclaim it.
    */
   retiring?: boolean;
+  /** The viewer chose the source: it plays as chosen, converted when it needs it. */
+  chosenSource?: boolean;
+  /**
+   * Plays unprobed because its probe failed: what gives it its delivery once a background retry
+   * probes the file (see AudioPlaybackService.onProbed).
+   */
+  unprobed?: {
+    target: PlaybackTarget;
+    preferences: AudioPlaybackPreferences;
+    session: { userId: string; sessionId?: string; playbackId: string; streamingKey: string };
+  };
+}
+
+/**
+ * What a source played instead of one needing conversion must avoid: any conversion (when the
+ * client asked to avoid converting audio) or only video conversion.
+ */
+type ConversionAvoided = 'any' | 'video';
+
+/** The source that needs converting, which another must stand in for (see `standsIn`). */
+interface ConversionReference {
+  source: Parameters<typeof standsIn>[0]['reference'] & { id: number };
+  avoid: ConversionAvoided;
+  /** The client decodes H.265 itself, without conversion. */
+  decodesHevc: boolean;
+  /** The converted file: its probed frame size is what a stand-in is compared with. */
+  target?: PlaybackTarget;
 }
 
 export interface PlaybackSession {
@@ -275,6 +315,23 @@ export class PlaybackSessionService {
       status => this.remuxChanged(status),
       () => void this.resyncRemuxes()
     );
+    audioPlaybackService?.onProbed?.(target => this.probedLate(target));
+  }
+
+  /** A file a session plays unprobed was probed at last: give the session its delivery. */
+  private probedLate(target: PlaybackTarget): void {
+    for (const live of this.liveSessions.values()) {
+      const unprobed = live.unprobed;
+      if (
+        !unprobed ||
+        unprobed.target.source.id !== target.source.id ||
+        unprobed.target.filePath !== target.filePath ||
+        live.expiresAt <= Date.now()
+      )
+        continue;
+      live.unprobed = undefined;
+      this.deliverWhenProbed(unprobed.target, unprobed.preferences, unprobed.session);
+    }
   }
 
   async create(
@@ -299,13 +356,18 @@ export class PlaybackSessionService {
       : await findResumeFraction(this.progress, userId, playable);
     let lastAttempt: SourceAttempt | undefined;
     const avoidSourceIds = [...(options.avoidSourceIds ?? [])];
-    const prepare = (allowHevc: boolean, avoid: readonly number[] = avoidSourceIds) =>
+    // `sourceId` pins a source validated as a stand-in, which the plain ranking may not pick.
+    const prepare = (
+      allowHevc: boolean,
+      avoid: readonly number[] = avoidSourceIds,
+      sourceId = options.sourceId
+    ) =>
       this.preparation.prepare(playable, {
         through: options.deferDownload ? 'sources' : 'warm',
         ...(resumeFraction ? { resumeFraction } : {}),
         ...(avoid.length ? { avoidSourceIds: avoid } : {}),
-        ...(options.sourceId ? { sourceId: options.sourceId } : {}),
-        preferences: { ...preferences, allowHevc },
+        ...(sourceId ? { sourceId } : {}),
+        preferences: { ...preferences, allowHevc, decodesHevc },
         workClass: 'interactive',
         ownerKey: this.playableKey(playable),
         onSourceAttempt: attempt => {
@@ -315,10 +377,9 @@ export class PlaybackSessionService {
             listener({ userId, sessionId: options.sessionId, playable, attempt });
         },
       });
-    let allowHevc =
-      preferences.allowHevc ||
-      preferences.supportedMseVideoCodecs?.includes('hevc') === true ||
-      (this.audioPlaybackService?.canConvertHevc?.() ?? false);
+    const decodesHevc =
+      preferences.allowHevc || preferences.supportedMseVideoCodecs?.includes('hevc') === true;
+    let allowHevc = decodesHevc || (this.audioPlaybackService?.canConvertHevc?.() ?? false);
     let verifiedTarget: PlaybackTarget | undefined;
     /**
      * Watch-once never serves bytes from an unverified file. Every target chosen for a session
@@ -411,6 +472,31 @@ export class PlaybackSessionService {
               continue;
             }
           }
+          // Not converted (disabled, or no CPU to spare): another source that plays without
+          // converting video, unless the viewer chose this one.
+          const alternative =
+            attempt === 0 && !options.sourceId && this.audioPlaybackService
+              ? await this.conversionFreeCandidate(
+                  playable,
+                  { ...preferences, allowHevc },
+                  [...avoidSourceIds, source.id],
+                  'interactive',
+                  { source, avoid: 'video', decodesHevc, target: prepared.target ?? undefined }
+                )
+              : null;
+          if (alternative) await this.releaseWatched(source.id, ownerKey);
+          const switched =
+            alternative && (await prepare(allowHevc, alternative.avoided, alternative.sourceId));
+          if (switched?.source && switched.source.id === alternative?.sourceId) {
+            logger.info(
+              'PlaybackSessionService',
+              `Source ${source.id} cannot be converted now; playing source ${switched.source.id} instead`
+            );
+            prepared = await admit(switched, allowHevc);
+            if (prepared.target && prepared.state !== 'cold')
+              await this.warmup?.promote(prepared.target, this.playableKey(playable), ownerKey);
+            continue;
+          }
           throw new AudioPlaybackError(error.message, 422);
         }
         logger.warn(
@@ -436,10 +522,12 @@ export class PlaybackSessionService {
           preferences.supportedAudioCodecs
         );
     }
-    // A source the viewer chose plays as chosen, with converted audio when it needs it.
+    // A source the viewer chose plays as chosen, converted when it needs it. Otherwise a source
+    // that needs no conversion is preferred: of audio when the client asks, of video when
+    // conversion is automatic.
+    const avoid = this.avoidedConversion(delivery, preferences);
     if (
-      delivery?.mode === 'audio-transcode' &&
-      preferences.avoidAudioConversion &&
+      avoid &&
       !options.sourceId &&
       prepared.source &&
       this.audioPlaybackService &&
@@ -450,17 +538,24 @@ export class PlaybackSessionService {
         playable,
         { ...preferences, allowHevc },
         [...avoidSourceIds, converting],
-        'interactive'
+        'interactive',
+        {
+          source: prepared.source,
+          avoid,
+          decodesHevc,
+          target: prepared.target ?? undefined,
+        }
       );
       // Candidate lookup does not warm the file. Release our old claim before the replacement
       // asks for space, so its admission can reclaim the abandoned source.
       const released = alternative && (await this.releaseWatched(converting, ownerKey));
-      const switched = alternative && (await prepare(allowHevc, alternative.avoided));
+      const switched =
+        alternative && (await prepare(allowHevc, alternative.avoided, alternative.sourceId));
       if (switched && switched.source?.id === alternative.sourceId && switched.target) {
         prepared = await admit(switched, allowHevc);
         logger.info(
           'PlaybackSessionService',
-          `Source ${converting} needs audio conversion; playing source ${prepared.source?.id ?? alternative.sourceId} instead`
+          `Source ${converting} needs ${avoid === 'video' ? 'video' : 'audio'} conversion; playing source ${alternative.sourceId} instead`
         );
         const target = prepared.target!;
         if (prepared.state === 'ready' || prepared.state === 'warming')
@@ -516,8 +611,9 @@ export class PlaybackSessionService {
       expiresAt: expiresAt.getTime(),
       createdAt: Date.now(),
       playable,
-      preferences: { ...preferences, allowHevc },
+      preferences: { ...preferences, allowHevc, decodesHevc },
       filePath: prepared.target?.filePath,
+      ...(options.sourceId ? { chosenSource: true } : {}),
       durationSeconds: delivery?.durationSeconds,
       samples: [],
       ...(awaitingRemux ? { awaitingRemux } : {}),
@@ -616,9 +712,10 @@ export class PlaybackSessionService {
           live.provenSince = undefined;
           continue;
         }
+        live.watchedSince ??= now;
         live.samples.push({ at: now, peers: health.peers, downloadSpeed: health.downloadSpeed });
         if (live.samples.length > SAMPLE_HISTORY) live.samples.shift();
-        const starvedSince = startup ? live.createdAt : health.blockedSince;
+        const starvedSince = startup ? live.watchedSince : health.blockedSince;
         if (starvedSince === null) {
           live.healthySince ??= now;
           this.trackProvenPlay(live, health.lastDeliveryAt, now);
@@ -864,38 +961,102 @@ export class PlaybackSessionService {
     return (await this.remux?.usable(target, preferences).catch(() => false)) ?? false;
   }
 
+  /**
+   * Which conversion a delivery makes worth avoiding with another source: audio when the client
+   * asks to avoid it, video when conversion is automatic (not `always`); null for neither.
+   */
+  private avoidedConversion(
+    delivery: PlaybackDelivery | undefined,
+    preferences: AudioPlaybackPreferences
+  ): ConversionAvoided | null {
+    if (delivery?.mode !== 'audio-transcode') return null;
+    if (preferences.avoidAudioConversion) return 'any';
+    return delivery.transcodeVideo &&
+      this.audioPlaybackService?.videoConversionMode?.() !== 'always'
+      ? 'video'
+      : null;
+  }
+
   private async conversionFreeCandidate(
     playable: PlayableRef,
     preferences: AudioPlaybackPreferences & PlaybackPreferences,
     avoid: readonly number[],
-    workClass: 'background' | 'interactive'
+    workClass: 'background' | 'interactive',
+    reference: ConversionReference
   ): Promise<{ sourceId: number; avoided: number[] } | null> {
     const avoided = [...avoid];
     try {
+      const referenceSize = reference.target
+        ? videoSize(await this.standInProbe(reference.target))
+        : null;
+      const deadline = Date.now() + STAND_IN_SEARCH_MS;
+      const languages = viewerLanguages(preferences);
       for (let tries = 0; tries < MAX_CONVERSION_ALTERNATIVES; tries++) {
-        const candidate = await this.preparation.prepare(playable, {
-          through: 'warm',
-          resolveOnly: true,
-          avoidSourceIds: avoided,
-          preferences,
-          workClass,
-        });
+        const left = deadline - Date.now();
+        if (left <= 0) return null;
+        // Bounded by the deadline too, should a lookup inside not heed the signal.
+        const candidate = await beforeDeadline(
+          this.preparation.prepare(playable, {
+            through: 'warm',
+            resolveOnly: true,
+            avoidSourceIds: avoided,
+            // Sources whose name already rules them out are not resolved at all.
+            // The converted file's probed size, when known, is its quality ("1080p" at 704×480).
+            acceptSource: source =>
+              namedStandIn(source, reference.source, languages, referenceSize),
+            // Ranked by what the client decodes: H.265 the server would convert is no stand-in.
+            preferences: { ...preferences, decodesHevc: reference.decodesHevc },
+            workClass,
+            signal: AbortSignal.timeout(left),
+          }),
+          deadline
+        ).catch(() => null);
+        if (!candidate) return null;
         if (!candidate.source) return null;
         // Its file could not be resolved: the next source may still play as it is.
         if (!candidate.target) {
           avoided.push(candidate.source.id);
           continue;
         }
-        // A file that cannot be delivered at all counts as needing conversion.
-        const known = await this.audioPlaybackService
-          ?.knownDelivery(candidate.target, preferences)
-          .catch(() => undefined);
+        // Compared by frame size, the candidate is probed first, unless that takes too long.
+        let probe = await this.standInProbe(candidate.target);
+        if (!probe && referenceSize)
+          probe = await this.standInProbe(
+            candidate.target,
+            AbortSignal.timeout(Math.max(1, Math.min(STAND_IN_PROBE_MS, deadline - Date.now())))
+          );
+        // A file that cannot be delivered at all counts as needing conversion. Every lookup
+        // waits only until the search's deadline: past it, the original source plays.
+        const known = await beforeDeadline(
+          this.audioPlaybackService?.knownDelivery(candidate.target, preferences),
+          deadline
+        ).catch(() => undefined);
+        if (Date.now() >= deadline) return null;
+        const storage = await beforeDeadline(
+          this.storage?.getStorageState(candidate.source.id),
+          deadline
+        ).catch(() => null);
+        if (Date.now() >= deadline) return null;
+        const fits = standsIn({
+          candidate: candidate.source,
+          storage: storage ?? null,
+          probed: known !== null,
+          reference: reference.source,
+          decodesHevc: reference.decodesHevc,
+          viewerLanguages: languages,
+          sizes: { candidate: videoSize(probe), reference: referenceSize },
+        });
         if (
-          known === null ||
-          known?.mode === 'direct' ||
-          (await this.hasUsableRemux(candidate.target, known, preferences))
+          fits &&
+          (known === null ||
+            known?.mode === 'direct' ||
+            (reference.avoid === 'video' && !!known && !known.transcodeVideo) ||
+            (await beforeDeadline(
+              this.hasUsableRemux(candidate.target, known, preferences),
+              deadline
+            ).catch(() => false)))
         )
-          return { sourceId: candidate.source.id, avoided };
+          return Date.now() < deadline ? { sourceId: candidate.source.id, avoided } : null;
         avoided.push(candidate.source.id);
       }
     } catch (error) {
@@ -906,6 +1067,23 @@ export class PlaybackSessionService {
       );
     }
     return null;
+  }
+
+  /**
+   * A file's probe for comparing stand-ins: the known one, or with `signal` a new probe; null
+   * when unknown or when probing fails or takes too long.
+   */
+  private async standInProbe(
+    target: PlaybackTarget,
+    signal?: AbortSignal
+  ): Promise<ProbeResult | null> {
+    try {
+      const playback = this.audioPlaybackService;
+      if (!playback) return null;
+      return signal ? await playback.probeFile(target, signal) : await playback.knownProbe(target);
+    } catch {
+      return null;
+    }
   }
 
   private deliverWhenProbed(
@@ -923,10 +1101,11 @@ export class PlaybackSessionService {
       .then(async delivery => {
         const live = this.liveSessions.get(address.playbackId);
         if (live) live.durationSeconds = delivery.durationSeconds;
+        const avoid = this.avoidedConversion(delivery, preferences);
         if (
-          delivery.mode === 'audio-transcode' &&
-          preferences.avoidAudioConversion &&
+          avoid &&
           live &&
+          !live.chosenSource &&
           !(await this.hasUsableRemux(target, delivery, preferences))
         ) {
           // The new session prefers a source that plays as it is (see create); this one's probe
@@ -935,15 +1114,22 @@ export class PlaybackSessionService {
             live.playable,
             live.preferences,
             [target.source.id],
-            'background'
+            'background',
+            {
+              source: target.source,
+              avoid,
+              decodesHevc: live.preferences.decodesHevc ?? false,
+              target,
+            }
           );
           if (alternative && this.liveSessions.get(address.playbackId) === live) {
+            const what = avoid === 'video' ? 'video' : 'audio';
             logger.info(
               'PlaybackSessionService',
-              `Source ${target.source.id} needs audio conversion; moving ${address.playbackId} to source ${alternative.sourceId}`
+              `Source ${target.source.id} needs ${what} conversion; moving ${address.playbackId} to source ${alternative.sourceId}`
             );
             live.retiring = true;
-            emit({ type: 'recreate', reason: 'The source needs audio conversion.' });
+            emit({ type: 'recreate', reason: `The source needs ${what} conversion.` });
             return;
           }
         }
@@ -988,8 +1174,12 @@ export class PlaybackSessionService {
           'Audio inspection failed; keeping direct delivery',
           error
         );
-        // The client holds a direct-stream failure until the delivery is known: settle it.
-        if (this.liveSessions.has(address.playbackId)) emit({ type: 'unprobed' });
+        // The client holds a direct-stream failure until the delivery is known: settle it. The
+        // file is probed again in the background; the session hears of it then.
+        if (live && this.liveSessions.get(address.playbackId) === live) {
+          live.unprobed = { target, preferences, session };
+          emit({ type: 'unprobed' });
+        }
       });
   }
 
@@ -1106,4 +1296,22 @@ function remuxFits(
 ): boolean {
   if (!codecsPlayable(remuxCodecs(request.plan, request.probe), preferences)) return false;
   return startSeconds === undefined || remuxPlayable(request.status, startSeconds);
+}
+
+/** The first video stream's frame size, from a probe. */
+function videoSize(probe: ProbeResult | null | undefined): VideoSize | null {
+  const video = probe?.streams?.find(stream => stream.codec_type === 'video');
+  return video ? { width: video.width, height: video.height } : null;
+}
+
+/** `promise`, or a rejection once `deadline` (a time) has passed. */
+function beforeDeadline<T>(promise: Promise<T> | T, deadline: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error('Stand-in search deadline passed')),
+      Math.max(0, deadline - Date.now())
+    );
+  });
+  return Promise.race([Promise.resolve(promise), expired]).finally(() => clearTimeout(timer));
 }

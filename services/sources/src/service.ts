@@ -73,6 +73,8 @@ export interface SourcesServiceOptions {
   /** Where anime mappings come from (tests point these at fixtures; '' turns mapping off). */
   animeListsUrl?: string;
   aniZipUrl?: string;
+  /** Kitsu's API, for its episode numbering ('' takes the mapped numbering as it is). */
+  kitsuUrl?: string;
 }
 export function createSourcesService(options: SourcesServiceOptions): {
   service: Service;
@@ -126,7 +128,8 @@ export function createSourcesService(options: SourcesServiceOptions): {
       store,
       http,
       options.now,
-      options.aniZipUrl
+      options.aniZipUrl,
+      options.kitsuUrl
     ),
     planner = new Planner(store, registry, config, http, options.now, anime),
     files = new TorrentFileService(http, codec.open, store, registry);

@@ -53,6 +53,7 @@
       "@utils": ["./src/utils"],
       "@utils/*": ["./src/utils/*"],
       "@/__test-utils__": ["./src/__test-utils__"],
+      "react-native": ["../packages/react-native-tizen/src/index.ts"],
       "@/__test-utils__/*": ["./src/__test-utils__/*"],
       "@miauwatch/types": ["./src/types/api"]
     }

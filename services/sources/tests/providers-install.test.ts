@@ -11,6 +11,7 @@ import { parse } from 'yaml';
 
 import { createSourcesService } from '../src/service';
 import { fixtureFetch, fixtureResolver } from './http-fixture';
+import { seedEarlierBuiltIns } from './providers';
 
 const dirs: string[] = [];
 const stops: Array<() => Promise<void>> = [];
@@ -22,6 +23,7 @@ const setup = (
 ) => {
   const dir = mkdtempSync(join(tmpdir(), 'sources-install-'));
   dirs.push(dir);
+  seedEarlierBuiltIns(dir);
   const created = createSourcesService({
     animeListsUrl: '',
     dataDir: dir,

@@ -199,7 +199,7 @@ declare module 'webtorrent' {
     /** Magnet URI */
     magnetURI?: string;
     /** Complete torrent file buffer */
-    torrentFile?: Buffer;
+    torrentFile?: Uint8Array;
     /** Cross-site request URLs */
     xs?: string[] | string;
     /** Selected file indices (BEP53) */
@@ -393,7 +393,7 @@ declare module 'webtorrent' {
     /** Magnet URI for this torrent */
     readonly magnetURI: string;
     /** Complete torrent file as Buffer */
-    readonly torrentFile: Buffer | null;
+    readonly torrentFile: Uint8Array | null;
     /** Tracker announce URLs */
     readonly announce: string[];
     /** Web seed URLs */

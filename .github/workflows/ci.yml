@@ -63,6 +63,44 @@ jobs:
           path: .turbo
           key: ${{ runner.os }}-turbo-${{ github.ref_name }}-${{ hashFiles('turbo.json', 'bun.lock') }}-${{ github.sha }}
 
+  # The native Samsung TV app (tizen/, the React Native plan): the runtime's tests without a TV,
+  # then the .tpk with the Home demo, kept as an artifact. Unsigned by Tizen Studio (see
+  # tizen/build.sh's SIGN); apps2samsung-cli signs it for the TV when it installs.
+  tizen-tv:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup test environment
+        uses: ./.github/actions/setup-test-environment
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+
+      # The TV bundle imports the frontend, which imports the shared packages' built dist/.
+      - name: Build shared packages
+        run: npm run build:libs
+
+      - name: Native runtime tests
+        run: dotnet test tizen/Miauwatch.Native.Tests
+
+      - name: Build the TV app
+        run: tizen/build.sh build
+        env:
+          SIGN: 'false'
+
+      - name: Upload the .tpk
+        uses: actions/upload-artifact@v4
+        with:
+          name: miauwatch-tv-tpk
+          path: tizen/Miauwatch.Tv/bin/Release/tizen40/*.tpk
+          if-no-files-found: error
+          retention-days: 14
+
   e2e-tests:
     runs-on: ubuntu-24.04
 

@@ -145,9 +145,15 @@ export function AvplayVideo({
     return () => document.removeEventListener('visibilitychange', onVisibility);
   }, [media]);
 
-  const caption = subtitleCues.find(
-    (cue: SubtitleCue) => now >= cue.start + subtitleOffset && now < cue.end + subtitleOffset
-  );
+  // Every active cue, like a browser draws them: a long sign ("The Plot Thus Far") must not
+  // hide the dialogue running under it. In start order, as `activeCues` is, whatever the file's.
+  const caption = subtitleCues
+    .filter(
+      (cue: SubtitleCue) => now >= cue.start + subtitleOffset && now < cue.end + subtitleOffset
+    )
+    .sort((left, right) => left.start - right.start)
+    .map(cue => cue.text)
+    .join('\n');
 
   return (
     <>
@@ -159,7 +165,7 @@ export function AvplayVideo({
       />
       {caption && (
         <SubtitleCaption
-          text={caption.text}
+          text={caption}
           raise={subtitleRaise}
           fontFamily={subtitleFontFamily}
           data-testid="avplay-caption"

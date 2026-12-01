@@ -7,10 +7,15 @@ import { AppI18n } from '@app/AppI18n';
 import { AppShell } from '@app/AppShell';
 import { store } from '@store';
 import { renderToString } from 'react-dom/server';
+import { StyleSheet } from 'react-native-web';
 import { Provider } from 'react-redux';
+
 interface RenderResult {
   appHtml: string;
-  /** Extra head markup; the styles are build-time CSS the HTML already links. */
+  /**
+   * Extra head markup: react-native-web's styles for what rendered (the rest are build-time CSS
+   * the HTML already links).
+   */
   head: string;
 }
 
@@ -23,5 +28,6 @@ export function render(_clientAssets: string[] = []): RenderResult {
       </AppI18n>
     </Provider>
   );
-  return { appHtml, head: '' };
+  const sheet = StyleSheet.getSheet();
+  return { appHtml, head: `<style id="${sheet.id}">${sheet.textContent}</style>` };
 }

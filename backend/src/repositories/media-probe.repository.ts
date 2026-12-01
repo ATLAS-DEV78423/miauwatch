@@ -4,6 +4,12 @@ import type { Database } from '@database/database';
 import { MediaProbe } from '@entities/media-probe.entity';
 import { probeCodecs } from '@repositories/media-variant.repository';
 
+/**
+ * The fields probes ask ffprobe for. 2 added the video's profile, pixel format, size and frame
+ * rate (10-bit H.264 and conversion costs); a probe stored before is probed again.
+ */
+export const MEDIA_PROBE_VERSION = 2;
+
 export class MediaProbeRepository {
   private readonly repository: Repository<MediaProbe>;
 
@@ -11,24 +17,29 @@ export class MediaProbeRepository {
     this.repository = db.getRepository(MediaProbe);
   }
 
+  /** The file's probe; null when it is unknown or out of date (probed again). */
   async find(sourceId: number, filePath: string): Promise<string | null> {
     const probe = await this.repository.findOne({ where: { sourceId, filePath } });
-    return probe?.result ?? null;
+    return probe && probe.version >= MEDIA_PROBE_VERSION ? probe.result : null;
   }
 
   /**
-   * First writer wins: concurrent probes of one file produce the same result. The file is also
-   * recorded as its source's original version, with its codecs.
+   * First writer wins: concurrent probes of one file produce the same result. An out-of-date
+   * probe is replaced. The file is also recorded as its source's original version, with its
+   * codecs.
    */
   async save(sourceId: number, filePath: string, result: string): Promise<void> {
     // One transaction: a stored probe always has its original version recorded, from the probe
     // kept (the first one, when another was stored meanwhile).
     await this.db.transaction(async manager => {
+      const existing = await manager.findOne(MediaProbe, { where: { sourceId, filePath } });
+      if (existing && existing.version < MEDIA_PROBE_VERSION)
+        await manager.update(MediaProbe, existing.id, { result, version: MEDIA_PROBE_VERSION });
       await manager
         .createQueryBuilder()
         .insert()
         .into(MediaProbe)
-        .values({ sourceId, filePath, result })
+        .values({ sourceId, filePath, result, version: MEDIA_PROBE_VERSION })
         .orIgnore()
         .execute();
       const kept = await manager.findOne(MediaProbe, { where: { sourceId, filePath } });

@@ -8,6 +8,7 @@ import type { PlayableRef } from '@mytypes/playable.types';
 import type { PreloadWarmupSnapshot, PreloadWarmupState } from '@mytypes/preload.types';
 import type { MediaService } from '@services/media/media.service';
 import type { MediaLoadClientService } from '@services/media-load/media-load-client.service';
+import { conversionLast } from '@services/playback/conversion-alternatives';
 import type { PlaybackTarget } from '@services/playback/playback-target';
 import type { PlaybackTargetService } from '@services/playback/playback-target.service';
 import {
@@ -36,6 +37,11 @@ export interface PlaybackPreferences {
   audioLanguages?: string[];
   quality: Quality | 'auto';
   allowHevc: boolean;
+  /**
+   * The client decodes H.265 itself; `allowHevc` may also mean it is converted for it. Unset,
+   * `allowHevc` tells. Sources whose name says they need converting rank after the rest.
+   */
+  decodesHevc?: boolean;
   /** The video codecs the client decodes, in ffprobe's names (a TV reports them). */
   supportedVideoCodecs?: string[];
   /** The highest average bitrate the client's connection sustains; leaner sources win. */
@@ -83,6 +89,11 @@ export interface PreparationOptions {
   onSourceAttempt?: (attempt: SourceAttempt) => void;
   /** Sources to leave out, e.g. the one a backup is being prepared for. */
   avoidSourceIds?: readonly number[];
+  /**
+   * Only sources this accepts are tried, checked before their files are resolved (which can
+   * take a while for a pack fetched from peers).
+   */
+  acceptSource?: (source: ContentSource) => boolean;
   /** The source the viewer chose (one in another language): played while it is a candidate. */
   sourceId?: number;
   /** With `warm`: resolve the file to play but leave warming to the caller. */
@@ -178,7 +189,12 @@ export class PlayablePreparationService {
     /** Sources that cannot fit in storage, found when playback is about to start. */
     let noRoom = new Set<number>();
     const avoid = (list: ContentSource[]) =>
-      list.filter(source => !options.avoidSourceIds?.includes(source.id) && !noRoom.has(source.id));
+      list.filter(
+        source =>
+          !options.avoidSourceIds?.includes(source.id) &&
+          !noRoom.has(source.id) &&
+          (options.acceptSource?.(source) ?? true)
+      );
     /** Every eligible source: the fallbacks when the viewer's choice turns out unplayable. */
     let eligible = await this.sourceService
       .getSourcesForMovieWithOnDemandSearch(
@@ -348,9 +364,11 @@ export class PlayablePreparationService {
       showImdbId: show.local.imdbId ?? null,
       seasonNumber: playable.seasonNumber,
       episodeNumber: playable.episodeNumber,
+      episodeTitle: episode.name,
       providerSeasonNumber: episode.providerSeasonNumber,
       providerEpisodeNumber: episode.providerEpisodeNumber,
       airDate: episode.airDate,
+      ...(options.acceptSource ? { acceptSource: options.acceptSource } : {}),
     });
     this.throwIfAborted(options.signal);
     /** Every eligible match: the fallbacks when the viewer's choice turns out unplayable. */
@@ -358,6 +376,7 @@ export class PlayablePreparationService {
       match =>
         match.videoFilePath &&
         !options.avoidSourceIds?.includes(match.source.id) &&
+        (options.acceptSource?.(match.source) ?? true) &&
         filterVideoCodecSources([match.source], options.preferences).length
     );
     if (eligible.length && !eligible.some(match => isUsableSource(match.source)))
@@ -655,17 +674,19 @@ export class PlayablePreparationService {
     const real = compatible.filter(isUsableSource);
     const healthy = real.filter(source => !this.sourceHealth?.hasFailed(source.id));
     const ranked = healthy.length ? healthy : real;
-    // A release made for another language's market (a French dub) plays last, whatever its
-    // quality or bitrate: the viewer may not understand it.
+    // Releases named as needing video conversion (Hi10P, H.265 the client does not decode) go
+    // after the rest. A release made for another language's market (a French dub) plays last,
+    // whatever its quality or bitrate: the viewer may not understand it.
+    const playable = conversionLast(ranked, preferences.decodesHevc ?? preferences.allowHevc);
     return viewerLanguageFirst(
       preferences.maxBitrateKbps && bitrate
         ? preferWithinBitrate(
-            ranked,
+            playable,
             preferences.maxBitrateKbps,
             bitrate.runtimeSeconds,
             bitrate.sizeOf
           )
-        : ranked,
+        : playable,
       viewerLanguages(preferences)
     );
   }

@@ -54,6 +54,7 @@ export class Planner {
       isSufficient(request, [...seen.values()], {
         minSeeders: this.config.number('SOURCES_MIN_SEEDERS'),
         movieMinHealthy: this.config.number('SOURCES_MOVIE_MIN_HEALTHY'),
+        anime: isAnime,
       });
     const queue: SourceCandidate[] = [];
     let wake: (() => void) | undefined;

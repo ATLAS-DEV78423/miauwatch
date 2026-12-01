@@ -8,6 +8,7 @@ import {
   type CompactRow,
   type FribbRow,
   indexCompact,
+  isCurrentCompact,
   toCompact,
 } from '@miauwatch/anime-mapping';
 
@@ -25,6 +26,7 @@ const REFRESH_MS = 7 * 86400_000;
 export class AnimeLists {
   private shows = new Map<number, AnimeEntry[]>();
   private movies = new Map<number, AnimeEntry[]>();
+  private specialEntries = new Map<number, AnimeEntry[]>();
   private loadedAt = 0;
   private attemptedAt = 0;
   private readonly flights = new SingleFlight();
@@ -45,6 +47,10 @@ export class AnimeLists {
   }
   movie(tmdbId: number): AnimeEntry[] {
     return this.movies.get(tmdbId) ?? [];
+  }
+  /** Entries TMDB files under a show's season 0 (specials, OVAs, movies), of any kind. */
+  specials(tmdbId: number): AnimeEntry[] {
+    return this.specialEntries.get(tmdbId) ?? [];
   }
   get ready(): boolean {
     return this.loadedAt > 0;
@@ -82,16 +88,18 @@ export class AnimeLists {
     if (!existsSync(this.file)) return;
     try {
       const compact = JSON.parse(readFileSync(this.file, 'utf8')) as CompactRow[];
-      this.index(compact, statSync(this.file).mtimeMs);
+      // A copy saved before the Kitsu ids were kept serves until it is downloaded again.
+      this.index(compact, isCurrentCompact(compact) ? statSync(this.file).mtimeMs : 1);
     } catch {
       // A damaged copy is replaced by the next download.
     }
   }
 
   private index(rows: CompactRow[], loadedAt: number): void {
-    const { shows, movies } = indexCompact(rows);
+    const { shows, movies, specials } = indexCompact(rows);
     this.shows = shows;
     this.movies = movies;
+    this.specialEntries = specials;
     this.loadedAt = loadedAt;
   }
 }

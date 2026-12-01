@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The TV runtime without the TV: React Native's shadow tree on Yoga, native-driven animated values,
+    the Jint host that runs the app's JavaScript, and the gradient rasterizer. Miauwatch.Tv draws it
+    with Evas; Miauwatch.Native.Tests runs it on a Mac.
+  -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <RootNamespace>Miauwatch.Native</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Jint" Version="3.1.6" />
+    <ProjectReference Include="../third_party/Yoga.Net/Yoga.Net.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Js/host-shims.js" LogicalName="host-shims.js" />
+  </ItemGroup>
+</Project>

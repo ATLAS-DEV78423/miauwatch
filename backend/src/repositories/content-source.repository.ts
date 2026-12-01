@@ -5,6 +5,7 @@ import type { Database } from '@database/database';
 import { ContentSource, QUALITIES } from '@entities/content-source.entity';
 import { MovieSource } from '@entities/movie-source.entity';
 import { calculateStreamingScore } from '@utils/streaming-score.util';
+import { isTorrentFile } from '@utils/torrent-file.util';
 
 const THREED_QUALITY_INDEX = QUALITIES.indexOf('3D');
 
@@ -227,8 +228,10 @@ export class ContentSourceRepository {
   /**
    * Update a movie source with source file data
    */
-  updateSourceFile(sourceId: number, sourceFile: Buffer) {
-    return this.repository.update(sourceId, {
+  async updateSourceFile(sourceId: number, sourceFile: Buffer) {
+    // Bytes that are no torrent file would replace the magnet link the source is fetched by.
+    if (!isTorrentFile(sourceFile)) return;
+    await this.repository.update(sourceId, {
       file: sourceFile,
       magnetLink: '', // This information is now in the source file we can clear it
       url: '', // We are not going to download it twice, we can clear it

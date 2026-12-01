@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest package="com.miauwatch.tv" version="0.1.0" api-version="5.5" xmlns="http://tizen.org/ns/packages">
+    <profile name="tv"/>
+    <ui-application appid="com.miauwatch.tv" exec="Miauwatch.Tv.dll" type="dotnet" multiple="false" nodisplay="false" taskmanage="true">
+        <label>Miauwatch</label>
+        <icon>icon.png</icon>
+    </ui-application>
+    <privileges>
+        <privilege>http://tizen.org/privilege/internet</privilege>
+    </privileges>
+</manifest>

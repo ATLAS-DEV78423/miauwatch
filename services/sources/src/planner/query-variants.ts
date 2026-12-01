@@ -1,3 +1,4 @@
+import { specialSearchWords } from '@miauwatch/anime-mapping';
 import type { MatchedBy, SourceSearchRequest } from '@miauwatch/service-contracts';
 
 import type { AnimeContext } from '../anime/resolver';
@@ -113,6 +114,35 @@ export function variantsFor(
             : []),
         ]
       : [];
+  const special = anime?.special;
+  /**
+   * Anime-style queries for a special (season 0) on `titles`: a dedicated entry by its own
+   * titles with the special's number (alone for a movie or one-episode entry); one inside the
+   * show by its title, as releases name those ("[Group] Gintama Jump Festa Anime Tour 2005
+   * Special"), never by season 0 numbers.
+   */
+  const specialQueries = (titles: readonly string[], limit?: number): string[] => {
+    if (request.media.kind !== 'show' || request.season !== 0) return [];
+    if (special?.dedicated) {
+      const whole = special.movie || special.number === undefined || special.entryEpisodes === 1;
+      return (anime?.titles ?? [])
+        .slice(0, limit)
+        .map(title => (whole ? title : `${title} ${pad(special.number!)}`));
+    }
+    const showNames = [
+      request.media.title,
+      request.media.originalTitle ?? '',
+      ...(request.media.localizedTitles ?? []),
+      ...(anime?.titles ?? []),
+    ].filter(Boolean);
+    const wordSets = new Set(
+      [request.episodeTitle, ...(special?.titles ?? [])]
+        .filter((t): t is string => !!t)
+        .map(t => specialSearchWords(t, showNames).join(' '))
+        .filter(Boolean)
+    );
+    return titles.slice(0, limit).flatMap(title => [...wordSets].map(words => `${title} ${words}`));
+  };
   if (request.language) {
     // Ids find the title's releases whatever their language, which its own search already did
     if (caps.includes('q')) {
@@ -121,29 +151,60 @@ export function variantsFor(
       // with the language when it has a tag (untagged they'd repeat the title's own search).
       if (animeSearch && request.media.kind !== 'movie') {
         const tag = LANGUAGE_TAGS[request.language];
-        const animeTitles = new Set([...(anime?.titles ?? []), request.media.title]);
-        for (const title of animeTitles)
-          for (const q of animeEpisodeQueries(title))
-            result.push({ query: { kind, q: tag ? `${q} ${tag}` : q }, matchedBy: 'title' });
+        const animeTitles = [...new Set([...(anime?.titles ?? []), request.media.title])];
+        for (const q of [
+          ...animeTitles.flatMap(animeEpisodeQueries),
+          ...specialQueries(animeTitles),
+        ])
+          result.push({ query: { kind, q: tag ? `${q} ${tag}` : q }, matchedBy: 'title' });
       }
     }
     return unique(result, caps);
   }
   // Anime ids first: an AniDB episode id names exactly one episode.
   if (kind === 'anime' && anime) {
+    // A dedicated special's entry ids name the special itself; an "S<n>" special has only its
+    // episode id (the show's entry ids would return the whole series).
+    const entryEpisode = episode?.number ?? (special?.dedicated ? special.number : undefined);
     for (const [param, value, matchedBy] of [
-      ['anidbEid', episode?.anidbEid, 'anidb'],
+      ['anidbEid', episode?.anidbEid ?? special?.anidbEid, 'anidb'],
       ['anilistId', anime.anilistId, 'anilist'],
       ['anidbAid', anime.anidbAid, 'anidb'],
     ] as const) {
       if (!value || !caps.includes(param)) continue;
       // Ids of the whole entry also return its packs; the episode narrows them when supported.
       const query: ProviderQuery = { kind, [param]: value };
-      if (param !== 'anidbEid' && episode && caps.includes('ep')) query.ep = episode.number;
+      if (param !== 'anidbEid' && entryEpisode && caps.includes('ep')) query.ep = entryEpisode;
       result.push({ query, matchedBy });
       // One exact id is enough; the entry ids are the fallback for providers without it.
       if (param === 'anidbEid') break;
     }
+  }
+  // Stream addons that accept Kitsu ids: asked for the matched entry's episode, the results
+  // carrying the request's own numbering (the IMDb query below is kept for regular episodes).
+  // A regular episode goes by Kitsu's own numbering (`kitsuEpisode`): Kitsu splits some entries,
+  // so the episode's number in its AniList entry may name another one.
+  const kitsuEpisode =
+    request.media.kind === 'movie' || special?.movie
+      ? null
+      : special
+        ? special.dedicated
+          ? special.number
+          : undefined
+        : anime?.kitsuEpisode?.episode;
+  const kitsuId =
+    special || request.media.kind === 'movie' ? anime?.kitsuId : anime?.kitsuEpisode?.kitsuId;
+  const askedKitsu = !!kitsuId && caps.includes('kitsuId') && kitsuEpisode !== undefined;
+  if (askedKitsu) {
+    const query: ProviderQuery = {
+      kind,
+      kitsuId,
+      imdbid: request.media.imdbId ?? undefined,
+    };
+    if (kitsuEpisode !== null) query.idEp = kitsuEpisode;
+    if (caps.includes('season')) query.season = request.season;
+    if (caps.includes('ep')) query.ep = request.episode;
+    result.push({ query, matchedBy: 'kitsu' });
   }
   for (const [param, value, matchedBy] of [
     ['imdbid', request.media.imdbId, 'imdb'],
@@ -154,6 +215,13 @@ export function variantsFor(
       const query: ProviderQuery = { kind, [param]: value };
       if (caps.includes('season')) query.season = request.season;
       if (caps.includes('ep')) query.ep = request.episode;
+      // IMDb numbers specials its own way (TVDB's): a matched special's IMDb number is the
+      // TVDB one, or it is not asked by number at all (TMDB's number may name another special;
+      // a dedicated entry's Kitsu query stands in for it).
+      if (param === 'imdbid' && special && caps.includes('idEp')) {
+        if (!special.tvdb || (special.dedicated && askedKitsu)) continue;
+        query.idEp = special.tvdb.episode;
+      }
       result.push({ query, matchedBy });
     }
   }
@@ -170,10 +238,13 @@ export function variantsFor(
       // "[Group] Jujutsu Kaisen 2nd Season - 07". A search for "<title> 07" finds them with or
       // without a season marker; the absolute number covers groups that count on ("- 31").
       // A general indexer gets the entry's main title only, to keep its request count down.
+      const limit = animeSearch ? undefined : 1;
       const animeTitles = [...new Set([...(anime?.titles ?? []), request.media.title])].slice(
         0,
-        animeSearch ? undefined : 1
+        limit
       );
+      for (const q of specialQueries(animeTitles, limit))
+        result.push({ query: { kind, q }, matchedBy: 'title' });
       for (const title of animeTitles) {
         if (request.media.kind === 'movie') {
           result.push({ query: { kind, q: title }, matchedBy: 'title' });
