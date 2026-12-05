@@ -1851,6 +1851,27 @@ describe('PlaybackSessionService', () => {
       );
     });
 
+    it('retires the replaced target claim when the HEVC fallback switches sources', async () => {
+      const hevc = { id: 1, videoCodec: VideoCodec.X265 };
+      const h264 = { id: 2, videoCodec: VideoCodec.X264 };
+      const prepare = jest
+        .fn()
+        .mockResolvedValueOnce({ source: hevc, target: movie(hevc), state: 'ready' })
+        .mockResolvedValueOnce({ source: h264, target: movie(h264), state: 'ready' });
+      const { service, releaseClaim, audio } = setup(true, prepare);
+      audio.knownDelivery
+        .mockRejectedValueOnce(new AudioConversionRequiredError('needs H.264'))
+        .mockResolvedValueOnce({ mode: 'direct' });
+
+      const session = await service.create('user', playable, { ...preferences, allowHevc: true });
+
+      expect(session?.source.id).toBe(2);
+      // The abandoned HEVC claim never becomes a grant; releasing it keeps the source from
+      // staying pinned forever.
+      expect(releaseClaim).toHaveBeenCalledWith(movie(hevc), 'user:user:m:1');
+      expect(releaseClaim).toHaveBeenCalledTimes(1);
+    });
+
     it('releases a rejected HEVC fallback and verifies the retry', async () => {
       const hevc = { id: 1, videoCodec: VideoCodec.X265 };
       const rejected = { id: 2, videoCodec: VideoCodec.X264 };

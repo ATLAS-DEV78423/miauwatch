@@ -390,6 +390,11 @@ export class PlaybackSessionService {
      * passes here, including replacements picked by the audio-fallback/switch paths below.
      */
     const admit = async (result: Awaited<ReturnType<typeof prepare>>, hevc: boolean) => {
+      // A previous admission claimed a source that is now being replaced (HEVC/audio fallback).
+      // That claim never becomes a grant, so retire it before switching or it pins storage
+      // forever. A same-target re-admission keeps the claim it already holds.
+      if (verifiedTarget && !sameTarget(verifiedTarget, result.target))
+        await watchOnce?.releaseClaim(verifiedTarget, watchOwner);
       verifiedTarget = undefined;
       if (!watchOnce) return result;
       for (let failures = 0; ; ) {
@@ -1325,6 +1330,15 @@ function remuxFits(
 function videoSize(probe: ProbeResult | null | undefined): VideoSize | null {
   const video = probe?.streams?.find(stream => stream.codec_type === 'video');
   return video ? { width: video.width, height: video.height } : null;
+}
+
+/** Whether two resolved targets are the same file on the same source. */
+function sameTarget(
+  left: PlaybackTarget | null | undefined,
+  right: PlaybackTarget | null | undefined
+): boolean {
+  if (left == null || right == null) return false;
+  return left.source.id === right.source.id && left.filePath === right.filePath;
 }
 
 /** `promise`, or a rejection once `deadline` (a time) has passed. */

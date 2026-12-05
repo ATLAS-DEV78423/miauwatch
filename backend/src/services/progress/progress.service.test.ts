@@ -199,6 +199,7 @@ const setupCompletionTest = (
       async (): Promise<StorageRemovalResult> => ({ status: 'removed', bytes: 100 })
     ),
     hasSiblingVideoFiles: jest.fn(async (): Promise<boolean> => false),
+    hasInFlight: jest.fn((): boolean => false),
   };
   const service = new ProgressService(database, undefined, undefined, grants, watchOnce);
   return { service, repository, grants, watchOnce };
@@ -247,6 +248,37 @@ describe('watch-once completion', () => {
     await service.update('user-1', completed);
 
     expect(grants.deleteByIds).toHaveBeenCalledWith([7]);
+  });
+
+  it('preserves another still-active grant for the source while a marker is kept', async () => {
+    const mine = watchOnceGrant();
+    const stillStreaming = { ...mine, id: 8 };
+    const { service, grants, watchOnce } = setupCompletionTest(
+      mine,
+      [mine],
+      [mine, stillStreaming]
+    );
+    watchOnce.release.mockResolvedValueOnce({ status: 'active_playback' });
+
+    await service.update('user-1', completed);
+
+    // The older grant may belong to a session that is still streaming: deleting it would 401
+    // that player, so it is left for the sweep to reclaim once it expires.
+    expect(grants.deleteByIds).not.toHaveBeenCalled();
+    expect(watchOnce.release).toHaveBeenCalledWith(42);
+  });
+
+  it('keeps the marker while another profile is still verifying the source', async () => {
+    const mine = watchOnceGrant();
+    const { service, grants, watchOnce } = setupCompletionTest(mine, [mine], [mine]);
+    watchOnce.hasInFlight.mockReturnValueOnce(true);
+
+    await service.update('user-1', completed);
+
+    // The claim has no grant yet, so releasing would delete the file under that verification.
+    expect(watchOnce.hasInFlight).toHaveBeenCalledWith(42);
+    expect(watchOnce.release).not.toHaveBeenCalled();
+    expect(grants.deleteByIds).not.toHaveBeenCalled();
   });
 
   it.each(['removed', 'not_found'] as const)(

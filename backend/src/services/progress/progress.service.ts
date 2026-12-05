@@ -1,6 +1,7 @@
 import { logger } from '@logger';
 
 import type { Database } from '@database/database';
+import type { PlaybackGrant } from '@entities/playback-grant.entity';
 import type { Progress } from '@entities/progress.entity';
 import { playableKey } from '@mytypes/playable.types';
 import type { ProgressEntry, ProgressUpdateRequest } from '@mytypes/progress.types';
@@ -29,7 +30,10 @@ export class ProgressService {
       PlaybackGrantRepository,
       'deleteByIds' | 'findActiveForCompletion' | 'findAllForSource' | 'findWatchOnceForCompletion'
     >,
-    private readonly watchOnce?: Pick<WatchOnceService, 'hasSiblingVideoFiles' | 'release'>
+    private readonly watchOnce?: Pick<
+      WatchOnceService,
+      'hasInFlight' | 'hasSiblingVideoFiles' | 'release'
+    >
   ) {
     this.progressRepository = database.getProgressRepository();
   }
@@ -66,23 +70,30 @@ export class ProgressService {
           // irrelevant, so the check is by sourceId, not playableKey.
           const sourceGrants = await this.grants.findAllForSource(grant.sourceId);
           const shared = sourceGrants.some(other => other.id !== grant.id && other.expiresAt > now);
+          // A claim still verifying this source has no grant yet, so it is absent from
+          // sourceGrants. Releasing now would delete the file under it and abort that
+          // verification, so hold the marker until the claim settles.
+          const inFlight = this.watchOnce.hasInFlight(grant.sourceId);
+          const held = shared || inFlight;
           // A season pack shares one storage record: deleting it would also remove unplayed
           // episodes. Keep the source until a per-file reclaim exists.
           const siblings =
-            shared || grant.matchKind === 'combined'
+            held || grant.matchKind === 'combined'
               ? false
               : await this.watchOnce.hasSiblingVideoFiles(grant.sourceId);
           const outcome =
-            shared || siblings || grant.matchKind === 'combined'
+            held || siblings || grant.matchKind === 'combined'
               ? undefined
               : await this.watchOnce.release(grant.sourceId);
           // Keep one grant as the pending-delete marker while someone else holds the file or
           // release is still retryable; the sweep finishes cleanup once the last holder goes.
           const keepMarker =
-            shared || (outcome !== undefined && !['removed', 'not_found'].includes(outcome.status));
-          const consumed = keepMarker
-            ? userGrants.filter(other => other.id !== grant.id)
-            : userGrants;
+            held || (outcome !== undefined && !['removed', 'not_found'].includes(outcome.status));
+          // Only consume grants once the storage is gone. While a marker is kept, another
+          // active grant may belong to a still-streaming session (a leave-and-return or a
+          // second tab); deleting it would 401 that player. The sweep reclaims those once
+          // they expire.
+          const consumed: PlaybackGrant[] = keepMarker ? [] : userGrants;
           if (consumed.length) await this.grants.deleteByIds(consumed.map(other => other.id));
         }
       } catch (error) {
