@@ -6,7 +6,11 @@ import type { Database } from '@database/database';
 import { AudioConversionRequiredError, AudioPlaybackError } from './audio-playback.service';
 import { ClamAvUnavailableError } from './clamav.service';
 import { PlaybackSessionService, PlaybackUnavailableError } from './playback-session.service';
-import { WatchOnceRejectedError, WatchOnceSizeRejectedError } from './watch-once.service';
+import {
+  WatchOnceRejectedError,
+  WatchOnceSizeRejectedError,
+  WatchOnceTimeoutError,
+} from './watch-once.service';
 
 const movie = <T>(source: T) => ({ source, filePath: 'movie.mkv', matchKind: 'movie' as const });
 
@@ -1522,7 +1526,7 @@ describe('PlaybackSessionService', () => {
   describe('watch-once gate', () => {
     const playable = { kind: 'movie' as const, mediaId: 1 };
     const preferences = { quality: 'auto' as const, allowHevc: false };
-    const setup = (watchOnce: boolean, prepare: jest.Mock) => {
+    const setup = (watchOnce: boolean, prepare: jest.Mock, avScanActive = false) => {
       const grants = { create: jest.fn() };
       const users = {
         findById: jest.fn().mockResolvedValue({ watchOnce }),
@@ -1541,7 +1545,15 @@ describe('PlaybackSessionService', () => {
         config: { getOrThrow: () => 60_000 } as never,
         audioPlaybackService: audio as never,
         users: users as never,
-        watchOnce: { claim, checkSize, verify, release, releaseClaim, claimSettled } as never,
+        watchOnce: {
+          claim,
+          checkSize,
+          verify,
+          release,
+          releaseClaim,
+          claimSettled,
+          avScanActive,
+        } as never,
       });
       return {
         service,
@@ -1736,6 +1748,83 @@ describe('PlaybackSessionService', () => {
       expect(grants.create).toHaveBeenCalledWith(
         expect.objectContaining({ sourceId: 2, watchOnce: true })
       );
+    });
+
+    it('skips a timed-out source without deleting it, then plays the next good source', async () => {
+      const prepare = jest
+        .fn()
+        .mockResolvedValueOnce({ source: { id: 1 }, target: movie({ id: 1 }), state: 'ready' })
+        .mockResolvedValueOnce({ source: { id: 2 }, target: movie({ id: 2 }), state: 'ready' });
+      const { service, grants, verify, release, releaseClaim } = setup(true, prepare);
+      verify.mockImplementation(async (target: { source: { id: number } }) => {
+        if (target.source.id === 1) throw new WatchOnceTimeoutError('File download timed out.');
+      });
+      const warn = jest.spyOn(logger, 'warn').mockImplementation(() => undefined);
+
+      const session = await service.create('user', playable, preferences);
+
+      expect(release).not.toHaveBeenCalled();
+      expect(releaseClaim).toHaveBeenCalledWith(movie({ id: 1 }), 'user:user:m:1');
+      expect(session?.source.id).toBe(2);
+      expect(prepare).toHaveBeenNthCalledWith(
+        2,
+        playable,
+        expect.objectContaining({ avoidSourceIds: [1] })
+      );
+      expect(grants.create).toHaveBeenCalledWith(
+        expect.objectContaining({ sourceId: 2, watchOnce: true })
+      );
+      warn.mockRestore();
+    });
+
+    it('releases the claim before rethrowing an unexpected verification failure', async () => {
+      const prepare = jest.fn(async () => ({
+        source: { id: 1 },
+        target: movie({ id: 1 }),
+        state: 'ready',
+      }));
+      const { service, verify, release, releaseClaim } = setup(true, prepare);
+      const failure = new Error('media-load unreachable');
+      verify.mockRejectedValue(failure);
+
+      await expect(service.create('user', playable, preferences)).rejects.toBe(failure);
+
+      expect(releaseClaim).toHaveBeenCalledWith(movie({ id: 1 }), 'user:user:m:1');
+      expect(release).not.toHaveBeenCalled();
+    });
+
+    it('filters oversized sources before spending attempts when the AV scan is active', async () => {
+      const prepare = jest.fn(async (_playable: unknown, _options: Record<string, unknown>) => ({
+        source: { id: 1 },
+        target: movie({ id: 1 }),
+        state: 'ready',
+      }));
+      const { service } = setup(true, prepare, true);
+
+      await service.create('user', playable, preferences);
+
+      const options = prepare.mock.calls[0][1] as unknown as {
+        acceptSource?: (source: { size: number }) => boolean;
+      };
+      expect(options.acceptSource).toBeDefined();
+      expect(options.acceptSource!({ size: 1_000 })).toBe(true);
+      expect(options.acceptSource!({ size: 2_000_000_001 })).toBe(false);
+    });
+
+    it('does not filter by size when the AV scan is off', async () => {
+      const prepare = jest.fn(async (_playable: unknown, _options: Record<string, unknown>) => ({
+        source: { id: 1 },
+        target: movie({ id: 1 }),
+        state: 'ready',
+      }));
+      const { service } = setup(true, prepare, false);
+
+      await service.create('user', playable, preferences);
+
+      const options = prepare.mock.calls[0][1] as unknown as {
+        acceptSource?: (source: { size: number }) => boolean;
+      };
+      expect(options.acceptSource).toBeUndefined();
     });
 
     it('reports not_found after the scanner stays unavailable, keeping every file', async () => {

@@ -13,6 +13,9 @@ export class WatchOnceRejectedError extends Error {}
 /** A file over the scanner's ceiling: skip the source rather than delete storage another profile keeps. */
 export class WatchOnceSizeRejectedError extends WatchOnceRejectedError {}
 
+/** The swarm was too slow to finish in time: skip the source, but keep the (possibly good) bytes. */
+export class WatchOnceTimeoutError extends WatchOnceRejectedError {}
+
 /** clamd caps its size directives at 4 GB and streams at 2 GB; keep scans inside that limit. */
 export const MAX_CLAMAV_SCAN_BYTES = 2_000_000_000;
 
@@ -62,6 +65,15 @@ export class WatchOnceService {
     this.timeoutMs = options.timeoutMs ?? 600_000;
     this.intervalMs = options.intervalMs ?? 1_000;
     this.maxReleaseRetries = options.maxReleaseRetries ?? 30;
+  }
+
+  /**
+   * Whether the antivirus scan gates playback, so an oversized source can never pass and is
+   * worth filtering out before a session spends its source attempts on it. `skipOversize` admits
+   * such files without a scan, so it turns this off.
+   */
+  get avScanActive(): boolean {
+    return this.scannerApplies() && !this.skipOversize;
   }
 
   /** Claim the whole file before polling, so pieces beyond the warmup range keep downloading. */
@@ -123,7 +135,7 @@ export class WatchOnceService {
     if (oversize && !this.skipOversize) throw this.oversize(target);
     const deadline = this.now() + this.timeoutMs;
     for (;;) {
-      if (this.now() >= deadline) throw new WatchOnceRejectedError('File download timed out.');
+      if (this.now() >= deadline) throw new WatchOnceTimeoutError('File download timed out.');
       if (await this.mediaLoad.isFileComplete(target.source.id, target.filePath)) break;
       await this.sleep(this.intervalMs);
     }

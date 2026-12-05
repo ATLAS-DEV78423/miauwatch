@@ -5,6 +5,7 @@ import type { RemuxStatus } from '@miauwatch/service-contracts';
 import { type Quality, VideoCodec } from '@miauwatch/source-metadata-extractor';
 
 import type { Database } from '@database/database';
+import type { ContentSource } from '@entities/content-source.entity';
 import type { PlaybackGrant } from '@entities/playback-grant.entity';
 import type { ConfigService } from '@mytypes/configuration';
 import type { PlayableRef } from '@mytypes/playable.types';
@@ -46,9 +47,11 @@ import {
   type TvRemuxService,
 } from './tv-remux.service';
 import {
+  MAX_CLAMAV_SCAN_BYTES,
   WatchOnceRejectedError,
   type WatchOnceService,
   WatchOnceSizeRejectedError,
+  WatchOnceTimeoutError,
 } from './watch-once.service';
 
 /** How often live sessions' sources are sampled. */
@@ -360,6 +363,14 @@ export class PlaybackSessionService {
       : await findResumeFraction(this.progress, userId, playable);
     let lastAttempt: SourceAttempt | undefined;
     const avoidSourceIds = [...(options.avoidSourceIds ?? [])];
+    // With the antivirus scan on, a file over its ceiling can never be admitted. Sources are not
+    // sorted by size, so filter the oversized ones out up front: otherwise the three source
+    // attempts a session gets can all land on files the scan will reject. A movie's torrent size
+    // is its file size; a season pack's is not, so leave episodes to the per-file check.
+    const acceptSource =
+      watchOnce?.avScanActive && playable.kind === 'movie'
+        ? (source: ContentSource) => source.size <= MAX_CLAMAV_SCAN_BYTES
+        : undefined;
     // `sourceId` pins a source validated as a stand-in, which the plain ranking may not pick.
     const prepare = (
       allowHevc: boolean,
@@ -371,6 +382,7 @@ export class PlaybackSessionService {
         ...(resumeFraction ? { resumeFraction } : {}),
         ...(avoid.length ? { avoidSourceIds: avoid } : {}),
         ...(sourceId ? { sourceId } : {}),
+        ...(acceptSource ? { acceptSource } : {}),
         preferences: { ...preferences, allowHevc, decodesHevc },
         workClass: 'interactive',
         ownerKey: this.playableKey(playable),
@@ -445,8 +457,32 @@ export class PlaybackSessionService {
             if (result.noRoom) throw new PlaybackUnavailableError('insufficient_storage');
             continue;
           }
+          if (error instanceof WatchOnceTimeoutError) {
+            // A download timeout only means the swarm is slow: the file may be fine and another
+            // profile may be watching it, so keep it and skip the source instead of deleting it.
+            const timedOutId = result.source?.id;
+            if (timedOutId === undefined || !result.target)
+              throw new PlaybackUnavailableError('not_found');
+            await watchOnce.releaseClaim(result.target, watchOwner);
+            logger.warn(
+              'PlaybackSessionService',
+              `Download of source ${timedOutId} timed out; skipping it`
+            );
+            if (!avoidSourceIds.includes(timedOutId)) avoidSourceIds.push(timedOutId);
+            if (++failures >= 3) throw new PlaybackUnavailableError('not_found');
+            result = await prepare(hevc);
+            if (result.exhausted) throw new PlaybackUnavailableError('exhausted');
+            if (result.noRoom) throw new PlaybackUnavailableError('insufficient_storage');
+            continue;
+          }
           // Infrastructure failures are not rejections: they must not delete an in-flight file.
-          if (!(error instanceof WatchOnceRejectedError)) throw error;
+          if (!(error instanceof WatchOnceRejectedError)) {
+            // Any other error (e.g. media-load unreachable during the isFileComplete poll) must
+            // drop the claim we took, or the non-expiring `watched` claim pins storage forever and
+            // `inFlight` blocks the sweep until a restart.
+            if (result.target) await watchOnce.releaseClaim(result.target, watchOwner);
+            throw error;
+          }
           if (!result.source) throw new PlaybackUnavailableError('not_found');
           const rejectedId = result.source.id;
           watchOnce.claimSettled(result.target, watchOwner);

@@ -11,6 +11,7 @@ import {
   WatchOnceService,
   type WatchOnceServiceOptions,
   WatchOnceSizeRejectedError,
+  WatchOnceTimeoutError,
 } from './watch-once.service';
 
 const target = {
@@ -103,6 +104,32 @@ describe('WatchOnceService claim window', () => {
     service.claimSettled(target, 'owner-1');
 
     expect(service.hasInFlight(7)).toBe(true);
+  });
+});
+
+describe('WatchOnceService avScanActive', () => {
+  it('is on when a scanner is configured and oversize files are not admitted', async () => {
+    const { service } = setup();
+
+    expect(service.avScanActive).toBe(true);
+  });
+
+  it('is off without a scanner', async () => {
+    const { service } = setup({ clamAv: undefined });
+
+    expect(service.avScanActive).toBe(false);
+  });
+
+  it('is off in probe-only mode', async () => {
+    const { service } = setup({ probeOnly: true });
+
+    expect(service.avScanActive).toBe(false);
+  });
+
+  it('is off when oversized files may play unscanned', async () => {
+    const { service } = setup({ skipOversize: true });
+
+    expect(service.avScanActive).toBe(false);
   });
 });
 
@@ -209,6 +236,13 @@ describe('WatchOnceService.verify', () => {
     expect(sleep).toHaveBeenCalledTimes(3);
     expect(sleep).toHaveBeenCalledWith(1_000);
     expect(probeFresh).not.toHaveBeenCalled();
+  });
+
+  it('signals a download timeout distinctly, so the caller skips rather than deletes', async () => {
+    const { service, isFileComplete } = setup();
+    isFileComplete.mockResolvedValue(false);
+
+    await expect(service.verify(target)).rejects.toBeInstanceOf(WatchOnceTimeoutError);
   });
 
   it('resolves once the file is complete and the probe finds real video', async () => {
