@@ -121,9 +121,9 @@ For a complete reference of all available environment variables, see the [Enviro
 
 ## Initial User
 
-The supplied base Compose file enables browser setup (`ALLOW_CREATE_ADMIN_ON_FIRST_RUN=true`). On first start, open Miauwatch on this computer and choose the first administrator's email and password. Complete this step before opening the server to other devices. The one-time setup closes after an administrator exists.
+The supplied base Compose file keeps browser setup off (`ALLOW_CREATE_ADMIN_ON_FIRST_RUN=false`). On first start Miauwatch generates an administrator account and prints its credentials to the logs; read them with `docker compose logs miauwatch` and keep them private. If you prefer to choose the credentials yourself, set `ALLOW_CREATE_ADMIN_ON_FIRST_RUN=true` in `.env` **before** the first start, open Miauwatch on this computer, and complete the one-time setup before opening the server to other devices.
 
-If you run the backend directly with that option unset or `false`, it instead generates an administrator account on first startup and prints its credentials to the logs. The HTTPS Compose overlay also uses this generated-account mode because it disables unauthenticated setup. Keep those logs private. A profile/password editor is still planned; do not rely on an existing change-password screen.
+The HTTPS Compose overlay also uses the generated-account mode, since an unauthenticated setup endpoint would be reachable from the internet. A profile/password editor is still planned; do not rely on an existing change-password screen.
 
 An administrator can create additional accounts through the authenticated API. The account-creation screen is still planned. See [Accounts](../features/accounts.md) for current account features and [Environment Variables — Initial User](environment-variables.md#initial-user) for the setup modes.
 

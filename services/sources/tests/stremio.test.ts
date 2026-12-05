@@ -511,27 +511,40 @@ it('asks an addon serving some IMDb ids only about those', async () => {
   expect(requests).toEqual(['/manifest.json', '/stream/movie/tt1234567.json']);
 });
 
-it('reaches an addon on the LAN only when its host is trusted', async () => {
+it('refuses internal addresses even for trusted addon hosts', async () => {
   const lan = new HttpClient(
     { timeout: () => 2000, flareSolverr: () => '' },
     fixtureFetch(() => json(TORRENT_ADDON)),
     Date.now,
     async () => [{ address: '192.168.1.10', family: 4 }]
   );
+  const publicDns = new HttpClient(
+    { timeout: () => 2000, flareSolverr: () => '' },
+    fixtureFetch(() => json(TORRENT_ADDON)),
+    Date.now,
+    fixtureResolver
+  );
   const url = 'http://addon.lan:7000/manifest.json';
-  // A name that resolves inside the LAN is refused like an internal address.
-  expect(await new StremioProvider('s', 'S', url).test(ctx(lan))).toMatchObject({
+  const trusted = () => ['addon.lan:7000'];
+  // Trust relaxes the internal-name check, never the check on resolved addresses.
+  expect(await new StremioProvider('s', 'S', url, Date.now, trusted).test(ctx(lan))).toMatchObject({
     success: false,
   });
+  expect(await new StremioProvider('s', 'S', url, Date.now, trusted).test(ctx(publicDns))).toEqual({
+    success: true,
+    message: 'Connected to Example Torrents',
+  });
+  // Trusting the host name covers any port, but only for explicitly trusted hosts.
   expect(
-    await new StremioProvider('s', 'S', url, Date.now, () => ['addon.lan:7000']).test(ctx(lan))
-  ).toEqual({ success: true, message: 'Connected to Example Torrents' });
-  // Trusting the host name covers any port.
-  expect(
-    (await new StremioProvider('s', 'S', url, Date.now, () => ['addon.lan']).test(ctx(lan))).success
+    (await new StremioProvider('s', 'S', url, Date.now, () => ['addon.lan']).test(ctx(publicDns)))
+      .success
   ).toBe(true);
   expect(
-    (await new StremioProvider('s', 'S', url, Date.now, () => ['other.lan']).test(ctx(lan))).success
+    (
+      await new StremioProvider('s', 'S', url, Date.now, () => ['other.internal']).test(
+        ctx(publicDns)
+      )
+    ).success
   ).toBe(false);
 });
 

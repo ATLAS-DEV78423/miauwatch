@@ -1,3 +1,5 @@
+import { isAllowedProviderUrl } from '@miauwatch/service-configuration';
+
 import { logger } from '../../logger';
 import type { ApiCache } from '../../utils/api-cache';
 import { RateLimiter } from '../../utils/rate-limiter';
@@ -172,11 +174,15 @@ export class TmdbClient {
   /* ------------------------------------------------------------------ plumbing */
 
   private async request<T>(path: string): Promise<T> {
+    const url = `${this.values.apiUrl}${path}`;
+    // The bearer token must never reach an internal destination, even if config was bypassed.
+    if (!isAllowedProviderUrl(url))
+      throw new ProviderError('TMDB API URL is not a public HTTPS URL');
     await this.rateLimiter.throttle();
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), requestTimeoutMs);
     try {
-      const response = await fetch(`${this.values.apiUrl}${path}`, {
+      const response = await fetch(url, {
         headers: {
           Authorization: `Bearer ${this.values.accessToken}`,
           'Content-Type': 'application/json',
@@ -187,12 +193,7 @@ export class TmdbClient {
         // Cancel the body explicitly so a misconfigured URL cannot leave an open
         // stream/socket retained in memory.
         await response.body?.cancel().catch(() => undefined);
-        logger.error(
-          'TmdbClient',
-          `${this.values.apiUrl}${path}`,
-          response.status,
-          response.statusText
-        );
+        logger.error('TmdbClient', url, response.status, response.statusText);
         throw new ProviderError(
           `TMDB API error: (${response.status}) ${response.statusText}`,
           response.status

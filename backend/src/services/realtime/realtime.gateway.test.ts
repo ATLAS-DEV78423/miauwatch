@@ -451,4 +451,16 @@ describe('RealtimeGateway message limits', () => {
     expect(socket.close).toHaveBeenCalledWith(1008, 'Authentication required');
     gateway.close();
   });
+
+  it('closes new sockets once too many are waiting to authenticate', async () => {
+    const { gateway } = await setupTest();
+    try {
+      const pending = Array.from({ length: 100 }, () => openSocket(gateway));
+      const extra = openSocket(gateway);
+      expect(extra.close).toHaveBeenCalledWith(1008, 'Too many unauthenticated connections');
+      for (const socket of pending) socket.emit('close');
+    } finally {
+      gateway.close();
+    }
+  });
 });

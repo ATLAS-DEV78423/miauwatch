@@ -23,8 +23,8 @@ services:
       # docs/setup/docker-setup.md#open-it-to-your-local-network
       - '${MIAUWATCH_LISTEN_ADDRESS:-${MIAUFLIX_LISTEN_ADDRESS:-127.0.0.1}}:3000:3000'
     environment:
-      # Shared secret between the backend and the services (unset: no check), see docs
-      SERVICE_TOKEN: ${SERVICE_TOKEN:-}
+      # Shared secret between the backend and the services (required), see docs
+      SERVICE_TOKEN: ${SERVICE_TOKEN:?Set SERVICE_TOKEN to a long random string}
       DATA_DIR: /usr/src/app/data
       # Where media-load keeps downloads; the backend pushes it there.
       DOWNLOAD_PATH: /usr/src/app/downloads
@@ -35,7 +35,7 @@ services:
       # docker-compose.vpn.yml moves these two into the VPN's network: then they are vpn:3003/3004
       SOURCES_SERVICE_URL: http://miauwatch-sources:3003
       MEDIA_LOAD_SERVICE_URL: http://miauwatch-media-load:3004
-      ALLOW_CREATE_ADMIN_ON_FIRST_RUN: ${ALLOW_CREATE_ADMIN_ON_FIRST_RUN:-true} # create the admin from the browser
+      ALLOW_CREATE_ADMIN_ON_FIRST_RUN: ${ALLOW_CREATE_ADMIN_ON_FIRST_RUN:-false} # create the admin from the browser
       # Without a VPN, source search and media load refuse to work: they would reach sites, trackers
       # and peers from your real IP. Each checks its own connection; this is their default.
       # Add docker-compose.vpn.yml (strongly recommended, required on anything internet-facing), see
@@ -72,8 +72,8 @@ services:
     image: ghcr.io/${MIAUWATCH_IMAGE_NAMESPACE:-${MIAUFLIX_IMAGE_NAMESPACE:-maury91}}/miauwatch-catalog-services:${MIAUWATCH_VERSION:-${MIAUFLIX_VERSION:-latest}}
     init: true
     environment:
-      # Shared secret between the backend and the services (unset: no check), see docs
-      SERVICE_TOKEN: ${SERVICE_TOKEN:-}
+      # Shared secret between the backend and the services (required), see docs
+      SERVICE_TOKEN: ${SERVICE_TOKEN:?Set SERVICE_TOKEN to a long random string}
       LIST_SERVICE_ENCRYPTION_KEY: ${LIST_SERVICE_ENCRYPTION_KEY:-}
       CATALOG_DISABLE_BACKGROUND_TASKS: ${CATALOG_DISABLE_BACKGROUND_TASKS:-false}
     volumes:
@@ -88,8 +88,8 @@ services:
     image: ghcr.io/${MIAUWATCH_IMAGE_NAMESPACE:-${MIAUFLIX_IMAGE_NAMESPACE:-maury91}}/miauwatch-sources:${MIAUWATCH_VERSION:-${MIAUFLIX_VERSION:-latest}}
     init: true
     environment:
-      # Shared secret between the backend and the services (unset: no check), see docs
-      SERVICE_TOKEN: ${SERVICE_TOKEN:-}
+      # Shared secret between the backend and the services (required), see docs
+      SERVICE_TOKEN: ${SERVICE_TOKEN:?Set SERVICE_TOKEN to a long random string}
       SOURCES_DATA_DIR: /app/data/sources
     volumes:
       - miauflix_services_data:/app/data
@@ -103,8 +103,8 @@ services:
     image: ghcr.io/${MIAUWATCH_IMAGE_NAMESPACE:-${MIAUFLIX_IMAGE_NAMESPACE:-maury91}}/miauwatch-media-load:${MIAUWATCH_VERSION:-${MIAUFLIX_VERSION:-latest}}
     init: true
     environment:
-      # Shared secret between the backend and the services (unset: no check), see docs
-      SERVICE_TOKEN: ${SERVICE_TOKEN:-}
+      # Shared secret between the backend and the services (required), see docs
+      SERVICE_TOKEN: ${SERVICE_TOKEN:?Set SERVICE_TOKEN to a long random string}
       MEDIA_LOAD_DATA_DIR: /app/data/media-load
     volumes:
       - miauflix_services_data:/app/data
@@ -121,8 +121,8 @@ services:
     profiles: [all-in-one]
     init: true
     environment:
-      # Shared secret between the backend and the services (unset: no check), see docs
-      SERVICE_TOKEN: ${SERVICE_TOKEN:-}
+      # Shared secret between the backend and the services (required), see docs
+      SERVICE_TOKEN: ${SERVICE_TOKEN:?Set SERVICE_TOKEN to a long random string}
       LIST_SERVICE_ENCRYPTION_KEY: ${LIST_SERVICE_ENCRYPTION_KEY:-}
       CATALOG_DISABLE_BACKGROUND_TASKS: ${CATALOG_DISABLE_BACKGROUND_TASKS:-false}
     volumes:
@@ -160,19 +160,26 @@ services:
   # Docker only marks a container unhealthy, it never restarts it (restart: only covers exits).
   # autoheal restarts the containers labelled autoheal=true once their healthcheck fails.
   autoheal:
-    image: willfarrell/autoheal:1.2.0
+    # Digest of the 1.2.0 multi-arch manifest, verified against the registry.
+    image: willfarrell/autoheal:1.2.0@sha256:31f580ef0279eaced5b38d631b08c474d70d8403c1c2fdd6ddcf2e879d5f3f7c
     environment:
       AUTOHEAL_INTERVAL: 30
     network_mode: none # Talks to Docker through the socket only
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     restart: unless-stopped
 
   # Updates the Miauwatch containers (labelled com.centurylinklabs.watchtower.enable=true) when a
   # new image is published, by default every day at 4:00 (WATCHTOWER_SCHEDULE: seconds first, TZ).
   # Fork of containrrr/watchtower, which is archived and no longer works with current Docker.
   watchtower:
-    image: nickfedor/watchtower:1
+    # Digest of the 1.24.2 multi-arch manifest, verified against the registry.
+    image: nickfedor/watchtower:1.24.2@sha256:2d4f5c528311959333d57ff4630e695aa4df297806d3a5ff213ce4964f22d813
     environment:
       WATCHTOWER_LABEL_ENABLE: 'true'
       WATCHTOWER_SCHEDULE: ${WATCHTOWER_SCHEDULE:-0 0 4 * * *}
@@ -181,6 +188,11 @@ services:
       TZ: ${TZ:-UTC}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     restart: unless-stopped
 
 volumes:

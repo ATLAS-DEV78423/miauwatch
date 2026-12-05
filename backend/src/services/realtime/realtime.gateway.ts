@@ -48,6 +48,8 @@ const MAX_PAYLOAD_BYTES = 64 * 1024;
  */
 const MESSAGE_BURST = 150;
 const MESSAGES_PER_SECOND = 60;
+/** Unauthenticated sockets are cheap to churn; bound how many can wait for the auth timeout. */
+const MAX_UNAUTHENTICATED_SOCKETS = 100;
 const REALTIME_PATH = '/api/realtime';
 /** `WebSocket.OPEN` */
 const OPEN = 1;
@@ -245,6 +247,12 @@ export class RealtimeGateway {
   readonly websocket: WebSocketHandler<RealtimeSocketData> = {
     maxPayloadLength: MAX_PAYLOAD_BYTES,
     open: socket => {
+      let pending = 0;
+      for (const client of this.clients) if (!client.userId) pending++;
+      if (pending >= MAX_UNAUTHENTICATED_SOCKETS) {
+        socket.close(1008, 'Too many unauthenticated connections');
+        return;
+      }
       socket.data.state = this.accept(socket);
     },
     message: (socket, data) => {

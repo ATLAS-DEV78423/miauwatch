@@ -333,7 +333,7 @@ it('blocks internal hash-only downloads and public redirects to internal destina
   expect(calls).toEqual(['https://downloads.invalid/file.torrent']);
 });
 
-it('allows hash-only torrent downloads from the configured LAN Torznab host only', async () => {
+it('allows guarded hash-only torrent downloads from the indexer', async () => {
   const bytes = Buffer.from('d4:infod6:lengthi5e4:name1:xee');
   const calls: string[] = [];
   const http = new HttpClient(
@@ -342,24 +342,24 @@ it('allows hash-only torrent downloads from the configured LAN Torznab host only
       calls.push(url.href);
       if (url.pathname === '/api')
         return new Response(
-          `<rss><channel><item><title>Movie</title><link>http://jackett:9117/file.torrent</link></item><item><title>Other port</title><link>http://jackett:9999/file.torrent</link></item></channel></rss>`
+          `<rss><channel><item><title>Movie</title><link>https://jackett.invalid:9117/file.torrent</link></item><item><title>Other port</title><link>https://jackett.invalid:9999/file.torrent</link></item></channel></rss>`
         );
       return new Response(bytes);
     }),
     Date.now,
     fixtureResolver
   );
-  const page = await new TorznabProvider('lan', 'LAN', 'http://jackett:9117/api').search(
+  const page = await new TorznabProvider('lan', 'LAN', 'https://jackett.invalid:9117/api').search(
     { kind: 'movie', q: 'Movie' },
     { signal: new AbortController().signal, http }
   );
-  expect(page.results.map(result => result.title)).toEqual(['Movie']);
+  expect(page.results.map(result => result.title)).toEqual(['Movie', 'Other port']);
   expect(page.results[0].hash).toMatch(/^[a-f0-9]{40}$/);
-  expect(calls).toHaveLength(2);
-  expect(calls[1]).toBe('http://jackett:9117/file.torrent');
+  expect(calls).toHaveLength(3);
+  expect(calls[1]).toBe('https://jackett.invalid:9117/file.torrent');
 });
 
-it('blocks internal details pages but keeps same-host FlareSolverr details working', async () => {
+it('blocks internal details pages and never delegates guarded details to FlareSolverr', async () => {
   const yaml = readFileSync(join(import.meta.dir, 'fixtures/cardigann/html-details.yml'), 'utf8');
   const definition = parseDefinition(yaml);
   definition.settings = [{ name: 'solver', type: 'info_flaresolverr' }];
@@ -370,13 +370,25 @@ it('blocks internal details pages but keeps same-host FlareSolverr details worki
       calls.push(url.href);
       if (url.host === 'solver') {
         const request = JSON.parse(String(init.body)) as { url: string };
-        const body =
-          new URL(request.url).pathname === '/find'
-            ? '<div class="item"><a class="title" href="http://127.0.0.1/admin">Blocked</a></div><div class="item"><a class="title" href="/details">Allowed</a></div>'
-            : '<html><a class="dl" href="magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">Get</a></html>';
-        return Response.json({ status: 'ok', solution: { status: 200, response: body } });
+        expect(new URL(request.url).pathname).toBe('/find');
+        return Response.json({
+          status: 'ok',
+          solution: {
+            status: 200,
+            response:
+              '<div class="item"><a class="title" href="http://127.0.0.1/admin">Blocked</a></div><div class="item"><a class="title" href="/details">Allowed</a></div>',
+          },
+        });
       }
-      return new Response('challenge', { status: 403 });
+      if (url.pathname === '/find')
+        return new Response(
+          '<div class="item"><a class="title" href="http://127.0.0.1/admin">Blocked</a></div><div class="item"><a class="title" href="/details">Allowed</a></div>'
+        );
+      if (url.pathname === '/details')
+        return new Response(
+          '<html><a class="dl" href="magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">Get</a></html>'
+        );
+      return new Response('missing', { status: 404 });
     }),
     Date.now,
     fixtureResolver
@@ -390,7 +402,6 @@ it('blocks internal details pages but keeps same-host FlareSolverr details worki
     'https://details.invalid/find?q=Movie',
     'http://solver/v1',
     'https://details.invalid/details',
-    'http://solver/v1',
   ]);
 });
 

@@ -126,8 +126,10 @@ export const createRateLimitMiddlewareFactory =
       const request = c.req.raw;
       const url = new URL(request.url);
 
-      // Check if rate limiting should be bypassed
-      const rateLimitTestMode = process.env.RATE_LIMIT_TEST_MODE === 'true';
+      // Test-mode bypass is restricted to test builds; a stray env var must never disable
+      // login throttling or stream limits in a deployed instance.
+      const rateLimitTestMode =
+        process.env.NODE_ENV === 'test' && process.env.RATE_LIMIT_TEST_MODE === 'true';
       const forceRateLimit = c.req.header('X-Force-RateLimit') === 'true';
 
       // In test mode, bypass rate limiting unless explicitly forced

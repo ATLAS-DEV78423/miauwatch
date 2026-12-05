@@ -19,7 +19,7 @@ On first boot the `miauwatch` logs show `Starting in degraded mode`: that's expe
 
 > **Automatic updates:** `docker-compose.yml` runs [Watchtower](https://watchtower.nickfedor.com/), which pulls the image tag you chose every day at 4:00 (UTC unless you set `TZ`) and recreates the Miauwatch containers when it changed. Set `WATCHTOWER_SCHEDULE` in `.env` to change the time (a cron expression with seconds first, e.g. `0 30 3 * * *`), or remove the `watchtower` service to update by hand with `docker compose pull && docker compose up -d`. With a pinned version tag it only picks up rebuilds of that tag.
 
-> **Security:** `docker-compose.yml` sets `ALLOW_CREATE_ADMIN_ON_FIRST_RUN`, which exposes an unauthenticated setup endpoint until the first admin exists. That's why the file publishes port 3000 on `127.0.0.1` only: nobody else can reach Miauwatch until you open it up.
+> **Security:** `docker-compose.yml` keeps `ALLOW_CREATE_ADMIN_ON_FIRST_RUN=false`, so the first admin is generated and printed in the logs instead of being claimed through an unauthenticated setup endpoint. If you opt into browser setup (`true`), the endpoint is open until an admin exists, which is why port 3000 is published on `127.0.0.1` only.
 
 > **VPN:** Source search and the torrent engine each check for a VPN: until they detect one, source search won't search and the torrent engine stays disconnected from peers, because they would see your real IP. Set one up as described in [Using a VPN](#using-a-vpn), or [opt out](#running-without-a-vpn) if you accept the risk.
 

@@ -5,13 +5,17 @@ import { expect, it } from 'bun:test';
 
 import { HttpClient } from '../src/http/http-client';
 import { parseCaps, parseItems, TorznabProvider } from '../src/providers/torznab/torznab';
+import { fixtureFetch, fixtureResolver } from './http-fixture';
 
 const fixture = (name: string) =>
   readFileSync(join(import.meta.dir, 'fixtures/torznab', name), 'utf8');
 const client = (handler: (url: URL) => Response | Promise<Response>) =>
-  new HttpClient({ timeout: () => 2000, flareSolverr: () => '' }, ((
-    input: URL | string | Request
-  ) => handler(new URL(String(input)))) as typeof fetch);
+  new HttpClient(
+    { timeout: () => 2000, flareSolverr: () => '' },
+    ((input: URL | string | Request) => handler(new URL(String(input)))) as typeof fetch,
+    Date.now,
+    fixtureResolver
+  );
 const context = (http: HttpClient) => ({ http, signal: new AbortController().signal });
 const xml = (body: string) =>
   new Response(body, { headers: { 'content-type': 'application/xml' } });
@@ -143,7 +147,7 @@ it.each(['movie', 'tv'] as const)(
         ? xml(fixture('prowlarr-results.xml'))
         : xml('<error code="202" description="Unsupported search mode"/>');
     });
-    const provider = new TorznabProvider('generic', 'Generic', 'http://indexer/api');
+    const provider = new TorznabProvider('generic', 'Generic', 'https://indexer.invalid/api');
     await provider.prepare(context(http));
     expect(provider.caps[kind]).toEqual(['q']);
     const q = kind === 'tv' ? 'Example Show S01E02' : 'Example Movie';
@@ -164,9 +168,28 @@ it('uses each advertised native mode independently', async () => {
         )
       : xml(fixture('prowlarr-results.xml'));
   });
-  const provider = new TorznabProvider('mixed', 'Mixed', 'http://indexer/api');
+  const provider = new TorznabProvider('mixed', 'Mixed', 'https://indexer.invalid/api');
   await provider.prepare(context(http));
   await provider.search({ kind: 'movie', imdbid: 'tt1234567' }, context(http));
   await provider.search({ kind: 'tv', q: 'Show S01E02' }, context(http));
   expect(requests.map(url => url.searchParams.get('t'))).toEqual(['caps', 'movie', 'search']);
+});
+
+it('guards indexer requests against internal destinations', async () => {
+  let calls = 0;
+  const http = new HttpClient(
+    { timeout: () => 2000, flareSolverr: () => '' },
+    fixtureFetch(() => {
+      calls++;
+      return xml(fixture('jackett-results.xml'));
+    }),
+    Date.now,
+    async () => [{ address: '10.0.0.5', family: 4 }]
+  );
+  const provider = new TorznabProvider('blocked', 'Blocked', 'https://indexer.invalid/api');
+  await expect(provider.test(context(http))).resolves.toMatchObject({ success: false });
+  await expect(provider.search({ kind: 'movie', q: 'x' }, context(http))).rejects.toThrow(
+    'internal'
+  );
+  expect(calls).toBe(0);
 });

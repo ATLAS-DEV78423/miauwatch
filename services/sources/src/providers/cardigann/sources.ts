@@ -1,3 +1,5 @@
+import { isInternalHost } from '../../http/destination';
+
 /** Where Cardigann definitions come from: a folder of `.yml` files in a GitHub repository. */
 export interface DefinitionSource {
   /** Stable identity, stored with every definition: `owner/repo@ref:path`, or the index URL. */
@@ -59,6 +61,7 @@ export function parseSource(value: string): DefinitionSource | null {
     return null;
   }
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return null;
+  if (isInternalHost(url.hostname)) return null;
   const parts = url.pathname.split('/').filter(Boolean);
   if (url.hostname === 'github.com' && parts[2] === 'tree' && parts.length > 4)
     return github(parts[0], parts[1], parts[3], parts.slice(4).join('/'));

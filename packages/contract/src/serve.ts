@@ -26,8 +26,12 @@ const handleHttp = (service: Service, options: ServeOptions, request: Request) =
 };
 
 /** Serves a service standalone on the current runtime (Bun or Node). */
-export const serve = (service: Service, options: ServeOptions): Promise<RunningServer> =>
-  'Bun' in globalThis ? serveBun(service, options) : serveNode(service, options);
+export const serve = (service: Service, options: ServeOptions): Promise<RunningServer> => {
+  // An unauthenticated service lets any peer on the network rewrite its configuration.
+  if (process.env.NODE_ENV === 'production' && !service.token)
+    throw new Error('SERVICE_TOKEN is required when serving a service in production');
+  return 'Bun' in globalThis ? serveBun(service, options) : serveNode(service, options);
+};
 
 /* ---------- Bun ---------- */
 

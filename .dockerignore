@@ -108,6 +108,7 @@ backend/data/
 # -----------------------------------------------------------------------------
 # Local environment overrides & secrets (validated configs live elsewhere)
 # -----------------------------------------------------------------------------
+.env
 .env.local
 .env.development.local
 .env.test.local

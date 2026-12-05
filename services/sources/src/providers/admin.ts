@@ -6,6 +6,7 @@ import type {
 } from '@miauwatch/service-contracts';
 
 import type { ProviderRow, Store } from '../db/store';
+import { isInternalHost } from '../http/destination';
 import type { HttpClient } from '../http/http-client';
 import type { DefinitionIndex, IndexRow } from './cardigann/definition-index';
 import { addonGuard, normalizeManifestUrl, parseManifest, unusableReason } from './stremio/stremio';
@@ -341,6 +342,8 @@ export class ProviderAdmin {
     if (!name || name.length > 100) throw new AdminError('bad_request', 'Give the indexer a name');
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
       throw new AdminError('bad_request', 'The indexer URL must be http(s) without credentials');
+    if (isInternalHost(url.hostname))
+      throw new AdminError('bad_request', 'The indexer URL must target a public host');
     const slug = name
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')

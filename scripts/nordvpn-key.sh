@@ -24,7 +24,8 @@ if [ -z "$token" ]; then
   exit 1
 fi
 
-if ! response="$(curl -fsS -u "token:$token" https://api.nordvpn.com/v1/users/services/credentials)"; then
+# curl --config - keeps the token out of the process list (argv).
+if ! response="$(printf 'user = "token:%s"\n' "$token" | curl -fsS --config - https://api.nordvpn.com/v1/users/services/credentials)"; then
   unset token
   echo "Error: NordVPN rejected the request. Check the token and that your subscription is active." >&2
   exit 1

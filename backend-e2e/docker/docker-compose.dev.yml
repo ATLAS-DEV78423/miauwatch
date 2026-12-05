@@ -52,7 +52,7 @@ services:
     networks:
       - test-network
     ports:
-      - '${PORT:-3000}:3000'
+      - '127.0.0.1:${PORT:-3000}:3000'
     volumes:
       # Mount the backend source code for hot reloading
       - ../../backend/src:/usr/src/app/backend/src:ro
@@ -163,6 +163,7 @@ services:
     environment:
       - LIST_SERVICE_PORT=3002
       - LIST_SERVICE_DATA_DIR=/app/data
+      - MIAUWATCH_ALLOW_INTERNAL_PROVIDER_URLS=true
       - ANILIST_API_URL=http://anilist-mock/
       - ANIME_LISTS_URL=http://anime-lists-mock/Fribb/anime-lists/master/anime-list-full.json
     volumes:
@@ -200,6 +201,7 @@ services:
       - CATALOG_ANIME_LISTS_URL=http://anime-lists-mock/Fribb/anime-lists/master/anime-list-full.json
       - CATALOG_ANI_ZIP_URL=http://anizip-mock/mappings
       - CATALOG_DISABLE_BACKGROUND_TASKS=true
+      - MIAUWATCH_ALLOW_INTERNAL_PROVIDER_URLS=true
       - DEBUG=*,-require-in-the-middle
     volumes:
       # Hot reload of the catalog service sources
@@ -236,7 +238,7 @@ services:
       - ASSET_DIR=/app/data/images
       - IMAGE_PROXY_BASE_URL=https://image.tmdb.org/t/p/
     ports:
-      - '${TMDB_IMAGE_PORT:-3001}:80'
+      - '127.0.0.1:${TMDB_IMAGE_PORT:-3001}:80'
     volumes:
       - ../../test-fixtures/providers/tmdb:/app/data:ro
     networks:

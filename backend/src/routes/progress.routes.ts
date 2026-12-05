@@ -6,7 +6,7 @@ import { authGuard } from '@middleware/auth.middleware';
 import { playableRefSchema } from '@mytypes/playable.types';
 import type { ProgressListResponse } from '@mytypes/progress.types';
 
-import type { Deps } from './common.types';
+import type { RouteDeps } from './common.types';
 
 const progressSchema = z
   .object({
@@ -22,14 +22,17 @@ const progressSchema = z
   });
 
 /** Create authenticated routes to save validated playback progress and list the current user’s progress. */
-export const createProgressRoutes = ({ progressService }: Pick<Deps, 'progressService'>) => {
+export const createProgressRoutes = ({
+  progressService,
+  rateLimitGuard,
+}: Pick<RouteDeps, 'progressService' | 'rateLimitGuard'>) => {
   return new Hono()
-    .post('/', authGuard(), zValidator('json', progressSchema), async c => {
+    .post('/', rateLimitGuard(30), authGuard(), zValidator('json', progressSchema), async c => {
       const session = c.get('sessionInfo');
       await progressService.update(session.user.id, c.req.valid('json'));
       return c.body(null, 204);
     })
-    .get('/', authGuard(), async c => {
+    .get('/', rateLimitGuard(30), authGuard(), async c => {
       const session = c.get('sessionInfo');
       const progress = await progressService.findByUser(session.user.id);
       return c.json({ progress } satisfies ProgressListResponse);

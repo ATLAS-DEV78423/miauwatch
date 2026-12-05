@@ -71,6 +71,11 @@ it('rejects what cannot be a definitions folder', () => {
     'https://raw.githubusercontent.com/Jackett/Jackett/master',
     'https://github.com/a/b/tree/master/../etc',
     'https://github.com/a b/c/tree/master/x',
+    'http://127.0.0.1/defs',
+    'https://192.168.1.10/defs',
+    'https://169.254.169.254/defs',
+    'http://metadata.google.internal/defs',
+    'http://jackett/defs',
   ])
     expect(parseSource(value)).toBeNull();
 });

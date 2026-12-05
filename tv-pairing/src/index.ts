@@ -1,16 +1,24 @@
-import { createDiscoveryApp } from './app';
+import { clientIpFrom, createDiscoveryApp } from './app';
 
 const PORT = Number(process.env.TV_PAIRING_PORT ?? 3003);
 const HOST = process.env.TV_PAIRING_HOST ?? '0.0.0.0';
 /**
  * The header a reverse proxy puts the client's IP in (e.g. `cf-connecting-ip`, `x-real-ip` or
- * `x-forwarded-for`, whose last entry is used). Set it behind a proxy, or every client shares the
- * proxy's IP; and only behind one that overwrites it, or clients could read any network's servers.
+ * `x-forwarded-for`, whose last entry is used). Honored only from `TV_PAIRING_TRUSTED_PROXIES`.
  */
 const CLIENT_IP_HEADER = process.env.TV_PAIRING_CLIENT_IP_HEADER?.trim().toLowerCase() || null;
+const TRUSTED_PROXIES = (process.env.TV_PAIRING_TRUSTED_PROXIES ?? '')
+  .split(',')
+  .map(proxy => proxy.trim())
+  .filter(Boolean);
+const ALLOWED_ORIGINS = (process.env.TV_PAIRING_ALLOWED_ORIGINS ?? '')
+  .split(',')
+  .map(origin => origin.trim())
+  .filter(Boolean);
 
 const app = createDiscoveryApp({
   ttlMs: Number(process.env.TV_PAIRING_TTL_SECONDS ?? 300) * 1000,
+  allowedOrigins: ALLOWED_ORIGINS,
 });
 
 const server = Bun.serve({
@@ -18,9 +26,8 @@ const server = Bun.serve({
   port: PORT,
   maxRequestBodySize: 4096,
   fetch(request, server) {
-    const forwarded = CLIENT_IP_HEADER ? request.headers.get(CLIENT_IP_HEADER) : null;
-    const clientIp =
-      forwarded?.split(',').pop()?.trim() || server.requestIP(request)?.address || 'unknown';
+    const headerValue = CLIENT_IP_HEADER ? request.headers.get(CLIENT_IP_HEADER) : null;
+    const clientIp = clientIpFrom(headerValue, server.requestIP(request)?.address, TRUSTED_PROXIES);
     return app.fetch(request, clientIp);
   },
 });

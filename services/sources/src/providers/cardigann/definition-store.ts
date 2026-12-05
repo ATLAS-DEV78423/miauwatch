@@ -101,6 +101,7 @@ export class DefinitionStore {
       signal,
       maxBytes,
       timeoutMs: 15_000,
+      blockInternal: true,
     });
     if (!response.ok) throw new Error(`Definition source returned HTTP ${response.status}`);
     return response.text();

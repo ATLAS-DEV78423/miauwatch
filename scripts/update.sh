@@ -7,7 +7,11 @@
 set -euo pipefail
 
 REPO_RAW="https://raw.githubusercontent.com/maury91/miauwatch"
-FILES_REF="${MIAUWATCH_FILES_REF:-main}"
+FILES_REF="${MIAUWATCH_FILES_REF:-v0.4.0}"
+if [[ ! "$FILES_REF" =~ ^v[0-9] ]]; then
+  echo "MIAUWATCH_FILES_REF must be a release tag such as v0.4.0 (got: $FILES_REF)" >&2
+  exit 1
+fi
 # Compose files published in the repository; anything else in COMPOSE_FILE is yours and left alone
 UPSTREAM_FILES="docker-compose.yml docker-compose.vpn.yml docker-compose.all-in-one.yml docker-compose.https.yml docker-compose.flaresolverr.yml docker-compose.tracing.yml Caddyfile"
 HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-360}"

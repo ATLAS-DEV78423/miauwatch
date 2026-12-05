@@ -3,7 +3,11 @@ import test from 'node:test';
 
 import type { ServiceConfigSchema } from '@miauwatch/contract';
 
-import { ServiceConfiguration } from './service-configuration.js';
+import {
+  isAllowedProviderUrl,
+  isPublicConfigUrl,
+  ServiceConfiguration,
+} from './service-configuration.js';
 
 const schema: ServiceConfigSchema = {
   groups: [
@@ -104,4 +108,53 @@ test('rejects missing required configuration before probing', async () => {
 
   assert.equal(result.success, false);
   assert.deepEqual(result.test?.invalidKeys, ['API_TOKEN']);
+});
+
+test('config URL guard allows https and loopback http but rejects internal destinations', () => {
+  for (const value of [
+    'https://api.example/v3',
+    'http://127.0.0.1:8080/api',
+    'http://localhost:8191',
+    'http://[::1]:8191',
+  ])
+    assert.equal(isPublicConfigUrl(value), true, value);
+  for (const value of [
+    'http://api.example',
+    'https://127.0.0.1/secret',
+    'https://10.0.0.5',
+    'https://172.16.0.1',
+    'https://192.168.1.1',
+    'https://169.254.169.254/latest/meta-data',
+    'https://metadata.google.internal/',
+    'https://[fc00::1]/',
+    'https://[::1]/',
+    'https://[::ffff:127.0.0.1]/',
+    'https://localhost/',
+    'ftp://api.example',
+    'not a url',
+  ])
+    assert.equal(isPublicConfigUrl(value), false, value);
+});
+
+test('provider URL guard only accepts internal mocks with the explicit E2E opt-in', () => {
+  assert.equal(isAllowedProviderUrl('https://api.example/v3'), true);
+  assert.equal(isAllowedProviderUrl('http://127.0.0.1:9117'), false);
+  assert.equal(isAllowedProviderUrl('http://tmdb-mock/3'), false);
+  process.env.MIAUWATCH_ALLOW_INTERNAL_PROVIDER_URLS = 'true';
+  try {
+    assert.equal(isAllowedProviderUrl('http://tmdb-mock/3'), true);
+    assert.equal(isAllowedProviderUrl('http://127.0.0.1:9117'), true);
+    assert.equal(isAllowedProviderUrl('ftp://tmdb-mock/3'), false);
+  } finally {
+    delete process.env.MIAUWATCH_ALLOW_INTERNAL_PROVIDER_URLS;
+  }
+});
+
+test('marks URL config values pointing at internal hosts as invalid', () => {
+  const config = new ServiceConfiguration({ schema });
+
+  assert.deepEqual(config.validate({ API_URL: 'https://api.example' }), []);
+  assert.deepEqual(config.validate({ API_URL: 'http://127.0.0.2/token' }), ['API_URL']);
+  assert.deepEqual(config.validate({ API_URL: 'http://192.168.0.10' }), ['API_URL']);
+  assert.deepEqual(config.validate({ API_URL: 'https://metadata.google.internal' }), ['API_URL']);
 });

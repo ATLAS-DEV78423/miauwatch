@@ -166,7 +166,10 @@ export class TorznabProvider implements Provider {
   async prepare(ctx: { signal: AbortSignal; http: HttpClient }): Promise<void> {
     if (this.state.until > this.now()) return;
     try {
-      const response = await ctx.http.request(this.url({ t: 'caps' }), { signal: ctx.signal });
+      const response = await ctx.http.request(this.url({ t: 'caps' }), {
+        signal: ctx.signal,
+        blockInternal: true,
+      });
       if (!response.ok) throw new Error(`Indexer HTTP ${response.status}`);
       const capabilities = readCapabilities(await response.text());
       if (!capabilities.caps.movie.length && !capabilities.caps.tv.length)
@@ -184,7 +187,10 @@ export class TorznabProvider implements Provider {
     ctx: { signal: AbortSignal; http: HttpClient },
     params: Record<string, string | number | undefined>
   ): Promise<{ results: RawResult[]; error: string | null }> {
-    const response = await ctx.http.request(this.url(params), { signal: ctx.signal });
+    const response = await ctx.http.request(this.url(params), {
+      signal: ctx.signal,
+      blockInternal: true,
+    });
     if (!response.ok) throw new Error(`Indexer HTTP ${response.status}`);
     return parseItems(await response.text());
   }
@@ -222,7 +228,10 @@ export class TorznabProvider implements Provider {
 
   async test(ctx: { signal: AbortSignal; http: HttpClient }) {
     try {
-      const response = await ctx.http.request(this.url({ t: 'caps' }), { signal: ctx.signal });
+      const response = await ctx.http.request(this.url({ t: 'caps' }), {
+        signal: ctx.signal,
+        blockInternal: true,
+      });
       if (!response.ok)
         return { success: false, message: `Indexer returned HTTP ${response.status}` };
       const caps = parseCaps(await response.text());

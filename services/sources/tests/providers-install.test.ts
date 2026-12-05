@@ -10,6 +10,7 @@ import { afterEach, expect, it, spyOn } from 'bun:test';
 import { parse } from 'yaml';
 
 import { createSourcesService } from '../src/service';
+import { fixtureFetch, fixtureResolver } from './http-fixture';
 import { seedEarlierBuiltIns } from './providers';
 
 const dirs: string[] = [];
@@ -28,7 +29,8 @@ const setup = (
     dataDir: dir,
     keyFile: join(dir, '.key'),
     encryptionKey: 'test',
-    fetch: ((input: URL | string | Request) => handler(new URL(String(input)))) as typeof fetch,
+    resolveHost: fixtureResolver,
+    fetch: fixtureFetch(url => handler(url)),
   });
   stops.push(created.stop);
   const transport = localTransport(created.service);
@@ -117,7 +119,7 @@ it('adds Torznab indexers with a sealed API key and removes only user-added prov
   await ready();
   const view = await client.addTorznabProvider({
     name: 'My Jackett',
-    baseUrl: 'http://jackett:9117/api/v2.0/indexers/all/results/torznab/',
+    baseUrl: 'https://jackett.invalid/api/v2.0/indexers/all/results/torznab/',
     apiKey: 'super-secret',
   });
   expect(view).toMatchObject({
@@ -151,6 +153,14 @@ it('adds Torznab indexers with a sealed API key and removes only user-added prov
     client.addTorznabProvider({ name: 'x', baseUrl: 'https://u:p@x.invalid' }),
     'bad_request'
   );
+  for (const baseUrl of [
+    'http://127.0.0.1:9117/api',
+    'https://192.168.1.10/api',
+    'http://169.254.169.254/latest',
+    'http://metadata.google.internal/api',
+    'http://jackett:9117/api',
+  ])
+    await rejectsWith(client.addTorznabProvider({ name: 'internal', baseUrl }), 'bad_request');
   expect((await client.testProvider({ id: view.id })).success).toBe(true);
 
   await rejectsWith(client.removeRepository({ id: 'local:user' }), 'bad_request');
@@ -455,12 +465,13 @@ gitIt('syncs from a git clone: one fetch for the changes, no request per file', 
     dataDir: dir,
     keyFile: join(dir, '.key'),
     encryptionKey: 'test',
+    resolveHost: fixtureResolver,
     useGit: true,
     definitionsGitUrl: () => `file://${origin}`,
-    fetch: ((input: URL | string | Request) => {
-      requests.push(String(input));
+    fetch: fixtureFetch(url => {
+      requests.push(url.href);
       return Promise.resolve(new Response('no network in this test', { status: 500 }));
-    }) as typeof fetch,
+    }),
   });
   stops.push(created.stop);
   const transport = localTransport(created.service);
@@ -609,8 +620,8 @@ it('follows changes to the list of sources', async () => {
     dataDir: dir,
     keyFile: join(dir, '.key'),
     encryptionKey: 'test',
-    fetch: ((input: URL | string | Request) =>
-      handler(new URL(String(input)))) as unknown as typeof fetch,
+    resolveHost: fixtureResolver,
+    fetch: fixtureFetch(url => handler(url)),
   });
   stops.push(created.stop);
   const transport = localTransport(created.service);
@@ -649,6 +660,7 @@ it('installs and enables preloaded providers at startup, once, and reports the u
     dataDir: dir,
     keyFile: join(dir, '.key'),
     encryptionKey: 'test',
+    resolveHost: fixtureResolver,
     preloadProviders: `jsonapi@${DEFS} nested@https://example.invalid/defs, nope bad@ @${DEFS} UPPER@${DEFS}`,
   };
   const first = createSourcesService(options);
@@ -712,12 +724,14 @@ it('discovers fixture sources for movies 550 and 120 through the E2E provider co
     );
   const backend = environment('backend');
   const service = environment('miauwatch-services');
-  const definitionsHost = new URL(backend.CARDIGANN_DEFINITION_SOURCES).host;
+  // The audit rejects internal definition hosts; the offline fixture uses a public-looking alias.
+  const publicUrl = (value: string) => value.replaceAll('indexer-mock', 'indexer-mock.invalid');
+  const definitionsHost = new URL(publicUrl(backend.CARDIGANN_DEFINITION_SOURCES)).host;
   const moviesDefinition = parse(
     readFileSync(join(e2e, 'indexer/definitions/movies-api.yml'), 'utf8')
   ) as { links: string[] };
-  const moviesHost = new URL(moviesDefinition.links[0]).host;
-  const dataMount = compose.services[moviesHost].volumes.find(volume =>
+  const moviesHost = new URL(publicUrl(moviesDefinition.links[0])).host;
+  const dataMount = compose.services[new URL(moviesDefinition.links[0]).host].volumes.find(volume =>
     /:\/app\/data(?::ro)?$/.test(volume)
   );
   if (!dataMount) throw new Error('The movie mock must mount its checked-in data');
@@ -730,10 +744,10 @@ it('discovers fixture sources for movies 550 and 120 through the E2E provider co
     dataDir: dir,
     keyFile: join(dir, '.key'),
     encryptionKey: 'test',
-    preloadProviders: service.SOURCES_PRELOAD_PROVIDERS,
+    resolveHost: fixtureResolver,
+    preloadProviders: publicUrl(service.SOURCES_PRELOAD_PROVIDERS),
     disableProviders: service.SOURCES_DISABLE_PROVIDERS,
-    fetch: (async (input: URL | string | Request) => {
-      const url = new URL(String(input));
+    fetch: fixtureFetch(async url => {
       calls.push(url.href);
       // The E2E network has no internet: a built-in addon's request would hang, not fail.
       if (url.host === 'torrentio.strem.fun') return new Promise<Response>(() => {});
@@ -741,7 +755,12 @@ it('discovers fixture sources for movies 550 and 120 through the E2E provider co
         const file = url.pathname.slice('/definitions/'.length);
         if (!['movies-api.yml', 'imdb-title.yml'].includes(file))
           throw new Error(`Unexpected definition ${url}`);
-        return new Response(readFileSync(join(e2e, 'indexer/definitions', file), 'utf8'));
+        return new Response(
+          readFileSync(join(e2e, 'indexer/definitions', file), 'utf8').replaceAll(
+            'indexer-mock',
+            'indexer-mock.invalid'
+          )
+        );
       }
       if (url.pathname.startsWith('/imdb-detail/'))
         return new Response('No fixture', { status: 404 });
@@ -758,14 +777,14 @@ it('discovers fixture sources for movies 550 and 120 through the E2E provider co
         return Response.json(recording.data);
       }
       throw new Error(`Unexpected E2E source request ${url}`);
-    }) as typeof fetch,
+    }),
   });
   stops.push(created.stop);
   const transport = localTransport(created.service);
   await createClient(management, transport).applyConfig({
     values: {
       SOURCES_DISABLE_VPN_CHECK: backend.SOURCES_DISABLE_VPN_CHECK,
-      CARDIGANN_DEFINITION_SOURCES: backend.CARDIGANN_DEFINITION_SOURCES,
+      CARDIGANN_DEFINITION_SOURCES: publicUrl(backend.CARDIGANN_DEFINITION_SOURCES),
     },
   });
   const client = createClient(sources, transport);
@@ -781,7 +800,8 @@ it('discovers fixture sources for movies 550 and 120 through the E2E provider co
     }))
       if (item.type === 'candidate') candidates.push(item.candidate);
     expect(candidates.length).toBeGreaterThan(0);
-    expect(performance.now() - start).toBeLessThan(1000);
+    // Guarded requests go through public-host rate spacing rather than the internal fast path.
+    expect(performance.now() - start).toBeLessThan(5000);
   }
   expect(calls.some(url => url.includes('/definitions/movies-api.yml'))).toBe(true);
   expect(calls.filter(url => url.includes('torrentio'))).toEqual([]);
@@ -799,10 +819,11 @@ it.each([{ invalid: [] }, { invalid: ['missing-at', `UPPER@${DEFS}`, 'bad@not-a-
         dataDir: dir,
         keyFile: join(dir, '.key'),
         encryptionKey: 'test',
+        resolveHost: fixtureResolver,
         preloadProviders: [`jsonapi@${DEFS}`, ...invalid].join(' '),
-        fetch: (async (input: URL | string | Request): Promise<Response> => {
-          throw new Error(`Unexpected startup request: ${String(input)}`);
-        }) as typeof fetch,
+        fetch: fixtureFetch(async () => {
+          throw new Error('Unexpected startup request');
+        }),
       });
       stops.push(created.stop);
       if (invalid.length)

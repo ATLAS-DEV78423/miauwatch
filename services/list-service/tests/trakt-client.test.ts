@@ -9,6 +9,24 @@ describe('TraktClient', () => {
     globalThis.fetch = originalFetch;
   });
 
+  it('never sends credentials to an internal API or auth URL', async () => {
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls++;
+      return Response.json({});
+    }) as unknown as typeof fetch;
+    const client = new TraktClient(
+      'client-id',
+      'http://192.168.1.10',
+      'http://169.254.169.254',
+      'https://app.example/callback'
+    );
+
+    await expect(client.profile('secret-token')).rejects.toThrow(/public|internal/i);
+    await expect(client.deviceCode()).rejects.toThrow(/public|internal/i);
+    expect(calls).toBe(0);
+  });
+
   it('bounds stalled requests and exposes a provider error', async () => {
     globalThis.fetch = (async (
       _input: Parameters<typeof fetch>[0],

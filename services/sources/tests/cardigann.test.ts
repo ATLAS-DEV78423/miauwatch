@@ -17,16 +17,20 @@ import {
 } from '../src/providers/cardigann/filters';
 import { renderTemplate } from '../src/providers/cardigann/template';
 import { torrentInfoHash } from '../src/util/bencode';
+import { fixtureResolver } from './http-fixture';
 
 const fixture = (name: string) =>
   readFileSync(join(import.meta.dir, 'fixtures/cardigann', name), 'utf8');
 const NOW = Date.parse('2026-08-02T12:00:00Z');
 const filterContext = { now: () => NOW, keywords: 'example movie' };
 const client = (handler: (url: URL, init: RequestInit) => Response | Promise<Response>) =>
-  new HttpClient({ timeout: () => 2000, flareSolverr: () => '' }, ((
-    input: URL | string | Request,
-    init?: RequestInit
-  ) => handler(new URL(String(input)), init ?? {})) as typeof fetch);
+  new HttpClient(
+    { timeout: () => 2000, flareSolverr: () => '' },
+    ((input: URL | string | Request, init?: RequestInit) =>
+      handler(new URL(String(input)), init ?? {})) as typeof fetch,
+    Date.now,
+    fixtureResolver
+  );
 const context = (http: HttpClient) => ({ http, signal: new AbortController().signal });
 const provider = (file: string, settings: Record<string, string | boolean> = {}) => {
   const definition = parseDefinition(fixture(file));
@@ -511,4 +515,21 @@ search:
     context(client(() => new Response(body)))
   );
   expect(page.results.map(r => [r.title, r.hash])).toEqual([['One', hash('b')]]);
+});
+
+it('does not trust hosts from remote definition links', () => {
+  const previous = process.env.SOURCES_TRUSTED_HOSTS;
+  try {
+    delete process.env.SOURCES_TRUSTED_HOSTS;
+    const definition = parseDefinition(fixture('html-details.yml'));
+    expect(new CardigannProvider('x', 'X', definition).hosts).toEqual([]);
+    process.env.SOURCES_TRUSTED_HOSTS = 'lan.invalid, other.invalid:8080';
+    expect(new CardigannProvider('x', 'X', definition).hosts).toEqual([
+      'lan.invalid',
+      'other.invalid:8080',
+    ]);
+  } finally {
+    if (previous === undefined) delete process.env.SOURCES_TRUSTED_HOSTS;
+    else process.env.SOURCES_TRUSTED_HOSTS = previous;
+  }
 });
