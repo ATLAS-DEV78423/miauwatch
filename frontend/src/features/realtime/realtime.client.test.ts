@@ -1,3 +1,4 @@
+import { API_URL } from '@shared/config/constants';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RealtimeClient } from './realtime.client';
@@ -295,6 +296,132 @@ describe('RealtimeClient', () => {
       query: 'dune',
       page: 1,
       commit: false,
+    });
+    client.stop();
+  });
+
+  it('accepts only backend-origin playback deliveries', () => {
+    const onDelivery = vi.fn();
+    const client = new RealtimeClient(
+      'session-1',
+      'tab-1',
+      vi.fn(),
+      undefined,
+      undefined,
+      onDelivery
+    );
+    client.start();
+    const socket = FakeWebSocket.instances[0]!;
+    socket.open();
+
+    const delivery = {
+      mode: 'direct',
+      audioCodec: null,
+      durationSeconds: 120,
+      mimeType: 'video/mp4',
+    };
+    const frame = (streamUrl: string, value = delivery) => ({
+      type: 'playback-delivery',
+      playbackId: 'p1',
+      update: { type: 'delivery', delivery: value, streamUrl },
+    });
+    const absolute = new URL('/api/stream/key', new URL(API_URL, window.location.href)).href;
+    socket.message(frame('/api/stream/key'));
+    socket.message(frame(absolute));
+    socket.message(frame('https://evil.example/api/stream/key'));
+    socket.message(frame('javascript:alert(1)'));
+    socket.message(frame('/api/stream/key', { ...delivery, durationSeconds: '120' }));
+    socket.message(frame('/api/stream/key', { ...delivery, mode: 'unknown' }));
+    socket.message({
+      type: 'playback-delivery',
+      playbackId: 'p1',
+      update: { type: 'recreate', reason: 'stale' },
+    });
+    socket.message({ type: 'playback-delivery', playbackId: 'p1', update: { type: 'unprobed' } });
+
+    expect(onDelivery).toHaveBeenCalledTimes(4);
+    expect(onDelivery).toHaveBeenNthCalledWith(1, frame('/api/stream/key'));
+    expect(onDelivery).toHaveBeenNthCalledWith(2, frame(absolute));
+    expect(onDelivery).toHaveBeenNthCalledWith(3, {
+      type: 'playback-delivery',
+      playbackId: 'p1',
+      update: { type: 'recreate', reason: 'stale' },
+    });
+    expect(onDelivery).toHaveBeenNthCalledWith(4, {
+      type: 'playback-delivery',
+      playbackId: 'p1',
+      update: { type: 'unprobed' },
+    });
+    client.stop();
+  });
+
+  it('ignores malformed search frames before dispatch', () => {
+    const onSearch = vi.fn();
+    const client = new RealtimeClient(
+      'session-1',
+      'tab-1',
+      vi.fn(),
+      undefined,
+      undefined,
+      undefined,
+      onSearch
+    );
+    client.start();
+    const socket = FakeWebSocket.instances[0]!;
+    socket.open();
+
+    const result = {
+      _type: 'movie',
+      mediaId: 1,
+      title: 'Dune',
+      overview: 'Desert planet',
+      poster: 'poster.jpg',
+      backdrop: 'backdrop.jpg',
+      releaseDate: '2021-10-22',
+      rating: 8,
+    };
+    const results = (page: unknown, items: unknown = [result]) => ({
+      type: 'search-results',
+      requestId: 1,
+      page,
+      totalPages: 1,
+      totalResults: 1,
+      results: items,
+    });
+    socket.message(results(1));
+    socket.message(results('1'));
+    socket.message(results(1, [{ ...result, releaseDate: undefined }]));
+    socket.message(results(1, [{ ...result, rating: '8' }]));
+    socket.message(results(1, [{ ...result, mediaId: '1' }]));
+    socket.message({
+      type: 'search-details',
+      requestId: 1,
+      items: [{ _type: 'movie', mediaId: 1, runtime: 155 }],
+    });
+    socket.message({ type: 'search-details', requestId: 1, items: [{ _type: 'movie' }] });
+    socket.message({ type: 'search-genres', items: [{ key: '18', name: 'Drama' }] });
+    socket.message({ type: 'search-genres', items: [{ key: '18' }] });
+    const recent = { kind: 'query', query: 'dune', label: 'Dune', searchedAt: '2026-01-01' };
+    socket.message({ type: 'search-recents', items: [recent] });
+    socket.message({ type: 'search-recents', items: [{ kind: 'query', query: 'dune' }] });
+    socket.message({ type: 'search-error', requestId: 1, message: 'rate-limited' });
+
+    expect(onSearch).toHaveBeenCalledTimes(5);
+    expect(onSearch).toHaveBeenNthCalledWith(1, results(1));
+    expect(onSearch).toHaveBeenNthCalledWith(2, {
+      type: 'search-details',
+      requestId: 1,
+      items: [{ _type: 'movie', mediaId: 1, runtime: 155 }],
+    });
+    expect(onSearch).toHaveBeenNthCalledWith(3, {
+      type: 'search-genres',
+      items: [{ key: '18', name: 'Drama' }],
+    });
+    expect(onSearch).toHaveBeenNthCalledWith(4, { type: 'search-recents', items: [recent] });
+    expect(onSearch).toHaveBeenNthCalledWith(5, {
+      type: 'search-error',
+      requestId: 1,
+      message: 'rate-limited',
     });
     client.stop();
   });

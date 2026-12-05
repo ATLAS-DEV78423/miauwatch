@@ -88,6 +88,55 @@ export const serverConfigurationDefinition = serviceConfiguration({
       example: '3000',
       transform: transforms.number({ min: 1, max: 65535, integer: true }),
     }),
+    CLAMAV_HOST: variable({
+      description:
+        'ClamAV server host. Only used for watch-once virus scanning; unset, no scan runs and watch-once relies on its extension and ffprobe checks',
+      required: false,
+      defaultValue: '',
+      example: 'clamav',
+      transform: transforms.optional(transforms.string({ minLength: 1 })),
+    }),
+    CLAMAV_PORT: variable({
+      description: 'ClamAV server port. Only used for watch-once virus scanning',
+      required: false,
+      defaultValue: '3310',
+      example: '3310',
+      transform: transforms.number({ min: 1, max: 65535, integer: true }),
+    }),
+    CLAMAV_SCAN_TIMEOUT_MS: variable({
+      description:
+        'Timeout in milliseconds for a ClamAV scan. Only used for watch-once virus scanning',
+      required: false,
+      defaultValue: '120000',
+      example: '120000',
+      transform: transforms.number({ min: 1000, integer: true }),
+    }),
+    WATCH_ONCE_AV_SKIP_OVERSIZE: variable({
+      description:
+        'Skip the ClamAV scan for files above its 2 GB limit and admit them after the extension and ffprobe checks, instead of skipping those sources',
+      booleanStateDescriptions: {
+        true: 'Oversize files play without a scan',
+        false: 'Oversize files are skipped',
+      },
+      required: false,
+      advanced: true,
+      defaultValue: 'false',
+      example: 'true',
+      transform: transforms.boolean(),
+    }),
+    WATCH_ONCE_AV_PROBE_ONLY: variable({
+      description:
+        'Never run ClamAV for watch-once; only a complete file that passes ffprobe plays',
+      booleanStateDescriptions: {
+        true: 'No antivirus scan; ffprobe only',
+        false: 'Antivirus scan when configured',
+      },
+      required: false,
+      advanced: true,
+      defaultValue: 'false',
+      example: 'true',
+      transform: transforms.boolean(),
+    }),
     DATA_DIR: variable({
       description:
         'Directory for Miauwatch runtime data, including configuration, database, and cache files',
@@ -171,6 +220,23 @@ export const serverConfigurationDefinition = serviceConfiguration({
       advanced: true,
       defaultValue: '21600',
       example: '21600',
+      transform: transforms.number({ min: 1 }),
+    }),
+    WATCH_ONCE_CLEANUP_INTERVAL: variable({
+      description: 'Interval in seconds between watch-once storage reclaim sweeps',
+      required: false,
+      advanced: true,
+      defaultValue: '3600',
+      example: '3600',
+      transform: transforms.number({ min: 1 }),
+    }),
+    WATCH_ONCE_ABANDONED_HOURS: variable({
+      description:
+        'Hours without a new grant or progress update before watch-once media is reclaimed',
+      required: false,
+      advanced: true,
+      defaultValue: '48',
+      example: '48',
       transform: transforms.number({ min: 1 }),
     }),
     ALLOW_CREATE_ADMIN_ON_FIRST_RUN: variable({

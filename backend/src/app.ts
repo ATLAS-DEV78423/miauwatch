@@ -26,12 +26,15 @@ import { createStorageHandoff } from '@services/media-load/storage-handoff';
 import { NotificationService } from '@services/notifications/notification.service';
 import { AudioPlaybackService } from '@services/playback/audio-playback.service';
 import { AudioSourcesService } from '@services/playback/audio-sources.service';
+import { ClamAvService } from '@services/playback/clamav.service';
 import { PlaybackPiecesService } from '@services/playback/playback-pieces.service';
 import { PlaybackSessionService } from '@services/playback/playback-session.service';
 import { PlaybackTargetService } from '@services/playback/playback-target.service';
 import { SeekThumbnailService } from '@services/playback/seek-thumbnail.service';
 import { StreamService } from '@services/playback/stream.service';
 import { TvRemuxService } from '@services/playback/tv-remux.service';
+import { WatchOnceService } from '@services/playback/watch-once.service';
+import { WatchOnceCleanupService } from '@services/playback/watch-once-cleanup.service';
 import { PlayablePreparationService } from '@services/preload/playable-preparation.service';
 import { PreloadIntentService } from '@services/preload/preload-intent.service';
 import { SourceWarmupController } from '@services/preload/source-warmup.controller';
@@ -112,11 +115,6 @@ try {
   const authService = new AuthService(db, auditLogService, configurationService);
   const qrLoginService = new QrLoginService(db, configurationService);
   const profileService = new ProfileService(db, configurationService);
-  const progressService = new ProgressService(
-    db,
-    listClient,
-    new EpisodeNumberingService(db, catalogClient)
-  );
   const notificationService = new NotificationService(db);
   const mediaService = new MediaService(db, catalogClient);
   const backgroundJobs = new BackgroundJobService(configurationService);
@@ -195,6 +193,40 @@ try {
     sourceWarmupController,
     db.getProgressRepository()
   );
+  const clamAvHost = configurationService.getOrThrow('CLAMAV_HOST');
+  if (!clamAvHost)
+    logger.warn(
+      'App',
+      'CLAMAV_HOST is not set: watch-once admits files after the extension and ffprobe checks with no antivirus scan. Add docker-compose.av.yml to scan.'
+    );
+  const clamAvService = clamAvHost
+    ? new ClamAvService({
+        host: clamAvHost,
+        port: configurationService.getOrThrow('CLAMAV_PORT'),
+        timeoutMs: configurationService.getOrThrow('CLAMAV_SCAN_TIMEOUT_MS'),
+        mediaLoad: mediaLoadClient,
+      })
+    : undefined;
+  const watchOnceService = new WatchOnceService({
+    mediaLoad: mediaLoadClient,
+    audio: audioPlaybackService,
+    ...(clamAvService ? { clamAv: clamAvService } : {}),
+    skipOversize: configurationService.getOrThrow('WATCH_ONCE_AV_SKIP_OVERSIZE'),
+    probeOnly: configurationService.getOrThrow('WATCH_ONCE_AV_PROBE_ONLY'),
+  });
+  const watchOnceCleanup = new WatchOnceCleanupService({
+    grants: db.getPlaybackGrantRepository(),
+    progress: db.getProgressRepository(),
+    watchOnce: watchOnceService,
+    abandonedHours: configurationService.getOrThrow('WATCH_ONCE_ABANDONED_HOURS'),
+  });
+  const progressService = new ProgressService(
+    db,
+    listClient,
+    new EpisodeNumberingService(db, catalogClient),
+    db.getPlaybackGrantRepository(),
+    watchOnceService
+  );
   const playbackSessionService = new PlaybackSessionService({
     db,
     preparation: playablePreparationService,
@@ -207,6 +239,8 @@ try {
     progress: db.getProgressRepository(),
     playedSources: db.getContentSourceRepository(),
     remux: tvRemuxService,
+    watchOnce: watchOnceService,
+    users: db.getUserRepository(),
   });
   const audioSourcesService = new AudioSourcesService(
     mediaService,
@@ -295,6 +329,7 @@ try {
       mediaLoadClient,
       progressService,
       playbackTargets: playbackTargetService,
+      watchOnceCleanup,
       securityCleanup: createSecurityCleanup({
         'audit logs': () => auditLogService.cleanupOldLogs(),
         'QR login requests': () => qrLoginService.cleanup(),

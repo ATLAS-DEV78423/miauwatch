@@ -80,6 +80,31 @@ const registerCatalogProvider = (
   });
 };
 
+describe('ClamAV configuration', () => {
+  it('defaults the scanner settings used by watch-once', async () => {
+    const restore = [
+      clearEnvironmentVariable('CLAMAV_HOST'),
+      clearEnvironmentVariable('CLAMAV_PORT'),
+      clearEnvironmentVariable('CLAMAV_SCAN_TIMEOUT_MS'),
+      clearEnvironmentVariable('WATCH_ONCE_AV_SKIP_OVERSIZE'),
+      clearEnvironmentVariable('WATCH_ONCE_AV_PROBE_ONLY'),
+    ];
+    try {
+      const configuration = new ConfigurationService();
+      await configuration.init();
+
+      // No scanner unless the deployment names one; watch-once then uses extension + ffprobe.
+      expect(configuration.get('CLAMAV_HOST')).toBe('');
+      expect(configuration.get('CLAMAV_PORT')).toBe(3310);
+      expect(configuration.get('CLAMAV_SCAN_TIMEOUT_MS')).toBe(120000);
+      expect(configuration.get('WATCH_ONCE_AV_SKIP_OVERSIZE')).toBe(false);
+      expect(configuration.get('WATCH_ONCE_AV_PROBE_ONLY')).toBe(false);
+    } finally {
+      for (const undo of restore) undo();
+    }
+  });
+});
+
 describe('ConfigurationService web configuration actions', () => {
   it('reports remote missing values and degraded service status to the configuration API', async () => {
     const key = 'DYNAMIC_CATALOG_MISSING_TOKEN_STATUS_TEST';
