@@ -26,6 +26,8 @@ export interface SourcePreparationStatusProps {
   preparation: PreloadPreparationSnapshot | null;
   /** Pushed or fetched availability; `unavailable` replaces the quality with a no-source badge. */
   availability?: 'available' | 'pending' | 'unavailable' | null;
+  /** The server's VPN is down: only what is already downloaded can play. */
+  serverOffline?: boolean;
 }
 
 /**
@@ -67,6 +69,19 @@ function QualityBadges({
   );
 }
 
+/** Warns that the server can't download right now, so only downloaded media plays. */
+function ServerOfflineBadge() {
+  const t = useT();
+  const description = t('details.serverOffline');
+  return (
+    <span role="img" aria-label={description} title={description}>
+      <Badge tone="warning" icon={<AlertIcon />}>
+        {t('details.serverOfflineBadge')}
+      </Badge>
+    </span>
+  );
+}
+
 function matchesMedia(snapshot: PreloadPreparationSnapshot | null, mediaKind: MediaKind): boolean {
   if (!snapshot) return true;
   return mediaKind === 'movie' && snapshot.playable.kind === 'movie';
@@ -77,6 +92,7 @@ export const SourcePreparationStatus: FC<SourcePreparationStatusProps> = ({
   mediaKind,
   preparation,
   availability,
+  serverOffline = false,
 }) => {
   const t = useT();
   if (mediaKind !== 'movie') return null;
@@ -122,6 +138,7 @@ export const SourcePreparationStatus: FC<SourcePreparationStatusProps> = ({
         </span>
       )}
       <QualityBadges label={quality} sourceType={source?.sourceType ?? null} />
+      {serverOffline && <ServerOfflineBadge />}
     </div>
   );
 };

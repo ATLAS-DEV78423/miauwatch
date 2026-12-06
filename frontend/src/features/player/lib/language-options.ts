@@ -87,3 +87,42 @@ export function preferredAudioLanguage(
   if (preferences.audio === ORIGINAL_LANGUAGE) return mediaLanguage(originalLanguage);
   return mediaLanguage(preferences.audio);
 }
+
+/** Whether a track names no language: none, or `und` (undetermined). */
+function untagged(language: string | null): boolean {
+  const code = mediaLanguage(language);
+  return !code || code === 'und';
+}
+
+/**
+ * The tracks with an untagged one read as the title's original language: files often leave the
+ * language off their only track, or off the one in the language the title was made in. Only when
+ * a single track is untagged and no other one already names the original language.
+ */
+export function withTrackLanguages<T extends Track>(
+  tracks: readonly T[],
+  originalLanguage: string | null
+): T[] {
+  const original = mediaLanguage(originalLanguage);
+  const unnamed = tracks.filter(track => untagged(track.language));
+  if (
+    !original ||
+    unnamed.length !== 1 ||
+    tracks.some(track => mediaLanguage(track.language) === original)
+  )
+    return [...tracks];
+  return tracks.map(track => (track === unnamed[0] ? { ...track, language: original } : track));
+}
+
+/**
+ * Whether the playing track speaks another language than the subtitles would show: subtitles are
+ * then turned on even when they aren't automatic. An untagged track says nothing.
+ */
+export function isForeignAudio(
+  tracks: readonly Track[],
+  trackIndex: number | undefined,
+  subtitleLanguage: string
+): boolean {
+  const language = tracks.find(track => track.index === trackIndex)?.language ?? null;
+  return !untagged(language) && mediaLanguage(language) !== mediaLanguage(subtitleLanguage);
+}

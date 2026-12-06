@@ -32,8 +32,8 @@ See [TV source support plan](docs/architecture/tv-source-support.md).
 - [x] Debounce seek in TV player
 - [x] When seeking pause the video
 - [x] When seeking show thumbnails above the progress bar
-- [ ] Show episode name/number instead of just the name of the show ( Preparing "{show name} {episode name}" for playback )
-- [ ] Update the top bar to include [{back button}, {play from beginning}, {next episode (optional)}], use icons with tooltip
+- [x] Show episode name/number instead of just the name of the show ( Preparing "{show name} {episode name}" for playback )
+- [x] Update the top bar to include [{back button}, {play from beginning}, {next episode (optional)}], use icons with tooltip
 
 ## Storage page
 
@@ -92,8 +92,8 @@ See [Downloads, storage, and privacy](docs/features/storage-privacy.md#planned-e
 - [x] Allow users to choose if they want subs auto-enabled and which language
   - [x] Remember per-title subtitle language and track selection, including subtitles turned off.
   - [x] Add a user-wide setting for automatic subtitle enablement and its language.
-- [ ] Improve audio and subtitles language detection ( audio track that does not specify the language means original language, obtain it from TMDB )
-- [ ] Auto turn on subtitles in user language when the audio track is in foreign language
+- [x] Improve audio and subtitles language detection ( audio track that does not specify the language means original language, obtain it from TMDB )
+- [x] Auto turn on subtitles in user language when the audio track is in foreign language
 
 ## Auto-translation
 

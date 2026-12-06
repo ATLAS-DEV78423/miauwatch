@@ -39,6 +39,9 @@ export const details = {
   'details.watched': 'Watched',
   'details.resumePercent': 'Resume from {percent}%',
   'details.lowerQuality': 'This release ({release}) may have lower picture and sound quality.',
+  'details.serverOfflineBadge': 'Server offline',
+  'details.serverOffline':
+    "The server's VPN connection is down: only what's already downloaded can play",
   'details.noSourceAvailable': 'No source available',
   'details.noSourceBadge': 'No source',
   'details.checkingSources': 'Checking sources',

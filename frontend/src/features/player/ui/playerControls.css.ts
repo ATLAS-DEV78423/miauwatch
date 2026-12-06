@@ -1,4 +1,14 @@
-import { duration, easing, scrim, space, tvSafeArea } from '@shared/design-system/tokens';
+import {
+  color,
+  controlSize,
+  duration,
+  easing,
+  fontFamily,
+  scrim,
+  space,
+  tvSafeArea,
+  typeScale,
+} from '@shared/design-system/tokens';
 import { style } from '@vanilla-extract/css';
 
 /**
@@ -33,7 +43,11 @@ export const surface = style({
   },
 });
 
-/** The header (Back, logo), fading with the controls. */
+/**
+ * The header (its icon buttons, the title, the logo), fading with the controls. Aligned to the
+ * top: the buttons' description slot sits under them, and the title and logo line up with the
+ * buttons, not with the slot.
+ */
 export const header = style({
   position: 'absolute',
   top: tvSafeArea.y,
@@ -41,7 +55,7 @@ export const header = style({
   right: tvSafeArea.x,
   zIndex: 1,
   display: 'flex',
-  alignItems: 'center',
+  alignItems: 'flex-start',
   justifyContent: 'space-between',
   opacity: 1,
   visibility: 'visible',
@@ -53,6 +67,33 @@ export const header = style({
       transition: `opacity ${duration.standard} ${easing.exit}, visibility 0s ${duration.standard}`,
     },
   },
+});
+
+/** What plays, on one line beside the buttons, cut short when too long. */
+export const headerTitle = style({
+  flex: '1 1 auto',
+  minWidth: 0,
+  margin: `0 ${space.lg}`,
+  color: color.text,
+  fontFamily,
+  fontSize: typeScale.heading.fontSize,
+  fontWeight: typeScale.heading.fontWeight,
+  // One line, as tall as the buttons, so it sits centred beside them
+  lineHeight: controlSize.lg.height,
+  whiteSpace: 'nowrap',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  textShadow: '0 1px 4px rgba(0, 0, 0, 0.7)',
+  // The app's global heading rule uppercases h1–h6; the title keeps its own case
+  textTransform: 'none',
+});
+
+/** As tall as the buttons, so the logo sits centred beside them. */
+export const logoSlot = style({
+  display: 'flex',
+  alignItems: 'center',
+  flexShrink: 0,
+  height: controlSize.lg.height,
 });
 
 export const logo = style({

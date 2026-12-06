@@ -5,6 +5,7 @@ import { useTraktPrompt } from '@features/integrations/hooks/useTraktPrompt';
 import { TraktModal } from '@features/integrations/ui/TraktModal';
 import type { NotificationItem } from '@features/notifications/api/notifications.api';
 import { notificationPlayable } from '@features/notifications/lib/notification-copy';
+import { getPlayerTitle } from '@features/player/lib/playback-copy';
 import { subtitleLanguageForMedia } from '@features/player/lib/subtitle-language';
 import { PlayerView } from '@features/player/ui/PlayerView';
 import type { MediaDto } from '@miauwatch/backend';
@@ -150,7 +151,7 @@ const HomeContent: FC<HomePageProps> = ({ route, interactive = true, onHydrated 
   const currentUser = useSelector(selectCurrentUser);
   const activeCategory = useSelector((state: RootState) => state.homeNavigation.activeCategory);
 
-  const { view, playable, routeQuery, routeMedia, nextEpisode, titleLanguage } =
+  const { view, playable, routeQuery, routeMedia, nextEpisode, titleLanguage, episodeName } =
     useMediaRoute(activeRoute);
   const browsing = view === 'browse';
   // Only the rows need the renderer: details and the player don't wait for its chunk
@@ -625,7 +626,11 @@ const HomeContent: FC<HomePageProps> = ({ route, interactive = true, onHydrated 
         ) : view === 'player' && playable ? (
           <PlayerView
             playable={playable}
-            title={selectedMedia ? getMediaTitle(selectedMedia) : t('player.selectedTitle')}
+            title={getPlayerTitle(
+              selectedMedia ? getMediaTitle(selectedMedia) : t('player.selectedTitle'),
+              playable.kind === 'episode' ? playable : null,
+              episodeName
+            )}
             titleLanguage={titleLanguage}
             titleLanguageLoading={!routeQuery.isError}
             onBack={navigation.returnToDetails}

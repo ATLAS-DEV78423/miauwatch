@@ -10,8 +10,9 @@ import type { SubtitleCandidateDto } from '@miauwatch/backend';
 import { brandLogoUrl } from '@shared/brand/logo/brandLogo';
 import { builtForTizen } from '@shared/config/constants';
 import {
-  Button,
   IconButton,
+  IconButtonGroup,
+  type IconButtonGroupItem,
   Inline,
   Message,
   PlaybackToolbar,
@@ -43,6 +44,8 @@ import ArrowLeftIcon from '~icons/mdi/arrow-left';
 import FullscreenIcon from '~icons/mdi/fullscreen';
 import PauseIcon from '~icons/mdi/pause';
 import PlayIcon from '~icons/mdi/play';
+import RestartIcon from '~icons/mdi/restart';
+import SkipNextIcon from '~icons/mdi/skip-next';
 import VolumeIcon from '~icons/mdi/volume-high';
 import MutedIcon from '~icons/mdi/volume-off';
 
@@ -54,7 +57,6 @@ const HIDE_AFTER_MS = 3000;
 /** Navigation IDs of the player's controls, top to bottom. */
 const PLAYER_NAV = {
   header: 'player-header',
-  back: 'player-back',
   video: 'player-video',
   prompts: 'player-prompts',
   toolbar: 'player-toolbar',
@@ -66,24 +68,72 @@ const PLAYER_NAV = {
   volume: 'player-volume',
 } as const;
 
-/** Render the playback header with an action returning to details. */
+/** The header's buttons; each registers as `<PLAYER_NAV.header>:<id>`. */
+const PLAYER_HEADER_ITEM = { back: 'back', restart: 'restart', next: 'next' } as const;
+
+/**
+ * The playback header: icon buttons with one shared description (back to details, play from the
+ * beginning, and the next episode when there is one), the title playing, and the logo.
+ */
 export function PlayerHeader({
+  title,
   onBack,
+  onRestart,
+  nextEpisodeLabel,
+  onNextEpisode,
   visible = true,
 }: {
+  /** What plays ("Show S1 E3 · Name"); none before playback starts (the message names it). */
+  title?: string;
   onBack: () => void;
+  /** Plays from the start; no button without it. */
+  onRestart?: () => void;
+  /** The next episode's number and name, said by its button. */
+  nextEpisodeLabel?: string;
+  /** Plays the next episode; no button without it. */
+  onNextEpisode?: () => void;
   visible?: boolean;
 }) {
   const t = useT();
+  const items: IconButtonGroupItem[] = [
+    {
+      id: PLAYER_HEADER_ITEM.back,
+      label: t('player.backToDetails'),
+      icon: <ArrowLeftIcon />,
+      onClick: onBack,
+    },
+  ];
+  if (onRestart) {
+    items.push({
+      id: PLAYER_HEADER_ITEM.restart,
+      label: t('player.playFromBeginning'),
+      icon: <RestartIcon />,
+      onClick: onRestart,
+    });
+  }
+  if (onNextEpisode) {
+    items.push({
+      id: PLAYER_HEADER_ITEM.next,
+      label: nextEpisodeLabel
+        ? t('player.nextEpisodeNamed', { title: nextEpisodeLabel })
+        : t('player.nextEpisode'),
+      icon: <SkipNextIcon />,
+      onClick: onNextEpisode,
+    });
+  }
   return (
     <SurfaceContextProvider value="overMedia">
       <header className={styles.header} data-hidden={visible ? undefined : true}>
-        <FocusGroup id={PLAYER_NAV.header} layout="horizontal">
-          <Button navId={PLAYER_NAV.back} icon={<ArrowLeftIcon />} onClick={onBack}>
-            {t('player.backToDetails')}
-          </Button>
-        </FocusGroup>
-        <img className={styles.logo} src={brandLogoUrl} alt={t('player.logo')} />
+        <IconButtonGroup
+          label={t('player.headerActions')}
+          navId={PLAYER_NAV.header}
+          size="lg"
+          items={items}
+        />
+        {title && <h1 className={styles.headerTitle}>{title}</h1>}
+        <span className={styles.logoSlot}>
+          <img className={styles.logo} src={brandLogoUrl} alt={t('player.logo')} />
+        </span>
       </header>
     </SurfaceContextProvider>
   );
@@ -144,7 +194,10 @@ function formatTime(seconds: number) {
 export function PlayerControls({
   videoRef,
   preparing = false,
+  title,
   onBack,
+  nextEpisodeLabel,
+  onNextEpisode,
   subtitleSearchPreferences,
   subtitleCues,
   subtitleCandidates,
@@ -178,7 +231,13 @@ export function PlayerControls({
 }: {
   videoRef: RefObject<PlayerMedia | null>;
   preparing?: boolean;
+  /** What plays, shown in the header. */
+  title?: string;
   onBack: () => void;
+  /** The next episode's number and name, said by its header button. */
+  nextEpisodeLabel?: string;
+  /** Plays the next episode; the header has no such button without it. */
+  onNextEpisode?: () => void;
   subtitleSearchPreferences?: { language: string; hearingImpaired: boolean };
   subtitleCues?: SubtitleTimingCue[];
   subtitleCandidates: SubtitleCandidateDto[];
@@ -370,11 +429,25 @@ export function PlayerControls({
     const media = videoRef.current;
     if (media && duration > 0) {
       const target = Math.min(Math.max(0, duration - 0.1), Math.max(0, value));
+      // A restart or strip seek not run yet would land after this one: this replaces it, and
+      // plays as it would have
+      const superseded = pendingCommit.current;
+      superseded?.cancel();
+      pendingCommit.current = null;
       if (onSeek) {
         requestedPosition.current = target;
         setPosition(target);
-        onSeek(target);
-      } else media.currentTime = target;
+        if (superseded) onSeek(target, true);
+        else onSeek(target);
+      } else {
+        media.currentTime = target;
+        if (superseded && media.paused) {
+          void media
+            .play()
+            .then(() => setNotice(''))
+            .catch(() => setNotice(t('player.playFailed')));
+        }
+      }
     }
     reveal();
   };
@@ -392,7 +465,8 @@ export function PlayerControls({
   const seekBy = (delta: number) => {
     // A converted stream restarts asynchronously. Native media exposes its seek target immediately.
     const requested = onSeek ? requestedPosition.current : undefined;
-    const base = requested ?? videoRef.current?.currentTime ?? 0;
+    // From a moment chosen but not sought yet (a restart, a strip's seek), like a strip step
+    const base = pendingCommit.current?.at ?? requested ?? videoRef.current?.currentTime ?? 0;
     seek(base + delta);
   };
   /** One remote step: along the strip (TV), else a seek by SEEK_STEP_SECONDS. */
@@ -488,11 +562,53 @@ export function PlayerControls({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusPlayWhenShown, shown]);
 
-  // Back to details hiding with the header would drop the DOM focus to the page: the video takes
+  // A header button hiding with the header would drop the DOM focus to the page: the video takes
   // it, so the remote keeps working (Back still leaves through the player's own handler)
   useLayoutEffect(() => {
-    if (!shown && navigation.getActiveId() === PLAYER_NAV.back) navigation.focus(PLAYER_NAV.video);
+    if (!shown && navigation.getActiveId()?.startsWith(`${PLAYER_NAV.header}:`))
+      navigation.focus(PLAYER_NAV.video);
   }, [navigation, shown]);
+
+  /** Play from the start: closes the seek preview, seeks to 0 and plays. */
+  const restart = () => {
+    const media = videoRef.current;
+    if (!media) return;
+    pendingCommit.current?.cancel();
+    pendingCommit.current = null;
+    if (stripRef.current) updateStrip(null);
+    if (onSeek) {
+      requestedPosition.current = 0;
+      setPosition(0);
+      onSeek(0, true);
+    } else {
+      setPosition(0);
+      // After the next paint, like a strip's seek: AVPlay's seek blocks the page until the bytes
+      // there arrive. A strip opened before then starts from 0 and plays; leaving cancels it.
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      const frame = requestAnimationFrame(() => {
+        timeout = setTimeout(() => {
+          pendingCommit.current = null;
+          const current = videoRef.current;
+          if (!current) return;
+          current.currentTime = 0;
+          if (current.paused) {
+            void current
+              .play()
+              .then(() => setNotice(''))
+              .catch(() => setNotice(t('player.playFailed')));
+          }
+        }, 0);
+      });
+      pendingCommit.current = {
+        at: 0,
+        cancel: () => {
+          cancelAnimationFrame(frame);
+          clearTimeout(timeout);
+        },
+      };
+    }
+    reveal();
+  };
 
   // The latest values, for the key listener below
   const keys = useRef({ shown, step, reveal, commitStrip, cancelStrip });
@@ -637,7 +753,14 @@ export function PlayerControls({
       data-shown={shown || undefined}
       onPointerMove={reveal}
     >
-      <PlayerHeader onBack={onBack} visible={shown} />
+      <PlayerHeader
+        title={title}
+        onBack={onBack}
+        onRestart={restart}
+        nextEpisodeLabel={nextEpisodeLabel}
+        onNextEpisode={onNextEpisode}
+        visible={shown}
+      />
       <div
         ref={video.ref}
         className={styles.surface}

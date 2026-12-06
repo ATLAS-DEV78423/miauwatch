@@ -7,6 +7,7 @@ For how Miauwatch works today, use the [architecture references](../architecture
 | Document                                                    | Kind                 | Status                                          |
 | ----------------------------------------------------------- | -------------------- | ----------------------------------------------- |
 | [Anime sources plan](anime-sources-plan.md)                 | Plan                 | In progress                                     |
+| [Media-load streaming plan](media-load-streaming-plan.md)   | Plan                 | Steps 2, 3, 5, 6 done; step 4 partly            |
 | [React Native plan](react-native-plan.md)                   | Plan                 | Phase 1 in progress                             |
 | [TV performance plan](tv-performance-plan.md)               | Plan                 | In progress; each phase records what has landed |
 | [TV GL rows plan](tv-gl-rows-plan.md)                       | Spike and plan       | Spike behind a flag; not decided                |

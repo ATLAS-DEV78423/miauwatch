@@ -29,10 +29,11 @@ describe('streamHeaders', () => {
 
 describe('ReadaheadWindow', () => {
   const torrent = () =>
-    ({ destroyed: false, _select: jest.fn(), _deselect: jest.fn() }) as {
+    ({ destroyed: false, _select: jest.fn(), _deselect: jest.fn(), critical: jest.fn() }) as {
       destroyed: boolean;
       _select: AnyMock;
       _deselect: AnyMock;
+      critical: AnyMock;
     };
 
   it('moves one stream selection with the reader, within the file', () => {
@@ -54,6 +55,23 @@ describe('ReadaheadWindow', () => {
     ]);
   });
 
+  it('deselects its window when the torrent stops being attached', () => {
+    const selecting = torrent();
+    let attached: typeof selecting | undefined = selecting;
+    const window = new ReadaheadWindow(
+      () => attached as unknown as StreamSelectingTorrent | undefined,
+      4,
+      10
+    );
+    window.move(2);
+    attached = undefined;
+    window.move(3);
+    expect(selecting._deselect.mock.calls).toEqual([[2, 5, true]]);
+    // Nothing is left to deselect afterwards
+    window.clear();
+    expect(selecting._deselect).toHaveBeenCalledTimes(1);
+  });
+
   it('selects nothing for an inspection read or a destroyed torrent', () => {
     const selecting = torrent();
     new ReadaheadWindow(selecting as unknown as StreamSelectingTorrent, 0, 10).move(1);
@@ -61,6 +79,53 @@ describe('ReadaheadWindow', () => {
     new ReadaheadWindow(selecting as unknown as StreamSelectingTorrent, 4, 10).move(1);
     new ReadaheadWindow(null, 4, 10).move(1);
     expect(selecting._select).not.toHaveBeenCalled();
+  });
+});
+
+describe('ReadaheadWindow following the attached torrent', () => {
+  const torrent = () =>
+    ({ destroyed: false, _select: jest.fn(), _deselect: jest.fn(), critical: jest.fn() }) as {
+      destroyed: boolean;
+      _select: AnyMock;
+      _deselect: AnyMock;
+      critical: AnyMock;
+    };
+
+  it('selects on a torrent attached after the stream opened, its missing pieces first', () => {
+    const source: { attached?: ReturnType<typeof torrent> } = {};
+    const window = new ReadaheadWindow(
+      () => source.attached as unknown as StreamSelectingTorrent | undefined,
+      4,
+      10
+    );
+    window.move(2);
+    const attached = torrent();
+    source.attached = attached;
+    window.move(2);
+    window.move(2);
+    expect(attached._select.mock.calls).toEqual([[2, 5, READAHEAD_PRIORITY, undefined, true]]);
+    expect(attached.critical.mock.calls).toEqual([[2, 5]]);
+  });
+
+  it('prioritizes the window again once the network is back', () => {
+    const selecting = torrent();
+    let online = true;
+    const window = new ReadaheadWindow(
+      selecting as unknown as StreamSelectingTorrent,
+      4,
+      10,
+      () => online
+    );
+    window.move(2);
+    expect(selecting.critical).not.toHaveBeenCalled();
+    online = false;
+    window.move(3);
+    expect(selecting.critical).not.toHaveBeenCalled();
+    online = true;
+    window.move(3);
+    expect(selecting.critical.mock.calls).toEqual([[3, 6]]);
+    window.move(4);
+    expect(selecting.critical).toHaveBeenCalledTimes(1);
   });
 });
 

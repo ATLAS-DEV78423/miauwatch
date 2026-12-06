@@ -171,6 +171,13 @@ interface LiveSession {
   watchedSince?: number;
   healthySince?: number;
   /**
+   * When the engine's connection last came back after an outage. Starvation counts from here at
+   * the earliest: a stall while the engine was fenced off is not the swarm's fault.
+   */
+  networkRestoredAt?: number;
+  /** The engine was last seen fenced off the network (its VPN down). */
+  networkDown?: boolean;
+  /**
    * When the current unstarved, delivering stretch began; cleared when the stream starves,
    * closes, or delivers nothing for PROVEN_PLAY_DELIVERY_MS.
    */
@@ -767,6 +774,19 @@ export class PlaybackSessionService {
             return null;
           });
         if (!health || health.local) continue;
+        if (health.networkProtected === false) {
+          // Every source starves while the engine is fenced off: judge none, start over after.
+          live.networkDown = true;
+          live.samples = [];
+          live.watchedSince = undefined;
+          live.healthySince = undefined;
+          live.provenSince = undefined;
+          continue;
+        }
+        if (live.networkDown) {
+          live.networkDown = false;
+          live.networkRestoredAt = now;
+        }
         const startup = health.lastDeliveryAt === null || health.lastDeliveryAt < live.createdAt;
         // Before the stream opens, only a missing file list can be what the viewer waits on.
         const watched =
@@ -779,7 +799,11 @@ export class PlaybackSessionService {
         live.watchedSince ??= now;
         live.samples.push({ at: now, peers: health.peers, downloadSpeed: health.downloadSpeed });
         if (live.samples.length > SAMPLE_HISTORY) live.samples.shift();
-        const starvedSince = startup ? live.watchedSince : health.blockedSince;
+        const blockedSince =
+          health.blockedSince === null
+            ? null
+            : Math.max(health.blockedSince, live.networkRestoredAt ?? 0);
+        const starvedSince = startup ? live.watchedSince : blockedSince;
         if (starvedSince === null) {
           live.healthySince ??= now;
           this.trackProvenPlay(live, health.lastDeliveryAt, now);

@@ -15,6 +15,8 @@ export interface GreedyDownload {
   storage: Storage;
   layout: EncryptedStorageLayout;
   startTime: Date;
+  /** No torrent because the network is fenced (not because the file is stored): attach later. */
+  fenced?: boolean;
 }
 
 export interface DownloadProgress {

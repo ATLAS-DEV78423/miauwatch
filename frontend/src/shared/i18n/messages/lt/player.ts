@@ -23,6 +23,8 @@ export const player: Translation<typeof english> = {
   'player.failure.generic': 'Nepavyko paleisti „{title}“. Bandykite dar kartą.',
   'player.failure.selectedSource':
     'Nepavyko įkelti pasirinkto „{title}“ šaltinio. Bandykite dar kartą.',
+  'player.failure.serverOffline':
+    'Serverio VPN ryšys nutrūko, todėl galima paleisti tik jau atsisiųstą „{title}“ dalį. Atkūrus ryšį, atkūrimas prasidės iš naujo.',
   'player.failure.allSources':
     'Nepavyko paleisti „{title}“ iš nė vieno šaltinio. Bandykite dar kartą.',
   'player.status.checking': 'Tikrinami „{title}“ šaltiniai…',
@@ -31,6 +33,13 @@ export const player: Translation<typeof english> = {
   'player.status.unavailable': '„{title}“ dar negalima žiūrėti.',
   'player.status.error': 'Nepavyko paleisti „{title}“.',
   'player.backToDetails': 'Grįžti prie kūrinio informacijos',
+  'player.episodeTitle': '{show} {season} sez. {episode} ser. · {name}',
+  'player.episodeTitleUnnamed': '{show} {season} sez. {episode} ser.',
+  'player.episodeLabel': '{season} sez. {episode} ser. · {name}',
+  'player.episodeLabelUnnamed': '{season} sez. {episode} ser.',
+  'player.headerActions': 'Grotuvo veiksmai',
+  'player.playFromBeginning': 'Leisti nuo pradžios',
+  'player.nextEpisodeNamed': 'Kita serija: {title}',
   'player.logo': '„Miauwatch“ logotipas',
   'player.playFailed': 'Nepavyko pradėti atkūrimo. Dar kartą paspauskite „Leisti“.',
   'player.controls': 'Atkūrimo valdikliai',

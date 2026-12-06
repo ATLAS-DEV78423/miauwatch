@@ -1,4 +1,35 @@
 import { t } from '@shared/i18n';
+
+interface EpisodeNumber {
+  seasonNumber: number;
+  episodeNumber: number;
+}
+
+/** An episode's number and name ("S1 E3 · Name"); the number alone while its name is unknown. */
+export function getEpisodeLabel(episode: EpisodeNumber, name?: string | null): string {
+  const numbers = { season: episode.seasonNumber, episode: episode.episodeNumber };
+  const trimmed = name?.trim();
+  return trimmed
+    ? t('player.episodeLabel', { ...numbers, name: trimmed })
+    : t('player.episodeLabelUnnamed', numbers);
+}
+
+/**
+ * The player's title: the show with the episode's number and name for an episode ("Show S1 E3 ·
+ * Name"), the title alone for a movie. Every status message and the header quote it.
+ */
+export function getPlayerTitle(
+  title: string,
+  episode: EpisodeNumber | null,
+  episodeName?: string | null
+): string {
+  if (!episode) return title;
+  const numbers = { show: title, season: episode.seasonNumber, episode: episode.episodeNumber };
+  const trimmed = episodeName?.trim();
+  return trimmed
+    ? t('player.episodeTitle', { ...numbers, name: trimmed })
+    : t('player.episodeTitleUnnamed', numbers);
+}
 export type PlaybackStatus =
   | 'checking'
   | 'preparing'

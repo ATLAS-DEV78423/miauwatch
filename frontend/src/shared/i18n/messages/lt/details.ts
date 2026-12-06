@@ -44,6 +44,9 @@ export const details: Translation<typeof english> = {
   'details.watched': 'Peržiūrėta',
   'details.resumePercent': 'Tęsti nuo {percent} %',
   'details.lowerQuality': '„{release}“ versijos vaizdas ir garsas gali būti prastesnės kokybės.',
+  'details.serverOfflineBadge': 'Serveris neprisijungęs',
+  'details.serverOffline':
+    'Serverio VPN ryšys nutrūko: galima paleisti tik tai, kas jau atsisiųsta',
   'details.noSourceAvailable': 'Nėra pasiekiamo šaltinio',
   'details.noSourceBadge': 'Nėra šaltinio',
   'details.checkingSources': 'Tikrinami šaltiniai',

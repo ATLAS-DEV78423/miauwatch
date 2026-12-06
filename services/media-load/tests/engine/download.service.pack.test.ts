@@ -60,6 +60,7 @@ describe('DownloadService with a shared season pack', () => {
     const service = new DownloadService(storageService, config);
     (service.client as unknown as { ready: boolean }).ready = true;
     storageService.withSourceLock.mockImplementation(async (_id, operation) => operation());
+    storageService.withAdmissionLock.mockImplementation(async (_id, operation) => operation());
     storageService.setPlaybackActive.mockResolvedValue(true);
     storageService.getFiles.mockResolvedValue([]);
     storageService.getClaimedPaths.mockResolvedValue([]);
@@ -157,7 +158,10 @@ describe('DownloadService with a shared season pack', () => {
 
   it('preserves the missing storage error during playback admission', async () => {
     const { service, storageService, storage, episode } = await setupTest();
-    storageService.getStorageBySource.mockResolvedValueOnce(storage).mockResolvedValue(null);
+    // Starting on a missing piece, the open waits for the claim, which finds the storage gone.
+    storageService.getStorageBySource
+      .mockResolvedValueOnce({ ...storage, localOnly: false, downloadedPieces: Uint8Array.of(0) })
+      .mockResolvedValue(null);
 
     await expect(service.streamFile(episode('Show/Show.S01E01.mkv'))).rejects.toMatchObject({
       status: 'local_media_unavailable',

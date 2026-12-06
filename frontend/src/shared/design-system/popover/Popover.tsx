@@ -1,4 +1,4 @@
-import { getKeyboardAction } from '@shared/hooks/useKeyboard';
+import { registerKeyboardScope } from '@shared/hooks/useKeyboard';
 import { FocusScope } from '@shared/navigation/NavigationProvider';
 import {
   createContext,
@@ -137,17 +137,28 @@ export function Popover({
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (!isTopPopover(id) || !panel) return;
-      if (event.key === 'Tab') {
-        if (latest.current.modality === 'modal') containTab(event, panel);
-        return;
-      }
-      if (event.defaultPrevented || getKeyboardAction(event) !== 'back') return;
-      // Backspace edits text; any Back while editing leaves the edit layer first
-      if (event.key === 'Backspace' || isEditing()) return;
-      event.preventDefault();
-      event.stopPropagation();
-      latest.current.onDismiss();
+      if (event.key === 'Tab' && latest.current.modality === 'modal') containTab(event, panel);
     };
+    // Back is offered through the keyboard scopes, ahead of every other: a page's own Back (the
+    // player leaving, say) is a scope too, and would otherwise take it first, as the scopes'
+    // listener registered before this one
+    const unregisterBack = registerKeyboardScope({
+      element: panel,
+      options: {
+        current: {
+          exclusive: true,
+          // Losing focus elsewhere doesn't pull it into an open popover
+          onRestoreFocus: () => false,
+          onBack: event => {
+            if (!isTopPopover(id) || !panel) return false;
+            // Backspace edits text; any Back while editing leaves the edit layer first
+            if (event.key === 'Backspace' || isEditing()) return false;
+            latest.current.onDismiss();
+            return true;
+          },
+        },
+      },
+    });
     // Outside presses: a modal popover swallows the press (and its click), a non-modal one lets it act
     const onPointerDown = (event: MouseEvent) => {
       if (!isTopPopover(id) || inside(event.target)) return;
@@ -170,6 +181,7 @@ export function Popover({
     document.addEventListener('mousedown', onPointerDown, true);
     panel?.addEventListener('focusout', onFocusOut);
     return () => {
+      unregisterBack();
       pop();
       document.removeEventListener('keydown', onKeyDown, true);
       document.removeEventListener('mousedown', onPointerDown, true);

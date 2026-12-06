@@ -38,6 +38,13 @@ export const NORDVPN_INSIGHTS_URL = 'https://api.nordvpn.com/v1/helpers/ips/insi
 /** A protected result is trusted for five minutes; a failure is retried after 30 seconds. */
 const PROTECTED_TTL_MS = 300_000;
 const UNPROTECTED_TTL_MS = 30_000;
+/**
+ * Gluetun's answer is trusted for five seconds either way: its health server is local and cheap,
+ * and its tunnel can drop for half a minute while it reconnects.
+ */
+const GLUETUN_TTL_MS = 5_000;
+/** How often `watch` checks by default; cached results make most of these checks free. */
+const WATCH_INTERVAL_MS = 5_000;
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 
@@ -140,15 +147,16 @@ export class VpnGuard {
     if (this.cached.until > this.now() && this.cached.knownVpnIps === knownVpnIps)
       return this.cached.value;
     // A check made with draft settings (a configuration test) must not decide the live state.
-    if (settings) return this.check(knownVpnIps, signal);
+    if (settings) return (await this.check(knownVpnIps, signal)).value;
     // Live checks share one request, so status reports and `watch` never stack them up. It runs
     // without the caller's signal: a caller that gives up stops waiting, the check still finishes
     // and is cached, and a cancellation is never taken for a failed check.
     if (!this.inflight || this.inflight.knownVpnIps !== knownVpnIps) {
-      const run = this.check(knownVpnIps).then(value => {
+      const run = this.check(knownVpnIps).then(({ value, gluetun }) => {
         this.cached = {
           value,
-          until: this.now() + (value ? PROTECTED_TTL_MS : UNPROTECTED_TTL_MS),
+          until:
+            this.now() + (gluetun ? GLUETUN_TTL_MS : value ? PROTECTED_TTL_MS : UNPROTECTED_TTL_MS),
           knownVpnIps,
         };
         this.checked = true;
@@ -167,14 +175,21 @@ export class VpnGuard {
    * Asks gluetun, then NordVPN when gluetun isn't there; an error counts as unprotected, the
    * caller's cancellation rejects.
    */
-  private async check(knownVpnIps: string, signal?: AbortSignal): Promise<boolean> {
+  private async check(
+    knownVpnIps: string,
+    signal?: AbortSignal
+  ): Promise<{ value: boolean; gluetun: boolean }> {
     let gluetun: GluetunState = 'absent';
     try {
       gluetun = await this.gluetun(signal);
     } catch {
       signal?.throwIfAborted();
     }
-    if (gluetun !== 'absent') return gluetun === 'healthy';
+    if (gluetun !== 'absent') return { value: gluetun === 'healthy', gluetun: true };
+    return { value: await this.checkNordVpn(knownVpnIps, signal), gluetun: false };
+  }
+
+  private async checkNordVpn(knownVpnIps: string, signal?: AbortSignal): Promise<boolean> {
     try {
       const data = (await this.fetchJson(NORDVPN_INSIGHTS_URL, { signal })) as {
         protected?: boolean;
@@ -199,7 +214,7 @@ export class VpnGuard {
    * its status. The first check waits for the first interval: a service checks on its own when it
    * first reports. Returns a function that stops watching.
    */
-  watch(onChange: (state: VpnState) => void, intervalMs = 30_000): () => void {
+  watch(onChange: (state: VpnState) => void, intervalMs = WATCH_INTERVAL_MS): () => void {
     let last = this.state;
     const check = () =>
       this.isProtected()

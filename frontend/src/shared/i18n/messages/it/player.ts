@@ -23,6 +23,8 @@ export const player: Translation<typeof english> = {
   'player.failure.generic': 'Impossibile avviare “{title}”. Riprova.',
   'player.failure.selectedSource':
     'Impossibile caricare la fonte selezionata per “{title}”. Riprova.',
+  'player.failure.serverOffline':
+    'La connessione VPN del server è interrotta: di “{title}” si può riprodurre solo la parte già scaricata. La riproduzione riprende appena torna.',
   'player.failure.allSources': 'Nessuna fonte per “{title}” ha funzionato. Riprova.',
   'player.status.checking': 'Verifica delle fonti per “{title}”…',
   'player.status.preparing': 'Preparazione di “{title}”…',
@@ -30,6 +32,13 @@ export const player: Translation<typeof english> = {
   'player.status.unavailable': '“{title}” non è ancora disponibile.',
   'player.status.error': 'Impossibile avviare “{title}”.',
   'player.backToDetails': 'Torna ai dettagli',
+  'player.episodeTitle': '{show} S{season} E{episode} · {name}',
+  'player.episodeTitleUnnamed': '{show} S{season} E{episode}',
+  'player.episodeLabel': 'S{season} E{episode} · {name}',
+  'player.episodeLabelUnnamed': 'S{season} E{episode}',
+  'player.headerActions': 'Azioni del player',
+  'player.playFromBeginning': "Riproduci dall'inizio",
+  'player.nextEpisodeNamed': 'Prossimo episodio: {title}',
   'player.logo': 'Logo di Miauwatch',
   'player.playFailed': 'Impossibile avviare la riproduzione. Premi di nuovo “Riproduci”.',
   'player.controls': 'Controlli di riproduzione',

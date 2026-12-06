@@ -333,6 +333,7 @@ describe('PlaybackSessionService', () => {
         lastDeliveryAt: null as number | null,
         fileLength: 3_600 * 500 * 1024,
         readFraction: null as number | null,
+        networkProtected: true,
       };
       const backup = { id: 2 };
       const preparation = {
@@ -485,6 +486,37 @@ describe('PlaybackSessionService', () => {
       expect(sourceHealth.markFailed).not.toHaveBeenCalled();
       // Starving from the moment it opened is still judged, after the grace period.
       for (let second = 0; second < 12; second++) await tick(1_000);
+      expect(sourceHealth.markFailed).toHaveBeenCalledWith(1);
+    });
+
+    it('does not report a source while the engine is fenced off the network', async () => {
+      const { health, sourceHealth, start, tick } = setupMonitor();
+      await start();
+      health.networkProtected = false;
+      for (let second = 0; second < 60; second++) await tick(1_000);
+      expect(sourceHealth.markFailed).not.toHaveBeenCalled();
+      // Back online: starving is judged again, from the moment the connection returned.
+      health.networkProtected = true;
+      for (let second = 0; second < 9; second++) await tick(1_000);
+      expect(sourceHealth.markFailed).not.toHaveBeenCalled();
+      for (let second = 0; second < 3; second++) await tick(1_000);
+      expect(sourceHealth.markFailed).toHaveBeenCalledWith(1);
+    });
+
+    it('does not count a stall during a network outage against a playing source', async () => {
+      const { health, sourceHealth, start, tick, play } = setupMonitor();
+      await start();
+      await play(30);
+      // The read blocks when the engine loses its connection, and stays blocked through it.
+      health.blockedSince = Date.now();
+      health.lastDeliveryAt = Date.now();
+      health.downloadSpeed = 0;
+      health.networkProtected = false;
+      for (let second = 0; second < 60; second++) await tick(1_000);
+      health.networkProtected = true;
+      await tick(1_000);
+      expect(sourceHealth.markFailed).not.toHaveBeenCalled();
+      for (let second = 0; second < 30; second++) await tick(1_000);
       expect(sourceHealth.markFailed).toHaveBeenCalledWith(1);
     });
 

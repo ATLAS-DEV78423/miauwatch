@@ -58,7 +58,11 @@ import {
   detailsNavigationActions,
   selectDetailsNavigationForMedia,
 } from '@store/slices/detailsNavigation';
-import { selectPushedAvailability, selectSourceAvailability } from '@store/slices/realtime';
+import {
+  selectPushedAvailability,
+  selectServerNetworkProtected,
+  selectSourceAvailability,
+} from '@store/slices/realtime';
 import type { RootState } from '@store/store';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
@@ -225,6 +229,7 @@ function DetailsScreen({ media, onBack, onWatch, preparation = null }: MediaDeta
     availabilityRequest.originalArgs?.kind === 'movie' &&
     availabilityRequest.originalArgs.mediaId === media.mediaId;
   const notifyRequested = notifyRequestedHere && availabilityRequest.isSuccess;
+  const serverNetworkProtected = useSelector(selectServerNetworkProtected);
   const pushedEpisodeAvailability = useSelector(selectPushedAvailability);
   const show = useGetShowQuery(media._type === 'tvshow' ? media.mediaId : skipToken);
   const showDetails = show.data;
@@ -602,6 +607,7 @@ function DetailsScreen({ media, onBack, onWatch, preparation = null }: MediaDeta
                 mode="details"
                 preparation={preparation}
                 availability={movieAvailability}
+                serverOffline={!serverNetworkProtected}
               />
             )}
           </div>

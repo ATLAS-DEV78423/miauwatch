@@ -144,6 +144,10 @@ export const realtimeMiddleware: Middleware = api => next => action => {
         },
         message => {
           if (isCurrentClient()) api.dispatch(realtimeActions.playbackStageReceived(message));
+        },
+        message => {
+          if (isCurrentClient())
+            api.dispatch(realtimeActions.serverNetworkChanged(message.protected));
         }
       );
       activeClient = client;

@@ -6,7 +6,18 @@ Release notes for viewers and self-hosters. See the [detailed changelog](DETAILE
 
 ### Playback
 
+- The seek bar's light grey downloaded part now reaches the end of the bar when the whole video is downloaded.
+- In the player, Back with the audio or subtitle menu open closes the menu and stays on the video. Before, it left the player.
+- Videos start faster and keep playing what's already downloaded, even while the server is still connecting to a source or its VPN is down. The parts still missing download in the background as soon as playback starts, with the next minute or so first, and short VPN drops are noticed within seconds.
+- The server's log now notes when a video waits for a part that hasn't downloaded yet, and for how long, so a pause in playback can be traced to its cause.
+- An audio track that doesn't say its language now counts as the title's original language, when the file has no other track in that language. The audio menu calls it Original, and the original-language button plays it.
+- Subtitles turn on by themselves when the audio is in another language than your subtitles, even with Automatic subtitles off. A choice you made for a title, subtitles off included, still wins.
+- The player names the episode playing: messages such as Preparing “Severance S1 E3 · In Perpetuity” for playback say the episode's number and name, and the player's top bar shows them too.
+- The player's top bar has icon buttons for Back, Play from beginning and, when there is one, Next episode. Their names show under them while one is focused with the remote or under the mouse.
 - Hover over the seek bar to preview the frame at that point. On Samsung TVs, Left and Right pause the video and show a strip of frames 10 seconds apart. OK or Play jumps to the selected frame, and Back returns to where you were.
+- When the server's VPN is down, the app says so: titles show a "Server offline" badge, and the player explains why a video stopped instead of trying every source. Playback starts again by itself once the connection is back, on the source that was playing.
+- While the server's VPN is down, the part of a video already downloaded still plays, instead of every source failing to start.
+- When the server's VPN drops, sources that were playing or starting are no longer marked as broken. Once the connection is back, they play again instead of being skipped for half an hour.
 - A short buffering pause no longer makes the player switch sources in a loop. A source that has been playing reloads where you are instead of being dropped, and a new source is no longer marked as failed just because the server took a while to start it.
 - Videos in 10-bit H.264 (Hi10P, common in older anime releases), which no TV or browser can play, are no longer sent to the player as they are: they're converted, or playback moves to another source.
 - Video conversion now turns itself on when needed. The new "Video conversion" setting is automatic by default: a source that needs no conversion is played when a comparable one is available (alive, at most one quality step lower, in your language), and otherwise the video is converted if the server has CPU to spare, at 720p when 1080p doesn't fit. It can also be set to always or never; servers with "Convert H.265 to H.264" on keep converting always. Conversion uses more than one CPU thread when the video needs it, and a 24 fps film is no longer converted to 30 fps.

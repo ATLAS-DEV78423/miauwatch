@@ -40,6 +40,9 @@ export const details: Translation<typeof english> = {
   'details.resumePercent': 'Riprendi dal {percent}%',
   'details.lowerQuality':
     'La versione {release} potrebbe avere audio e video di qualità inferiore.',
+  'details.serverOfflineBadge': 'Server offline',
+  'details.serverOffline':
+    'La connessione VPN del server è interrotta: si può riprodurre solo ciò che è già scaricato',
   'details.noSourceAvailable': 'Nessuna fonte disponibile',
   'details.noSourceBadge': 'Nessuna fonte',
   'details.checkingSources': 'Verifica delle fonti',

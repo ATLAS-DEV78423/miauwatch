@@ -176,7 +176,39 @@ export class DownloadLifecycle {
 
     // A fully stored file is read from disk; the torrent stays as it is.
     if (stored && savedLayout) return this.useStoredFile(source, current, savedLayout);
+    // Claiming an incomplete file reopened the source; its seed window no longer applies, so a
+    // pending seed-stop retry must not detach the torrent the claim keeps or attaches later.
+    this.seeding.cancel(source.id);
+    // Fenced off the network, no torrent can be attached, but what is stored can still be read.
+    if (savedLayout && !this.torrents.isNetworkAllowed)
+      return this.useFencedFile(source, current, savedLayout);
     return this.attachForClaim(target, claim, speculative, current);
+  }
+
+  /**
+   * A partly stored file while the network is fenced: its stored pieces are read from disk. A
+   * torrent already attached is kept, so a read waits for a missing piece until the connection
+   * is back. Without one, a stream starting on a missing piece is refused (`vpn_required`), and
+   * one reaching a missing piece later waits for the torrent to attach once the network is back.
+   */
+  private async useFencedFile(
+    source: ContentSource,
+    current: Storage,
+    savedLayout: EncryptedStorageLayout
+  ): Promise<StartedDownload> {
+    const layout = withSourceFilenameSalt(savedLayout, source.hash);
+    if (layout.filenameSalt !== current.encryptedLayout?.filenameSalt) {
+      await this.storageService.updateEncryptedLayout(source.id, layout);
+    }
+    return {
+      sourceId: source.id,
+      torrent: this.torrents.torrentAt(current.location) ?? null,
+      storage: current,
+      layout,
+      shouldDetach: false,
+      startTime: new Date(),
+      fenced: true,
+    };
   }
 
   /** A stored file needs no torrent; its seeding may still have to stop. */
@@ -210,9 +242,6 @@ export class DownloadLifecycle {
     speculative: boolean,
     current: Storage
   ): Promise<StartedDownload> {
-    // Claiming an incomplete file reopened the source; its seed window no longer applies.
-    this.seeding.cancel(source.id);
-
     // Serialize torrent startup against expiry detachment and storage deletion.
     const torrent = await this.torrents.addTorrentWithLock(
       source,
@@ -379,19 +408,25 @@ export class DownloadLifecycle {
       }
       // Sources sharing a hash share the torrent; every one of them must be done with it.
       const sourceIds = new Set([sourceId, ...(this.tracker.sourcesOf(torrent) ?? [])]);
-      for (const id of sourceIds) {
-        if (this.playback.isPlaybackActive(id)) return;
-        if ((await this.storageService.getLiveClaims(id)).length) return;
-      }
-      if (torrent.bitfield?.buffer) {
-        await this.storageService.updateDownloadProgress({
-          sourceId,
-          downloadedPieces: new Uint8Array(torrent.bitfield.buffer),
-          totalPieces: getTorrentPieceCount(torrent),
-          size: torrent.length,
-        });
-      }
-      await this.torrents.client.remove(torrent, { destroyStore: false });
+      // Checked and removed under the admission locks of every source sharing it: a viewer
+      // admitted while the progress is saved would otherwise lose the torrent its read waits on.
+      const detached = await this.withAdmissionLocks([...sourceIds], async () => {
+        for (const id of sourceIds) {
+          if (this.playback.isPlaybackActive(id)) return false;
+          if ((await this.storageService.getLiveClaims(id)).length) return false;
+        }
+        if (torrent.bitfield?.buffer) {
+          await this.storageService.updateDownloadProgress({
+            sourceId,
+            downloadedPieces: new Uint8Array(torrent.bitfield.buffer),
+            totalPieces: getTorrentPieceCount(torrent),
+            size: torrent.length,
+          });
+        }
+        await this.torrents.client.remove(torrent, { destroyStore: false });
+        return true;
+      });
+      if (!detached) return;
       for (const id of sourceIds) {
         this.selection.unpause(id);
         this.bandwidth.forget(id);
@@ -403,6 +438,15 @@ export class DownloadLifecycle {
       }
       logger.info('DownloadService', `Detached unclaimed torrent for source ${sourceId}`);
     });
+  }
+
+  /** Run `operation` holding the admission lock of every source, taken in a fixed order. */
+  private withAdmissionLocks<T>(sourceIds: number[], operation: () => Promise<T>): Promise<T> {
+    const [first, ...rest] = [...sourceIds].sort((a, b) => a - b);
+    if (first === undefined) return operation();
+    return this.storageService.withAdmissionLock(first, () =>
+      this.withAdmissionLocks(rest, operation)
+    );
   }
 
   /** Drop expired claims and stop downloading what nobody wants any more. */

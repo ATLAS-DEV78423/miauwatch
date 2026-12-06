@@ -256,6 +256,15 @@ export interface RealtimePlaybackStage {
   stage: 'downloading' | 'converting' | 'ready';
 }
 
+/**
+ * Whether the server's media engine can reach peers. While it can't (its VPN is down), only
+ * what is already downloaded plays.
+ */
+export interface RealtimeServerNetwork {
+  type: 'server-network';
+  protected: boolean;
+}
+
 export interface RealtimeFocus {
   type: 'focus';
   subtitleLanguage?: string;
@@ -315,7 +324,8 @@ export class RealtimeClient {
     private readonly onSearch?: (message: SearchServerMessage) => void,
     private readonly onSource?: (message: RealtimeSourceMessage) => void,
     private readonly onPlaybackPieces?: (message: RealtimePlaybackPieces) => void,
-    private readonly onPlaybackStage?: (message: RealtimePlaybackStage) => void
+    private readonly onPlaybackStage?: (message: RealtimePlaybackStage) => void,
+    private readonly onServerNetwork?: (message: RealtimeServerNetwork) => void
   ) {}
 
   start(): void {
@@ -465,6 +475,7 @@ export class RealtimeClient {
       if (delivery) this.onPlaybackDelivery?.(delivery);
       if (isPlaybackPieces(message)) this.onPlaybackPieces?.(message);
       if (isPlaybackStage(message)) this.onPlaybackStage?.(message);
+      if (isServerNetwork(message)) this.onServerNetwork?.(message);
       const search = parseSearchMessage(message);
       if (search) this.onSearch?.(search);
       if (isSourceMessage(message)) this.onSource?.(message);
@@ -623,6 +634,12 @@ function isPlaybackPieces(value: unknown): value is RealtimePlaybackPieces {
         typeof range[1] === 'number'
     )
   );
+}
+
+function isServerNetwork(value: unknown): value is RealtimeServerNetwork {
+  if (typeof value !== 'object' || value === null) return false;
+  const candidate = value as Partial<RealtimeServerNetwork>;
+  return candidate.type === 'server-network' && typeof candidate.protected === 'boolean';
 }
 
 const PLAYBACK_STAGES = new Set<unknown>(['downloading', 'converting', 'ready']);

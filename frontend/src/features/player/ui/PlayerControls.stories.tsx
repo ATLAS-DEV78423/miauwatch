@@ -301,6 +301,58 @@ function SeekPreviewFlow({ seekPreview }: { seekPreview: 'strip' | 'hover' }) {
   );
 }
 
+/**
+ * An episode playing: the header names it ("Show S1 E3 · Name") and holds Back, Play from
+ * beginning and Next episode, as icon buttons whose focused name shows under them.
+ */
+function EpisodeHeaderFlow({ withNext }: { withNext: boolean }) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const [player, setPlayer] = useState<HTMLDivElement | null>(null);
+  const [last, setLast] = useState('');
+  return (
+    <div
+      ref={setPlayer}
+      style={{ position: 'relative', width: '100vw', height: '100vh', background: 'black' }}
+    >
+      <video ref={videoRef} aria-label="Episode fixture video" />
+      <p
+        role="status"
+        style={{
+          position: 'absolute',
+          bottom: '40%',
+          width: '100%',
+          color: 'white',
+          textAlign: 'center',
+        }}
+      >
+        {last}
+      </p>
+      <PlayerScope>
+        <PlayerControls
+          videoRef={videoRef}
+          durationSeconds={100}
+          title="Severance S1 E3 · In Perpetuity"
+          onBack={() => setLast('Returned to details')}
+          nextEpisodeLabel={withNext ? 'S1 E4 · The You You Are' : undefined}
+          onNextEpisode={withNext ? () => setLast('Playing the next episode') : undefined}
+          subtitleCandidates={[]}
+          subtitleConfigured={false}
+          subtitleAvailable={false}
+          subtitleLoading={false}
+          subtitleMessage=""
+          selectedSubtitleId={null}
+          subtitleOffset={0}
+          onSearchSubtitles={() => {}}
+          onSelectSubtitle={() => {}}
+          onSubtitleOffsetChange={() => {}}
+          subtitlePreferencesKey={null}
+          overlayContainer={player}
+        />
+      </PlayerScope>
+    </div>
+  );
+}
+
 const meta = {
   title: 'Home/Player controls',
   component: RemoteSubtitleFlow,
@@ -316,4 +368,8 @@ export const SeekPreviewStrip: Story = {
 };
 export const SeekPreviewHover: Story = {
   render: () => <SeekPreviewFlow seekPreview="hover" />,
+};
+export const EpisodeHeader: Story = { render: () => <EpisodeHeaderFlow withNext /> };
+export const EpisodeHeaderLastEpisode: Story = {
+  render: () => <EpisodeHeaderFlow withNext={false} />,
 };

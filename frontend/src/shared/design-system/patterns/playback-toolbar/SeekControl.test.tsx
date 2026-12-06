@@ -40,3 +40,28 @@ describe('SeekControl hover preview', () => {
     expect(preview.style.transform).toBe('translateX(808px)');
   });
 });
+
+describe('SeekControl downloaded blocks', () => {
+  it('marks the blocks at the ends of the file, which cover the bar to its edges', () => {
+    const { container } = render(
+      <SeekControl
+        label="Seek"
+        position={0}
+        duration={600}
+        onSeek={() => undefined}
+        valueText="0 of 10 minutes"
+        downloaded={[
+          { start: 0, end: 0.2 },
+          { start: 0.4, end: 0.5 },
+          { start: 0.8, end: 1 },
+        ]}
+      />
+    );
+    const blocks = [...container.querySelectorAll<HTMLElement>('span[style*="left"]')];
+    expect(blocks.map(block => [block.dataset.fromStart, block.dataset.toEnd])).toEqual([
+      ['true', undefined],
+      [undefined, undefined],
+      [undefined, 'true'],
+    ]);
+  });
+});

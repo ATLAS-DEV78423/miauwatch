@@ -184,6 +184,24 @@ test('behind an unhealthy gluetun is unprotected without asking NordVPN', async 
   assert.equal(calls(), 0);
 });
 
+test('isProtected notices a short gluetun outage within five seconds', async () => {
+  let health: GluetunState = 'healthy';
+  const { guard, advance } = setup(
+    () => ({ protected: false }),
+    {},
+    async () => health
+  );
+  assert.equal(await guard.isProtected(), true);
+  health = 'unhealthy';
+  advance(4_999);
+  assert.equal(await guard.isProtected(), true);
+  advance(1);
+  assert.equal(await guard.isProtected(), false);
+  health = 'healthy';
+  advance(5_000);
+  assert.equal(await guard.isProtected(), true);
+});
+
 test('a failing gluetun detection falls back to NordVPN', async () => {
   const { guard, calls } = setup(
     () => ({ protected: true }),

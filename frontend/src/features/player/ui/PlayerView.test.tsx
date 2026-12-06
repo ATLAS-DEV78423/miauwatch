@@ -94,6 +94,8 @@ function render(ui: ReactElement) {
   const store = configureStore({
     reducer: { auth: () => ({ currentUser: null }), realtime: realtimeSlice.reducer },
   });
+  // The server reports its connection as the realtime client connects
+  store.dispatch(realtimeActions.serverNetworkChanged(true));
   function Wrapper({ children }: PropsWithChildren) {
     return <Provider store={store}>{children}</Provider>;
   }
@@ -388,6 +390,105 @@ describe('PlayerView', () => {
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 
+  it('names what plays in the header, and offers to play it from the beginning', async () => {
+    createSession.mockReturnValue({ unwrap: () => Promise.resolve(session) });
+    render(
+      <PlayerView
+        playable={playable}
+        title="Severance S1 E3 · In Perpetuity"
+        onBack={vi.fn()}
+        nextEpisode={null}
+        onPlayNext={vi.fn()}
+      />
+    );
+    const video = (await screen.findByLabelText(
+      'Severance S1 E3 · In Perpetuity'
+    )) as HTMLVideoElement;
+    const play = vi.fn().mockResolvedValue(undefined);
+    video.play = play;
+    Object.defineProperty(video, 'duration', { configurable: true, value: 120 });
+    fireEvent.durationChange(video);
+    video.currentTime = 50;
+    fireEvent.timeUpdate(video);
+    expect(
+      screen.getByRole('heading', { name: 'Severance S1 E3 · In Perpetuity' })
+    ).toBeInTheDocument();
+    // No next episode: no button for it
+    expect(screen.queryByRole('button', { name: /Next episode/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Play from beginning' }));
+    // The seek waits for the next paint (AVPlay's blocks the page until its bytes arrive)
+    expect(video.currentTime).toBe(50);
+    await waitFor(() => expect(video.currentTime).toBe(0));
+    expect(play).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets a seek made before a restart runs replace it', async () => {
+    createSession.mockReturnValue({ unwrap: () => Promise.resolve(session) });
+    render(
+      <PlayerView
+        playable={playable}
+        title="Severance S1 E3 · In Perpetuity"
+        onBack={vi.fn()}
+        nextEpisode={null}
+        onPlayNext={vi.fn()}
+      />
+    );
+    const video = (await screen.findByLabelText(
+      'Severance S1 E3 · In Perpetuity'
+    )) as HTMLVideoElement;
+    const play = vi.fn().mockResolvedValue(undefined);
+    video.play = play;
+    Object.defineProperty(video, 'duration', { configurable: true, value: 120 });
+    fireEvent.durationChange(video);
+    video.currentTime = 50;
+    fireEvent.timeUpdate(video);
+    fireEvent.click(screen.getByRole('button', { name: 'Play from beginning' }));
+    // Before the restart's deferred seek runs
+    fireEvent.change(screen.getByRole('slider', { name: 'Seek' }), { target: { value: '90' } });
+    expect(video.currentTime).toBe(90);
+    // The restart doesn't run after it; the seek plays, as the restart would have
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(video.currentTime).toBe(90);
+    expect(play).toHaveBeenCalledTimes(1);
+  });
+
+  it('moves along the header with the remote and plays the next episode from it', async () => {
+    createSession.mockReturnValue({ unwrap: () => Promise.resolve(session) });
+    const onPlayNext = vi.fn();
+    const nextEpisode = {
+      playable: { kind: 'episode' as const, showMediaId: 9001, seasonNumber: 1, episodeNumber: 4 },
+      title: 'The You You Are',
+    };
+    render(
+      <PlayerView
+        playable={playable}
+        title="Severance S1 E3 · In Perpetuity"
+        onBack={vi.fn()}
+        nextEpisode={nextEpisode}
+        onPlayNext={onPlayNext}
+      />
+    );
+    await screen.findByLabelText('Severance S1 E3 · In Perpetuity');
+    const controls = screen.getByLabelText('Playback controls');
+    const press = (key: string) =>
+      fireEvent.keyDown(document.activeElement ?? document.body, { key });
+    act(() => controls.focus());
+
+    press('ArrowUp');
+    expect(screen.getByRole('button', { name: 'Back to details' })).toHaveFocus();
+    press('ArrowRight');
+    expect(screen.getByRole('button', { name: 'Play from beginning' })).toHaveFocus();
+    press('ArrowRight');
+    const next = screen.getByRole('button', { name: 'Next episode: S1 E4 · The You You Are' });
+    expect(next).toHaveFocus();
+    // The focused button's name shows under the buttons, as on the details page
+    expect(
+      screen.getByText('Next episode: S1 E4 · The You You Are', { selector: 'span' })
+    ).toBeVisible();
+    fireEvent.click(next);
+    expect(onPlayNext).toHaveBeenCalledTimes(1);
+  });
+
   it('seeks and mutes the current video through the custom controls', async () => {
     createSession.mockReturnValue({ unwrap: () => Promise.resolve(session) });
     render(<PlayerView playable={playable} title="Toy Story 5" onBack={vi.fn()} />);
@@ -453,6 +554,33 @@ describe('PlayerView', () => {
     expect(playButton).toHaveFocus();
     expect(seek).not.toHaveFocus();
   });
+
+  it.each(['Subtitles', 'Audio'])(
+    'closes the %s panel on Back, staying in the player, and leaves on the next Back',
+    async name => {
+      createSession.mockReturnValue({ unwrap: () => Promise.resolve(session) });
+      const onBack = vi.fn();
+      render(<PlayerView playable={playable} title="Toy Story 5" onBack={onBack} />);
+      await screen.findByLabelText('Toy Story 5');
+      const trigger = screen.getByRole('button', { name });
+      fireEvent.click(trigger);
+      await waitFor(() => expect(trigger).toHaveAttribute('aria-expanded', 'true'));
+
+      // The remote's Back (Tizen Return), wherever the focus is in the panel
+      fireEvent.keyDown(document.activeElement ?? document.body, {
+        key: 'Unidentified',
+        keyCode: 10009,
+      });
+      await waitFor(() => expect(trigger).toHaveAttribute('aria-expanded', 'false'));
+      expect(onBack).not.toHaveBeenCalled();
+
+      fireEvent.keyDown(document.activeElement ?? document.body, {
+        key: 'Unidentified',
+        keyCode: 10009,
+      });
+      expect(onBack).toHaveBeenCalledTimes(1);
+    }
+  );
 
   it('includes the seek bar in desktop Tab order and lets its arrows seek', async () => {
     createSession.mockReturnValue({ unwrap: () => Promise.resolve(session) });
@@ -1070,6 +1198,82 @@ describe('PlayerView', () => {
     video.currentTime = 0;
     fireEvent.timeUpdate(video);
     expect(screen.getByRole('slider', { name: 'Seek' })).toHaveValue('45');
+  });
+
+  it.each([
+    ['fra', false],
+    ['eng', true],
+  ] as const)(
+    'turns subtitles on for %s audio only when it differs from the subtitle language',
+    async (language, localOnly) => {
+      createSession.mockReturnValue({
+        unwrap: () =>
+          Promise.resolve({
+            ...session,
+            delivery: {
+              mode: 'audio-transcode',
+              audioCodec: 'ac3',
+              durationSeconds: 120,
+              mimeType: 'video/mp4',
+              defaultAudioTrackIndex: 0,
+              audioTracks: [
+                { index: 0, language, title: null, codec: 'ac3', channels: 6, isDefault: true },
+              ],
+            },
+          }),
+      });
+      render(<PlayerView playable={playable} title="Foreign audio" onBack={vi.fn()} />);
+      await waitFor(() => expect(searchSubtitles).toHaveBeenCalled());
+      expect(searchSubtitles).toHaveBeenCalledWith(
+        localOnly
+          ? expect.objectContaining({ language: 'en', localOnly: true })
+          : expect.not.objectContaining({ localOnly: true })
+      );
+    }
+  );
+
+  it('turns subtitles on when foreign audio arrives with a delivery after the session', async () => {
+    createSession.mockReturnValue({
+      unwrap: () => Promise.resolve({ ...session, deliveryPending: true }),
+    });
+    const { store } = render(
+      <PlayerView playable={playable} title="Late delivery" onBack={vi.fn()} />
+    );
+    await waitFor(() =>
+      expect(searchSubtitles).toHaveBeenCalledWith(expect.objectContaining({ localOnly: true }))
+    );
+    searchSubtitles.mockClear();
+    act(() => {
+      store.dispatch(
+        realtimeActions.playbackDeliveryReceived({
+          type: 'playback-delivery',
+          playbackId: session.playbackId,
+          update: {
+            type: 'delivery',
+            delivery: {
+              mode: 'direct',
+              durationSeconds: 200,
+              mimeType: 'video/mp4',
+              defaultAudioTrackIndex: 0,
+              audioTracks: [
+                {
+                  index: 0,
+                  language: 'jpn',
+                  title: null,
+                  codec: 'aac',
+                  channels: 2,
+                  isDefault: true,
+                },
+              ],
+            },
+            streamUrl: '/api/stream/streaming-key',
+          },
+        })
+      );
+    });
+    await waitFor(() =>
+      expect(searchSubtitles).toHaveBeenCalledWith(expect.not.objectContaining({ localOnly: true }))
+    );
   });
 
   it.each(['embedded', 'torrent'] as const)(

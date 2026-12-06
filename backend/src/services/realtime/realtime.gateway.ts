@@ -3,7 +3,11 @@ import type { ArtworkUpdate, MediaRef } from '@miauwatch/service-contracts';
 import type { Server, ServerWebSocket, WebSocketHandler } from 'bun';
 
 import { UserRole } from '@entities/user.entity';
-import type { ConfigService } from '@mytypes/configuration';
+import type {
+  ConfigService,
+  ConfigurableService,
+  ServiceInstanceStatus,
+} from '@mytypes/configuration';
 import type {
   MediaIntentRef,
   PreloadIntentRequest,
@@ -159,6 +163,10 @@ export interface RealtimeGatewayOptions {
   search: RealtimeSearchChannel;
   availability: Pick<SourceAvailabilityService, 'onChange'>;
   pieces?: Pick<PlaybackPiecesService, 'latestFor' | 'onRanges'> | null;
+  /** The media engine's status: its `vpn` says whether it can reach peers right now. */
+  network?: Pick<ConfigurableService, 'getStatus'> & {
+    subscribeStatus(listener: (status: ServiceInstanceStatus) => void): () => void;
+  };
 }
 
 /**
@@ -198,6 +206,7 @@ export class RealtimeGateway {
     search,
     availability,
     pieces = null,
+    network,
   }: RealtimeGatewayOptions) {
     this.authService = authService;
     this.config = config;
@@ -206,6 +215,11 @@ export class RealtimeGateway {
     this.catalog = catalog;
     this.search = search;
     this.pieces = pieces;
+    this.network = network ?? null;
+    this.networkProtected = this.network ? isNetworkProtected(this.network.getStatus()) : true;
+    this.removeNetworkListener =
+      this.network?.subscribeStatus(status => this.deliverNetwork(isNetworkProtected(status))) ??
+      null;
     this.removePiecesListener = pieces?.onRanges(update => this.deliverPieces(update)) ?? null;
     this.removeDeliveryListener =
       playback?.onDeliveryUpdate(event => this.deliverPlayback(event)) ?? null;
@@ -288,6 +302,7 @@ export class RealtimeGateway {
     this.removeAttemptListener?.();
     this.removeStageListener?.();
     this.removeAvailabilityListener?.();
+    this.removeNetworkListener?.();
     this.removeRevocationListener();
     clearInterval(this.sessionRecheckTimer);
   }
@@ -318,6 +333,10 @@ export class RealtimeGateway {
   private readonly removeAttemptListener: (() => void) | null;
   private readonly removeStageListener: (() => void) | null;
   private readonly removeAvailabilityListener: () => void;
+  private readonly removeNetworkListener: (() => void) | null;
+  private readonly network: RealtimeGatewayOptions['network'] | null;
+  /** Whether the media engine can reach peers; only downloaded media plays while it can't. */
+  private networkProtected: boolean;
   private removeArtworkListener: (() => void) | null = null;
   private removeArtworkStreamReadyListener: (() => void) | null = null;
 
@@ -503,6 +522,7 @@ export class RealtimeGateway {
       state.clientId = message.clientId;
       clearTimeout(state.authTimer);
       this.send(state, { type: 'ready', v: 1 });
+      this.sendNetwork(state);
       for (const update of this.pieces?.latestFor(state.userId, state.sessionId) ?? [])
         this.sendPieces(state, update);
     } catch {
@@ -554,6 +574,17 @@ export class RealtimeGateway {
       )
         this.sendPieces(client, update);
     }
+  }
+
+  /** Tell every signed-in client when the media engine loses or regains its connection. */
+  private deliverNetwork(isProtected: boolean): void {
+    if (isProtected === this.networkProtected) return;
+    this.networkProtected = isProtected;
+    for (const client of this.clients) if (client.userId) this.sendNetwork(client);
+  }
+
+  private sendNetwork(client: ClientState): void {
+    this.send(client, { type: 'server-network', v: 1, protected: this.networkProtected });
   }
 
   private sendPieces(client: ClientState, update: PlaybackPiecesUpdate): void {
@@ -980,4 +1011,9 @@ export class RealtimeGateway {
   private mediaIdFor(media: MediaIntentRef): number {
     return media.kind === 'episode' ? media.showMediaId : media.mediaId;
   }
+}
+
+/** Only a VPN check that reports the connection unprotected fences the engine off its peers. */
+function isNetworkProtected(status: ServiceInstanceStatus): boolean {
+  return status.vpn !== 'unprotected';
 }

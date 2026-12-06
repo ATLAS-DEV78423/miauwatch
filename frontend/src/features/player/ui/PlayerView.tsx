@@ -11,7 +11,12 @@ import { usePlaybackSource } from '@features/player/hooks/usePlaybackSource';
 import { useSubtitleLanguage } from '@features/player/hooks/useSubtitleLanguage';
 import { useSubtitles } from '@features/player/hooks/useSubtitles';
 import { getAvplay, type PlayerMedia } from '@features/player/lib/avplay-media';
-import { languageOptions, preferredAudioLanguage } from '@features/player/lib/language-options';
+import {
+  isForeignAudio,
+  languageOptions,
+  preferredAudioLanguage,
+  withTrackLanguages,
+} from '@features/player/lib/language-options';
 import { mediaSubtitleKey } from '@features/player/lib/media-subtitles';
 import { languagePreferencesOf, titleLanguages } from '@features/profiles/lib/language-preferences';
 import { reportPlayerEvent } from '@features/realtime/realtime.middleware';
@@ -27,6 +32,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { useSelector } from 'react-redux';
 
 import {
+  getEpisodeLabel,
   getNoSourceMessage,
   getPlaybackStatusMessage,
   getSourceAttemptMessage,
@@ -171,6 +177,15 @@ function PlayerScreen({
     onSessionCreated: audio.resetForSession,
     onTargetLeave: progress.captureLeave,
   };
+  // An untagged track is the original language when the file names no other track with it
+  const audioTracks = withTrackLanguages(audio.audioTracks ?? [], originalLanguage);
+  const subtitleLanguage =
+    mediaLanguage(languages.subtitles) ?? mediaLanguage(navigator.language) ?? 'en';
+  const foreignAudio = isForeignAudio(
+    audioTracks,
+    audio.audioTrackIndex ?? session?.delivery?.defaultAudioTrackIndex,
+    subtitleLanguage
+  );
   const subtitles = useSubtitles({
     session,
     storageKey: subtitleStorageKey,
@@ -183,7 +198,8 @@ function PlayerScreen({
     audioSeek: audio.audioSeek,
     audioTrackIndex: audio.audioTrackIndex,
     preferredLanguage: mediaLanguage(languages.subtitles),
-    autoEnable: languages.autoSubtitles,
+    // Remembered choices for the title win, subtitles turned off included
+    autoEnable: languages.autoSubtitles || foreignAudio,
   });
   const showSubtitleLanguage = useSubtitleLanguage(subtitles);
   const audioSources = useAudioSources(playable);
@@ -351,7 +367,7 @@ function PlayerScreen({
         : getPlaybackStatusMessage(status, title);
   const selectedSubtitle = subtitles.selected;
   const languageChoices = languageOptions({
-    tracks: audio.audioTracks ?? [],
+    tracks: audioTracks,
     preferences: languages,
     originalLanguage,
     deviceLanguage: navigator.language,
@@ -454,7 +470,18 @@ function PlayerScreen({
               }
               videoRef={videoRef}
               preparing={status !== 'ready' && !pictureHeld}
+              title={title}
               onBack={onBack}
+              nextEpisodeLabel={
+                nextEpisode
+                  ? nextEpisode.playable.kind === 'episode'
+                    ? getEpisodeLabel(nextEpisode.playable, nextEpisode.title)
+                    : nextEpisode.title
+                  : undefined
+              }
+              // Unlike the prompt at the end, the header's button leaves this episode unfinished:
+              // its progress stays where it was left
+              onNextEpisode={nextEpisode ? onPlayNext : undefined}
               subtitleSearchPreferences={subtitles.searchPreferences}
               subtitleCues={subtitles.cues}
               subtitleCandidates={subtitles.candidates}
@@ -487,7 +514,7 @@ function PlayerScreen({
               downloadedRanges={source.downloadedRanges}
               durationSeconds={audioDelivery?.durationSeconds}
               pendingPosition={audio.pendingPosition}
-              audioTracks={audio.audioTracks}
+              audioTracks={audioTracks}
               selectedAudioTrackIndex={audio.audioTrackIndex}
               onSelectAudioTrack={audio.selectAudioTrack}
               audioMenu={{

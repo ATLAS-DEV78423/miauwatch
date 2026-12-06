@@ -31,6 +31,12 @@ interface RealtimeState {
   availabilityByPlayable: Record<string, RealtimeSourceAvailability>;
   /** The candidate a starting playback is trying, per playable key. */
   sourceAttempts: Record<string, { position: number; total: number }>;
+  /**
+   * Whether the server's media engine can reach peers (its VPN is up). While it can't, only what
+   * is already downloaded plays, so a failing stream says nothing about its source. Null until
+   * the server first reports it.
+   */
+  serverNetworkProtected: boolean | null;
 }
 
 const initialState: RealtimeState = {
@@ -42,6 +48,7 @@ const initialState: RealtimeState = {
   playbackStages: {},
   availabilityByPlayable: {},
   sourceAttempts: {},
+  serverNetworkProtected: null,
 };
 
 /** Same identity as the backend's playableKey(): `m:<id>` or `e:<show>:<season>:<episode>`. */
@@ -147,8 +154,15 @@ export const realtimeSlice = createSlice({
     playbackStageReceived(state, action: PayloadAction<RealtimePlaybackStage>) {
       state.playbackStages[action.payload.playbackId] = action.payload.stage;
     },
-    resetRealtimeState() {
-      return initialState;
+    serverNetworkChanged(state, action: PayloadAction<boolean>) {
+      state.serverNetworkProtected = action.payload;
+    },
+    /**
+     * A new session starts over, except for the server's connection: it is the same for every
+     * user, so the last status the server confirmed stays until the new connection reports it.
+     */
+    resetRealtimeState(state) {
+      return { ...initialState, serverNetworkProtected: state.serverNetworkProtected };
     },
   },
 });
@@ -156,6 +170,14 @@ export const realtimeSlice = createSlice({
 export const realtimeActions = realtimeSlice.actions;
 
 export const selectRealtimeReady = (state: { realtime: RealtimeState }) => state.realtime.ready;
+
+/** Whether the server can reach peers; assumed so until it reports (only for showing it). */
+export const selectServerNetworkProtected = (state: { realtime: RealtimeState }) =>
+  state.realtime?.serverNetworkProtected ?? true;
+
+/** What the server last reported about reaching peers; null before it has said. */
+export const selectServerNetworkStatus = (state: { realtime: RealtimeState }) =>
+  state.realtime?.serverNetworkProtected ?? null;
 
 export const selectPreparationByMediaId =
   (mediaId: number | undefined) => (state: { realtime: RealtimeState }) =>

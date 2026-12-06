@@ -491,8 +491,14 @@ describe('SeekThumbnailService with mpv', () => {
       for (const id of [1, 2, 3, 4]) {
         const file = { source: { id }, filePath: 'movie.mp4' } as unknown as PlaybackTarget;
         requests.push(outcome(service.thumbnail(file, 10, new AbortController().signal)));
-        // Each one is running, still starting, before the next comes
-        await new Promise(resolve => setTimeout(resolve, 20));
+        // Each one is running, still starting, before the next comes. Waiting for its spawn keeps
+        // mpvs[n] on file n + 1: each opens its input server first, which can finish out of order
+        // under load.
+        const deadline = Date.now() + 150;
+        while (spawn.mock.calls.length < Math.min(id, 3) && Date.now() < deadline) {
+          await new Promise(resolve => setTimeout(resolve, 1));
+        }
+        await new Promise(resolve => setTimeout(resolve, 5));
       }
 
       // Three are busy starting: the fourth file waits instead of interrupting one

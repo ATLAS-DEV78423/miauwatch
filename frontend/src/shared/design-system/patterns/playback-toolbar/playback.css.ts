@@ -1,5 +1,6 @@
 import { style } from '@vanilla-extract/css';
 
+import { thumbSize } from '../../slider/slider.css';
 import { color, duration, easing, fontFamily, space, typeScale } from '../../tokens';
 
 /**
@@ -123,12 +124,25 @@ export const hoverPreview = style({
   zIndex: 1,
 });
 
-/** A downloaded stretch: light grey over the track, under the watched fill. */
+/**
+ * A downloaded stretch: light grey over the track, under the watched fill. The rail it is placed on
+ * stops half a thumb short of each end of the track; a stretch from the file's start or to its end
+ * covers that part too (padding, so the share-based `left` and `width` stay as they are).
+ */
 export const downloaded = style({
   position: 'absolute',
   top: 0,
   bottom: 0,
   backgroundColor: 'rgba(255, 255, 255, 0.55)',
+  // The padding adds to the share-based width
+  boxSizing: 'content-box',
+  selectors: {
+    '&[data-from-start]': {
+      marginLeft: `-${thumbSize / 2}rem`,
+      paddingLeft: `${thumbSize / 2}rem`,
+    },
+    '&[data-to-end]': { paddingRight: `${thumbSize / 2}rem` },
+  },
 });
 
 /** The seek bar's thumb: the brand paw, its pads resting on the track. */

@@ -115,6 +115,8 @@ export function SeekControl({
             <span
               key={range.start}
               className={styles.downloaded}
+              data-from-start={clampShare(range.start) <= 0 || undefined}
+              data-to-end={clampShare(range.end) >= 1 || undefined}
               style={{
                 left: `${clampShare(range.start) * 100}%`,
                 width: `${(clampShare(range.end) - clampShare(range.start)) * 100}%`,

@@ -120,6 +120,11 @@ export function useMediaRoute(route: AppRoute) {
   const nextEpisode = episodeRoute
     ? findNextEpisode(episodeRoute, currentSeason, nextSeasonQuery.currentData)
     : null;
+  // The playing episode's name, once its season loads (the player shows its number until then)
+  const episodeName = episodeRoute
+    ? (currentSeason?.episodes.find(episode => episode.episodeNumber === episodeRoute.episodeNumber)
+        ?.title ?? null)
+    : null;
 
-  return { view, playable, routeQuery, routeMedia, nextEpisode, titleLanguage };
+  return { view, playable, routeQuery, routeMedia, nextEpisode, titleLanguage, episodeName };
 }

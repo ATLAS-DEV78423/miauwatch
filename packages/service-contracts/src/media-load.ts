@@ -99,6 +99,11 @@ export interface PlaybackHealth {
   fileLength: number | null;
   /** Where in the file (0–1) viewers last read past the header and index, if they have. */
   readFraction: number | null;
+  /**
+   * False while the engine is fenced off the network (its VPN is down): every source starves
+   * then, so the stall says nothing about this one. Absent from older engines: protected.
+   */
+  networkProtected?: boolean;
 }
 
 export interface WarmupResult {
