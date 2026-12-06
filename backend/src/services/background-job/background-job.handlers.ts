@@ -8,6 +8,7 @@ import type { MediaService } from '@services/media/media.service';
 import type { MediaLoadClientService } from '@services/media-load/media-load-client.service';
 import type { NotificationService } from '@services/notifications/notification.service';
 import type { PlaybackTargetService } from '@services/playback/playback-target.service';
+import type { WatchOnceCleanupService } from '@services/playback/watch-once-cleanup.service';
 import type { ProgressService } from '@services/progress/progress.service';
 import type { SourceMetadataFileService } from '@services/source';
 import type { SourceService } from '@services/source/source.service';
@@ -36,6 +37,7 @@ export function registerBackgroundJobHandlers({
   mediaLoadClient,
   progressService,
   playbackTargets,
+  watchOnceCleanup,
   securityCleanup,
   worker,
 }: {
@@ -50,6 +52,7 @@ export function registerBackgroundJobHandlers({
   mediaLoadClient: MediaLoadClientService;
   progressService: ProgressService;
   playbackTargets: Pick<PlaybackTargetService, 'forEpisode' | 'forMovie'>;
+  watchOnceCleanup: WatchOnceCleanupService;
   securityCleanup: () => Promise<void>;
   worker: BackgroundJobWorker;
 }): void {
@@ -426,6 +429,11 @@ export function registerBackgroundJobHandlers({
   worker.register('cache.cleanup', {
     concurrency: 1,
     run: () => cacheService.cleanup(),
+  });
+  worker.register('watchOnce.cleanup', {
+    concurrency: 1,
+    leaseMs: 10 * 60 * 1000,
+    run: () => watchOnceCleanup.cleanup(),
   });
   worker.register('security.cleanup', {
     concurrency: 1,

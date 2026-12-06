@@ -23,6 +23,140 @@ const artworkUpdateSchema = z.object({
   heroLogoStatus: artworkStatusSchema,
 }) satisfies z.ZodType<ArtworkUpdate>;
 
+/** The origin a pushed stream may come from: the backend's, resolved for relative API paths. */
+function backendApiUrl(): URL | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return new URL(API_URL, window.location.href);
+  } catch {
+    return null;
+  }
+}
+
+const backendStreamUrlSchema = z.string().refine(value => {
+  const api = backendApiUrl();
+  if (!api) return false;
+  try {
+    const url = new URL(value, api);
+    return (url.protocol === 'http:' || url.protocol === 'https:') && url.origin === api.origin;
+  } catch {
+    return false;
+  }
+});
+
+const playbackTrackSchema = z.object({
+  index: z.number().int(),
+  language: z.string().nullable(),
+  title: z.string().nullable(),
+  codec: z.string().nullable(),
+  channels: z.number().nullable(),
+  isDefault: z.boolean(),
+  copyAudio: z.boolean().optional(),
+  canPlayDirect: z.boolean().optional(),
+  mimeType: z.string().optional(),
+});
+
+const playbackDeliveryDetailsSchema = z.object({
+  mode: z.enum(['audio-transcode', 'direct', 'remux']),
+  transcodeVideo: z.boolean().optional(),
+  videoCodec: z.enum(['h264', 'hevc']).optional(),
+  audioCodec: z.string().nullable(),
+  durationSeconds: z.number().finite().nonnegative(),
+  creditsStartSeconds: z.number().optional(),
+  creditsEndSeconds: z.number().optional(),
+  introStartSeconds: z.number().optional(),
+  introEndSeconds: z.number().optional(),
+  mimeType: z.string(),
+  audioTracks: z.array(playbackTrackSchema).optional(),
+  defaultAudioTrackIndex: z.number().int().optional(),
+}) satisfies z.ZodType<NonNullable<CreatePlaybackSessionResponse['delivery']>>;
+
+const playbackDeliveryFrameSchema = z.object({
+  type: z.literal('playback-delivery'),
+  playbackId: z.string().min(1),
+  update: z.discriminatedUnion('type', [
+    z.object({
+      type: z.literal('delivery'),
+      delivery: playbackDeliveryDetailsSchema,
+      streamUrl: backendStreamUrlSchema,
+    }),
+    z.object({ type: z.literal('recreate'), reason: z.string() }),
+    z.object({ type: z.literal('unprobed') }),
+  ]),
+});
+
+const searchResultSchema = z.object({
+  _type: z.enum(['movie', 'tvshow']),
+  mediaId: z.number().int(),
+  title: z.string(),
+  overview: z.string(),
+  poster: z.string(),
+  backdrop: z.string(),
+  releaseDate: z.string(),
+  rating: z.number(),
+});
+
+const searchDetailSchema = z.object({
+  _type: z.enum(['movie', 'tvshow']),
+  mediaId: z.number().int(),
+  runtime: z.number().optional(),
+  seasonCount: z.number().optional(),
+  logo: z.string().optional(),
+});
+
+const searchGenreSchema = z.object({ key: z.string(), name: z.string() });
+
+const searchRecentSchema = z.object({
+  kind: z.enum(['genre', 'query']),
+  query: z.string(),
+  label: z.string(),
+  searchedAt: z.string(),
+});
+
+const searchErrorSchema = z
+  .object({
+    success: z.literal(false),
+    status: z.number(),
+    code: z.string(),
+    error: z.string(),
+    message: z.string(),
+    errorId: z.string(),
+  })
+  // Optional explanations are rendered as-is; keep them rather than strip them.
+  .passthrough();
+
+const searchServerMessageSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('search-results'),
+    requestId: z.number(),
+    page: z.number(),
+    totalPages: z.number(),
+    totalResults: z.number(),
+    results: z.array(searchResultSchema),
+  }),
+  z.object({
+    type: z.literal('search-details'),
+    requestId: z.number(),
+    items: z.array(searchDetailSchema),
+  }),
+  z.object({
+    type: z.literal('search-error'),
+    requestId: z.number(),
+    message: z.enum(['rate-limited', 'search-failed']),
+    error: searchErrorSchema.optional(),
+  }),
+  z.object({
+    type: z.literal('search-genres'),
+    items: z.array(searchGenreSchema),
+    language: z.string().optional(),
+  }),
+  z.object({
+    type: z.literal('search-recents'),
+    items: z.array(searchRecentSchema),
+    language: z.string().optional(),
+  }),
+]) satisfies z.ZodType<SearchServerMessage>;
+
 const MAP_COALESCE_MS = 50;
 const ARTWORK_BATCH_SIZE = 50;
 const MAX_ARTWORK_SUBSCRIPTIONS = 5_000;
@@ -327,10 +461,12 @@ export class RealtimeClient {
       )
         this.onStatus(message);
       if (isArtworkUpdate(message)) this.onArtworkUpdate?.(message);
-      if (isPlaybackDelivery(message)) this.onPlaybackDelivery?.(message);
+      const delivery = parsePlaybackDelivery(message);
+      if (delivery) this.onPlaybackDelivery?.(delivery);
       if (isPlaybackPieces(message)) this.onPlaybackPieces?.(message);
       if (isPlaybackStage(message)) this.onPlaybackStage?.(message);
-      if (isSearchMessage(message)) this.onSearch?.(message);
+      const search = parseSearchMessage(message);
+      if (search) this.onSearch?.(search);
       if (isSourceMessage(message)) this.onSource?.(message);
       if (isReady(message)) {
         this.ready = true;
@@ -466,16 +602,10 @@ function isSourceMessage(value: unknown): value is RealtimeSourceMessage {
   );
 }
 
-function isPlaybackDelivery(value: unknown): value is RealtimePlaybackDelivery {
-  if (typeof value !== 'object' || value === null) return false;
-  const candidate = value as Partial<RealtimePlaybackDelivery>;
-  return (
-    candidate.type === 'playback-delivery' &&
-    typeof candidate.playbackId === 'string' &&
-    (candidate.update?.type === 'delivery' ||
-      candidate.update?.type === 'recreate' ||
-      candidate.update?.type === 'unprobed')
-  );
+/** Only fully validated frames reach the player; a bad stream URL is dropped like a bad shape. */
+function parsePlaybackDelivery(value: unknown): RealtimePlaybackDelivery | null {
+  const result = playbackDeliveryFrameSchema.safeParse(value);
+  return result.success ? result.data : null;
 }
 
 function isPlaybackPieces(value: unknown): value is RealtimePlaybackPieces {
@@ -507,21 +637,10 @@ function isPlaybackStage(value: unknown): value is RealtimePlaybackStage {
   );
 }
 
-const SEARCH_MESSAGE_TYPES = new Set([
-  'search-results',
-  'search-details',
-  'search-error',
-  'search-genres',
-  'search-recents',
-]);
-
-function isSearchMessage(value: unknown): value is SearchServerMessage {
-  if (typeof value !== 'object' || value === null) return false;
-  const candidate = value as Record<string, unknown>;
-  if (!SEARCH_MESSAGE_TYPES.has(candidate['type'] as string)) return false;
-  return candidate['type'] === 'search-recents' || candidate['type'] === 'search-genres'
-    ? Array.isArray(candidate['items'])
-    : typeof candidate['requestId'] === 'number';
+/** Search replies are dispatched only when every field the UI reads is present and typed. */
+function parseSearchMessage(value: unknown): SearchServerMessage | null {
+  const result = searchServerMessageSchema.safeParse(value);
+  return result.success ? result.data : null;
 }
 
 function isArtworkUpdate(value: unknown): value is ArtworkUpdate {

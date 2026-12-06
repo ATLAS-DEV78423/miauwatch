@@ -27,6 +27,8 @@ export interface BackgroundJobPayloads {
     mediaId: number;
   };
   'cache.cleanup': Record<string, never>;
+  /** Reclaim watch-once files left pending by completion or abandoned by all viewers. */
+  'watchOnce.cleanup': Record<string, never>;
   /** Delete expired auth rows and audit logs past retention. */
   'security.cleanup': Record<string, never>;
 }
@@ -64,6 +66,8 @@ export const BACKGROUND_JOB_QUEUES: Record<BackgroundJobName, string> = {
   'watchlist.tv.acquire': 'miauflix-watchlist-downloads',
   'watchlist.sync': 'miauflix-watchlist-sync',
   'cache.cleanup': 'miauflix-maintenance',
+  // Own queue: a sweep must not overlap itself and race release()/deleteByIds().
+  'watchOnce.cleanup': 'miauflix-watch-once-cleanup',
   'security.cleanup': 'miauflix-maintenance',
   'catalog.movie-changes.scan': 'miauflix-catalog-movie-changes',
   'catalog.show-changes.scan': 'miauflix-catalog-show-changes',

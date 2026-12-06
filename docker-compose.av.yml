@@ -1,0 +1,32 @@
+# ClamAV (https://www.clamav.net) scans watch-once downloads before they play.
+# Usage: add it to COMPOSE_FILE in .env, e.g.
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.av.yml
+# Without it no scanner is configured and watch-once relies on its extension and ffprobe checks.
+# Guide: docs/setup/docker-setup.md#antivirus-scanning-watch-once
+
+services:
+  clamav:
+    # Debian tag is multi-arch (amd64 + arm64); clamav/clamav:stable is amd64-only.
+    image: clamav/clamav-debian:stable
+    environment:
+      # clamd caps size directives at 4 GB and streams at 2 GB; watch-once rejects bigger files
+      # unless WATCH_ONCE_AV_SKIP_OVERSIZE or WATCH_ONCE_AV_PROBE_ONLY is set.
+      CLAMD_CONF_StreamMaxLength: '2000000000'
+      CLAMD_CONF_MaxFileSize: '2000000000'
+      CLAMD_CONF_MaxScanSize: '2000000000'
+      # Report skipped oversize files as an alert instead of silently calling them clean.
+      CLAMD_CONF_AlertExceedsMax: 'yes'
+    volumes:
+      - clamav_data:/var/lib/clamav
+    restart: unless-stopped
+
+  miauwatch:
+    environment:
+      # Respects a CLAMAV_HOST from .env, so a host running elsewhere can win over this service.
+      CLAMAV_HOST: ${CLAMAV_HOST:-clamav}
+    depends_on:
+      clamav:
+        condition: service_started
+
+volumes:
+  clamav_data: # ClamAV signature database, so restarts don't re-download it

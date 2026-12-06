@@ -172,6 +172,24 @@ ENABLE_FRONTEND=true
 - **ENABLE_FRONTEND**: Whether to serve the frontend interface
 - **CSP_IMAGE_ORIGINS**: Extra origins the web app may load artwork from, besides `https://image.tmdb.org` (comma-separated origins, e.g. `https://images.example.com`; default: none). The Content Security Policy blocks images from any other host, so set this when the catalog serves TMDB images from a mirror. Entries that are not a bare origin are ignored
 
+#### ClamAV scanning (Optional)
+
+These settings are only needed when watch-once should scan downloads. Without `CLAMAV_HOST` no scan runs and watch-once relies on its extension and ffprobe checks; [`docker-compose.av.yml`](../../docker-compose.av.yml) sets it for you.
+
+```bash
+CLAMAV_HOST=clamav
+CLAMAV_PORT=3310
+CLAMAV_SCAN_TIMEOUT_MS=120000
+WATCH_ONCE_AV_SKIP_OVERSIZE=false
+WATCH_ONCE_AV_PROBE_ONLY=false
+```
+
+- **CLAMAV_HOST**: ClamAV server hostname (default: none, so no scan runs; `clamav` is the Compose service name)
+- **CLAMAV_PORT**: ClamAV server port (default: `3310`; 1–65535)
+- **CLAMAV_SCAN_TIMEOUT_MS**: Timeout for one scan in milliseconds (default: `120000`; minimum `1000`)
+- **WATCH_ONCE_AV_SKIP_OVERSIZE**: Play files above clamd's 2 GB scan limit without scanning, after the extension and ffprobe checks, instead of skipping them (default: `false`). Only used when `CLAMAV_HOST` is set
+- **WATCH_ONCE_AV_PROBE_ONLY**: Never run ClamAV; only a complete file that passes ffprobe plays (default: `false`). Only used when `CLAMAV_HOST` is set
+
 #### Security & Performance
 
 ```bash

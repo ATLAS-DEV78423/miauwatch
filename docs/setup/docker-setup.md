@@ -27,14 +27,15 @@ On first boot the `miauwatch` logs show `Starting in degraded mode`: that's expe
 
 Every deployment starts from `docker-compose.yml`, and each feature is one more file on top of it. Download the ones you want next to `docker-compose.yml` and list them all in `COMPOSE_FILE` in a `.env` file in the same folder, so plain `docker compose` commands use them together (on Windows, separate them with `;` instead of `:`). `docker-compose.yml` must come first, because later files override earlier ones (listed after `docker-compose.https.yml`, it would turn the unauthenticated admin setup back on); the feature files can follow in any order.
 
-| File                                                                       | Adds                                                                                                  |
-| -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| [`docker-compose.vpn.yml`](../../docker-compose.vpn.yml)                   | NordVPN for source search and torrents, see [Using a VPN](#using-a-vpn)                               |
-| [`docker-compose.all-in-one.yml`](../../docker-compose.all-in-one.yml)     | Every service in one container, see [One container for all services](#one-container-for-all-services) |
-| [`docker-compose.https.yml`](../../docker-compose.https.yml)               | HTTPS for your domain with Caddy, see [HTTPS with a domain](#https-with-a-domain)                     |
-| [`docker-compose.flaresolverr.yml`](../../docker-compose.flaresolverr.yml) | [FlareSolverr](flaresolverr.md) for sources behind Cloudflare                                         |
-| [`docker-compose.tracing.yml`](../../docker-compose.tracing.yml)           | [Tracing](../development/tracing.md) to Jaeger, UI on `localhost:16686`                               |
-| [`docker-compose.build.yml`](../../docker-compose.build.yml)               | Builds the images from a clone, see [Building from source](#building-from-source)                     |
+| File                                                                       | Adds                                                                                                                |
+| -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| [`docker-compose.vpn.yml`](../../docker-compose.vpn.yml)                   | NordVPN for source search and torrents, see [Using a VPN](#using-a-vpn)                                             |
+| [`docker-compose.all-in-one.yml`](../../docker-compose.all-in-one.yml)     | Every service in one container, see [One container for all services](#one-container-for-all-services)               |
+| [`docker-compose.https.yml`](../../docker-compose.https.yml)               | HTTPS for your domain with Caddy, see [HTTPS with a domain](#https-with-a-domain)                                   |
+| [`docker-compose.flaresolverr.yml`](../../docker-compose.flaresolverr.yml) | [FlareSolverr](flaresolverr.md) for sources behind Cloudflare                                                       |
+| [`docker-compose.av.yml`](../../docker-compose.av.yml)                     | [ClamAV](https://www.clamav.net) for watch-once downloads, see [Antivirus scanning](#antivirus-scanning-watch-once) |
+| [`docker-compose.tracing.yml`](../../docker-compose.tracing.yml)           | [Tracing](../development/tracing.md) to Jaeger, UI on `localhost:16686`                                             |
+| [`docker-compose.build.yml`](../../docker-compose.build.yml)               | Builds the images from a clone, see [Building from source](#building-from-source)                                   |
 
 For example, a VPS behind HTTPS and the VPN, with FlareSolverr:
 
@@ -179,6 +180,27 @@ COMPOSE_FILE=docker-compose.yml:docker-compose.all-in-one.yml
 
 It uses the same data volume, so you can switch either way and run `docker compose up -d --remove-orphans`. Don't combine it with `docker-compose.vpn.yml`: source search and media load would leave the VPN, and their VPN checks would stop them.
 
+### Antivirus scanning (watch-once)
+
+[`docker-compose.av.yml`](../../docker-compose.av.yml) adds [ClamAV](https://www.clamav.net) and points the backend at it, the same way `docker-compose.flaresolverr.yml` adds FlareSolverr. Add it to `COMPOSE_FILE` in `.env`:
+
+```bash
+COMPOSE_FILE=docker-compose.yml:docker-compose.av.yml
+```
+
+If you previously enabled the scanner with `COMPOSE_PROFILES=av`, replace that with the `COMPOSE_FILE` line above: the `clamav` service now lives in `docker-compose.av.yml`.
+
+Restart the stack with `docker compose up -d`, then wait for the first signature update to finish before playing a watch-once title (`docker compose logs clamav` shows the download). Signatures are kept in the `clamav_data` volume, so later restarts don't fetch them again.
+
+Without that file no scanner is configured: `CLAMAV_HOST` is unset and watch-once relies on its extension and ffprobe checks on the complete file. With the scanner configured, playback **fails closed** if it is unreachable or a scan times out: Miauwatch does not play the file, avoids that source and tries another one, and keeps the file. A file ClamAV reports as infected is deleted and the source is skipped.
+
+clamd streams at most 2 GB per file, so larger files are skipped by default. Two settings change that, and both only apply while a scanner is configured:
+
+- **`WATCH_ONCE_AV_SKIP_OVERSIZE=true`** plays files above 2 GB without a scan, after the extension and ffprobe checks.
+- **`WATCH_ONCE_AV_PROBE_ONLY=true`** never runs ClamAV; only a complete file that passes ffprobe plays.
+
+See [Watch-once downloads](../features/watching.md#watch-once-downloads).
+
 ## Building From Source
 
 `docker-compose.build.yml` builds the `miauwatch`, `miauwatch-catalog-services`, `miauwatch-sources` and `miauwatch-media-load` images (and `miauwatch-services` with `docker-compose.all-in-one.yml`) from a clone of the repository instead of pulling them. Everything else works as with the prebuilt images, including the other files in [Combining compose files](#combining-compose-files).
@@ -246,6 +268,7 @@ services:
 - **vpn** (`docker-compose.vpn.yml`): [gluetun](https://github.com/qdm12/gluetun) connected to NordVPN; `miauwatch-sources`, `miauwatch-media-load` and FlareSolverr share its network
 - **caddy** (`docker-compose.https.yml`): HTTPS reverse proxy with automatic Let's Encrypt certificates
 - **flaresolverr** (`docker-compose.flaresolverr.yml`): Cloudflare bypass proxy for protected content sources, see the [FlareSolverr Configuration Guide](flaresolverr.md)
+- **clamav** (`docker-compose.av.yml`): Scans watch-once downloads, see [Antivirus scanning (watch-once)](#antivirus-scanning-watch-once)
 - **jaeger** (`docker-compose.tracing.yml`): Collects OpenTelemetry traces, see [Tracing](../development/tracing.md)
 
 ### Health checks and automatic restarts

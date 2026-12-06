@@ -5,12 +5,14 @@ import type { RemuxStatus } from '@miauwatch/service-contracts';
 import { type Quality, VideoCodec } from '@miauwatch/source-metadata-extractor';
 
 import type { Database } from '@database/database';
+import type { ContentSource } from '@entities/content-source.entity';
 import type { PlaybackGrant } from '@entities/playback-grant.entity';
 import type { ConfigService } from '@mytypes/configuration';
 import type { PlayableRef } from '@mytypes/playable.types';
 import type { ContentSourceRepository } from '@repositories/content-source.repository';
 import type { PlaybackGrantRepository } from '@repositories/playback-grant.repository';
 import type { ProgressRepository } from '@repositories/progress.repository';
+import type { UserRepository } from '@repositories/user.repository';
 import type { MediaLoadClientService } from '@services/media-load/media-load-client.service';
 import type { PlaybackTarget } from '@services/playback/playback-target';
 import type {
@@ -32,6 +34,7 @@ import {
   type PlaybackDelivery,
   type ProbeResult,
 } from './audio-playback.service';
+import { ClamAvUnavailableError } from './clamav.service';
 import { namedStandIn, standsIn, type VideoSize } from './conversion-alternatives';
 import { assessSwarm, type SwarmSample } from './swarm-health';
 import {
@@ -43,6 +46,13 @@ import {
   type RemuxRequest,
   type TvRemuxService,
 } from './tv-remux.service';
+import {
+  MAX_CLAMAV_SCAN_BYTES,
+  WatchOnceRejectedError,
+  type WatchOnceService,
+  WatchOnceSizeRejectedError,
+  WatchOnceTimeoutError,
+} from './watch-once.service';
 
 /** How often live sessions' sources are sampled. */
 const HEALTH_SAMPLE_MS = 1_000;
@@ -242,6 +252,8 @@ export interface PlaybackSessionServiceOptions {
   progress?: Pick<ProgressRepository, 'findByKey'>;
   playedSources?: Pick<ContentSourceRepository, 'recordPlayed'>;
   remux?: Pick<TvRemuxService, 'existing' | 'onChange' | 'request' | 'status' | 'usable'>;
+  watchOnce?: WatchOnceService;
+  users?: Pick<UserRepository, 'findWatchOnceById'>;
 }
 
 export class PlaybackSessionService {
@@ -274,6 +286,8 @@ export class PlaybackSessionService {
     TvRemuxService,
     'existing' | 'onChange' | 'request' | 'status' | 'usable'
   >;
+  private readonly watchOnce?: WatchOnceService;
+  private readonly users?: Pick<UserRepository, 'findWatchOnceById'>;
 
   constructor({
     db,
@@ -287,6 +301,8 @@ export class PlaybackSessionService {
     progress,
     playedSources,
     remux,
+    watchOnce,
+    users,
   }: PlaybackSessionServiceOptions) {
     this.preparation = preparation;
     this.warmup = warmup;
@@ -297,6 +313,8 @@ export class PlaybackSessionService {
     this.progress = progress;
     this.playedSources = playedSources;
     this.remux = remux;
+    this.watchOnce = watchOnce;
+    this.users = users;
     this.grants = db.getPlaybackGrantRepository();
     this.ttlMs = config.getOrThrow('STREAM_TOKEN_EXPIRATION');
     sourceHealth?.onFailed(sourceId => this.failOver(sourceId));
@@ -335,15 +353,28 @@ export class PlaybackSessionService {
       sessionId?: string;
     } = {}
   ): Promise<PlaybackSession | null> {
+    // Prefetches never download or download-verify a file, so watch-once does not apply to them.
+    const user = options.deferDownload ? undefined : await this.users?.findWatchOnceById(userId);
+    const watchOnce = user?.watchOnce === true ? this.watchOnce : undefined;
+    const watchOwner = this.watchOwnerKey(userId, playable);
     // Warm where the player will resume, as the details warmup did, not over it from the start.
     const resumeFraction = options.deferDownload
       ? undefined
       : await findResumeFraction(this.progress, userId, playable);
     let lastAttempt: SourceAttempt | undefined;
+    const avoidSourceIds = [...(options.avoidSourceIds ?? [])];
+    // With the antivirus scan on, a file over its ceiling can never be admitted. Sources are not
+    // sorted by size, so filter the oversized ones out up front: otherwise the three source
+    // attempts a session gets can all land on files the scan will reject. A movie's torrent size
+    // is its file size; a season pack's is not, so leave episodes to the per-file check.
+    const acceptSource =
+      watchOnce?.avScanActive && playable.kind === 'movie'
+        ? (source: ContentSource) => source.size <= MAX_CLAMAV_SCAN_BYTES
+        : undefined;
     // `sourceId` pins a source validated as a stand-in, which the plain ranking may not pick.
     const prepare = (
       allowHevc: boolean,
-      avoid: readonly number[] = options.avoidSourceIds ?? [],
+      avoid: readonly number[] = avoidSourceIds,
       sourceId = options.sourceId
     ) =>
       this.preparation.prepare(playable, {
@@ -351,6 +382,7 @@ export class PlaybackSessionService {
         ...(resumeFraction ? { resumeFraction } : {}),
         ...(avoid.length ? { avoidSourceIds: avoid } : {}),
         ...(sourceId ? { sourceId } : {}),
+        ...(acceptSource ? { acceptSource } : {}),
         preferences: { ...preferences, allowHevc, decodesHevc },
         workClass: 'interactive',
         ownerKey: this.playableKey(playable),
@@ -364,12 +396,112 @@ export class PlaybackSessionService {
     const decodesHevc =
       preferences.allowHevc || preferences.supportedMseVideoCodecs?.includes('hevc') === true;
     let allowHevc = decodesHevc || (this.audioPlaybackService?.canConvertHevc?.() ?? false);
+    let verifiedTarget: PlaybackTarget | undefined;
+    /**
+     * Watch-once never serves bytes from an unverified file. Every target chosen for a session
+     * passes here, including replacements picked by the audio-fallback/switch paths below.
+     */
+    const admit = async (result: Awaited<ReturnType<typeof prepare>>, hevc: boolean) => {
+      // A previous admission claimed a source that is now being replaced (HEVC/audio fallback).
+      // That claim never becomes a grant, so retire it before switching or it pins storage
+      // forever. A same-target re-admission keeps the claim it already holds.
+      if (verifiedTarget && !sameTarget(verifiedTarget, result.target))
+        await watchOnce?.releaseClaim(verifiedTarget, watchOwner);
+      verifiedTarget = undefined;
+      if (!watchOnce) return result;
+      for (let failures = 0; ; ) {
+        if (!result.target) {
+          // No file resolved to verify: fail closed instead of serving unverified bytes later.
+          throw new PlaybackUnavailableError('not_found');
+        }
+        try {
+          // Before claiming: an oversized file can never pass the scan, so download nothing.
+          await watchOnce.checkSize(result.target);
+          await watchOnce.claim(result.target, watchOwner);
+          await watchOnce.verify(result.target);
+          verifiedTarget = result.target;
+          return result;
+        } catch (error) {
+          if (error instanceof WatchOnceSizeRejectedError) {
+            // Storage is shared with other profiles: skip the source instead of deleting it. The
+            // pre-claim check usually throws before claiming, but the post-claim re-check can too.
+            const skippedId = result.source?.id;
+            if (skippedId === undefined) throw new PlaybackUnavailableError('not_found');
+            if (result.target) await watchOnce.releaseClaim(result.target, watchOwner);
+            logger.info(
+              'PlaybackSessionService',
+              `Source ${skippedId} is larger than the antivirus scan limit; skipping it`
+            );
+            if (!avoidSourceIds.includes(skippedId)) avoidSourceIds.push(skippedId);
+            if (++failures >= 3) throw new PlaybackUnavailableError('not_found');
+            result = await prepare(hevc);
+            if (result.exhausted) throw new PlaybackUnavailableError('exhausted');
+            if (result.noRoom) throw new PlaybackUnavailableError('insufficient_storage');
+            continue;
+          }
+          if (error instanceof ClamAvUnavailableError) {
+            // A scanner outage is infrastructure: keep the file, skip the source, never delete it.
+            // The watched claim never expires, so drop it or this source pins storage forever.
+            const failedId = result.source?.id;
+            if (failedId === undefined || !result.target)
+              throw new PlaybackUnavailableError('not_found');
+            await watchOnce.releaseClaim(result.target, watchOwner);
+            logger.warn(
+              'PlaybackSessionService',
+              `ClamAV scan of source ${failedId} failed: ${error.message}`
+            );
+            if (!avoidSourceIds.includes(failedId)) avoidSourceIds.push(failedId);
+            if (++failures >= 3) throw new PlaybackUnavailableError('not_found');
+            result = await prepare(hevc);
+            if (result.exhausted) throw new PlaybackUnavailableError('exhausted');
+            if (result.noRoom) throw new PlaybackUnavailableError('insufficient_storage');
+            continue;
+          }
+          if (error instanceof WatchOnceTimeoutError) {
+            // A download timeout only means the swarm is slow: the file may be fine and another
+            // profile may be watching it, so keep it and skip the source instead of deleting it.
+            const timedOutId = result.source?.id;
+            if (timedOutId === undefined || !result.target)
+              throw new PlaybackUnavailableError('not_found');
+            await watchOnce.releaseClaim(result.target, watchOwner);
+            logger.warn(
+              'PlaybackSessionService',
+              `Download of source ${timedOutId} timed out; skipping it`
+            );
+            if (!avoidSourceIds.includes(timedOutId)) avoidSourceIds.push(timedOutId);
+            if (++failures >= 3) throw new PlaybackUnavailableError('not_found');
+            result = await prepare(hevc);
+            if (result.exhausted) throw new PlaybackUnavailableError('exhausted');
+            if (result.noRoom) throw new PlaybackUnavailableError('insufficient_storage');
+            continue;
+          }
+          // Infrastructure failures are not rejections: they must not delete an in-flight file.
+          if (!(error instanceof WatchOnceRejectedError)) {
+            // Any other error (e.g. media-load unreachable during the isFileComplete poll) must
+            // drop the claim we took, or the non-expiring `watched` claim pins storage forever and
+            // `inFlight` blocks the sweep until a restart.
+            if (result.target) await watchOnce.releaseClaim(result.target, watchOwner);
+            throw error;
+          }
+          if (!result.source) throw new PlaybackUnavailableError('not_found');
+          const rejectedId = result.source.id;
+          watchOnce.claimSettled(result.target, watchOwner);
+          await watchOnce.release(rejectedId);
+          if (!avoidSourceIds.includes(rejectedId)) avoidSourceIds.push(rejectedId);
+          if (++failures >= 3) throw new PlaybackUnavailableError('not_found');
+          result = await prepare(hevc);
+          if (result.exhausted) throw new PlaybackUnavailableError('exhausted');
+          if (result.noRoom) throw new PlaybackUnavailableError('insufficient_storage');
+        }
+      }
+    };
     let prepared = await prepare(allowHevc);
     if (prepared.exhausted) throw new PlaybackUnavailableError('exhausted');
     if (prepared.noRoom) throw new PlaybackUnavailableError('insufficient_storage');
     if (!prepared.source) return null;
+    prepared = await admit(prepared, allowHevc);
     // Each viewer keeps what they started watching; another viewer's claim is independent.
-    const ownerKey = this.watchOwnerKey(userId, playable);
+    const ownerKey = watchOwner;
     if (prepared.target && (prepared.state === 'ready' || prepared.state === 'warming')) {
       await this.warmup?.promote(prepared.target, this.playableKey(playable), ownerKey);
     }
@@ -397,7 +529,7 @@ export class PlaybackSessionService {
             const fallback = await prepare(false);
             if (fallback.source) {
               allowHevc = false;
-              prepared = fallback;
+              prepared = await admit(fallback, false);
               if (prepared.target && prepared.state !== 'cold') {
                 await this.warmup?.promote(prepared.target, this.playableKey(playable), ownerKey);
               }
@@ -411,7 +543,7 @@ export class PlaybackSessionService {
               ? await this.conversionFreeCandidate(
                   playable,
                   { ...preferences, allowHevc },
-                  [...(options.avoidSourceIds ?? []), source.id],
+                  [...avoidSourceIds, source.id],
                   'interactive',
                   { source, avoid: 'video', decodesHevc, target: prepared.target ?? undefined }
                 )
@@ -424,7 +556,7 @@ export class PlaybackSessionService {
               'PlaybackSessionService',
               `Source ${source.id} cannot be converted now; playing source ${switched.source.id} instead`
             );
-            prepared = switched;
+            prepared = await admit(switched, allowHevc);
             if (prepared.target && prepared.state !== 'cold')
               await this.warmup?.promote(prepared.target, this.playableKey(playable), ownerKey);
             continue;
@@ -469,7 +601,7 @@ export class PlaybackSessionService {
       const alternative = await this.conversionFreeCandidate(
         playable,
         { ...preferences, allowHevc },
-        [...(options.avoidSourceIds ?? []), converting],
+        [...avoidSourceIds, converting],
         'interactive',
         {
           source: prepared.source,
@@ -484,18 +616,19 @@ export class PlaybackSessionService {
       const switched =
         alternative && (await prepare(allowHevc, alternative.avoided, alternative.sourceId));
       if (switched && switched.source?.id === alternative.sourceId && switched.target) {
+        prepared = await admit(switched, allowHevc);
         logger.info(
           'PlaybackSessionService',
           `Source ${converting} needs ${avoid === 'video' ? 'video' : 'audio'} conversion; playing source ${alternative.sourceId} instead`
         );
-        prepared = switched;
+        const target = prepared.target!;
         if (prepared.state === 'ready' || prepared.state === 'warming')
-          await this.warmup?.promote(switched.target, this.playableKey(playable), ownerKey);
+          await this.warmup?.promote(target, this.playableKey(playable), ownerKey);
         const known = await this.audioPlaybackService
-          .knownDelivery(switched.target, preferences)
+          .knownDelivery(target, preferences)
           .catch(() => null);
         delivery = known ?? undefined;
-        pendingTarget = known ? undefined : switched.target;
+        pendingTarget = known ? undefined : target;
       } else if (
         released &&
         prepared.target &&
@@ -528,7 +661,10 @@ export class PlaybackSessionService {
       playableKind: playable.kind,
       playableKey: this.playableKey(playable),
       expiresAt,
+      watchOnce: verifiedTarget !== undefined && verifiedTarget === prepared.target,
+      matchKind: prepared.target?.matchKind ?? 'single',
     });
+    if (verifiedTarget) watchOnce?.claimSettled(verifiedTarget, watchOwner);
 
     const playbackId = randomBytes(16).toString('hex');
     this.rememberSession(playbackId, {
@@ -1230,6 +1366,15 @@ function remuxFits(
 function videoSize(probe: ProbeResult | null | undefined): VideoSize | null {
   const video = probe?.streams?.find(stream => stream.codec_type === 'video');
   return video ? { width: video.width, height: video.height } : null;
+}
+
+/** Whether two resolved targets are the same file on the same source. */
+function sameTarget(
+  left: PlaybackTarget | null | undefined,
+  right: PlaybackTarget | null | undefined
+): boolean {
+  if (left == null || right == null) return false;
+  return left.source.id === right.source.id && left.filePath === right.filePath;
 }
 
 /** `promise`, or a rejection once `deadline` (a time) has passed. */

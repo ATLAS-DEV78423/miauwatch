@@ -90,6 +90,7 @@ const setupTest = () => {
     mediaLoadClient: downloadService as never,
     progressService: progressService as never,
     playbackTargets,
+    watchOnceCleanup: { cleanup: jest.fn() } as never,
     notificationService,
     worker,
   });

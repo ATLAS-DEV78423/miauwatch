@@ -365,7 +365,7 @@ integration('audio conversion with a seekable, delayed range reader', () => {
           new Date(Date.now() + 60_000),
           new AbortController().signal
         )
-      ).rejects.toThrow('outside the movie');
+      ).rejects.toThrow('outside the selected video');
     } finally {
       await service.close();
     }
