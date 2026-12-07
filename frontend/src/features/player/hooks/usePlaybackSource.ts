@@ -13,6 +13,7 @@ import type {
 import { t } from '@shared/i18n';
 import {
   realtimeActions,
+  selectPlaybackAudioFound,
   selectPlaybackDelivered,
   selectPlaybackDelivery,
   selectPlaybackPieces,
@@ -94,6 +95,7 @@ export function usePlaybackSource({
   const deliveryUpdate = useSelector(selectPlaybackDelivery(createdSession?.playbackId));
   const downloadedRanges = useSelector(selectPlaybackPieces(createdSession?.playbackId));
   const streamStage = useSelector(selectPlaybackStage(createdSession?.playbackId));
+  const audioFound = useSelector(selectPlaybackAudioFound(createdSession?.playbackId));
   // Only a delivery changes the session: a `recreate` must not restart what is playing, nor undo
   // the delivery that came before it.
   const deliveredUpdate =
@@ -492,6 +494,8 @@ export function usePlaybackSource({
       !!createdSession &&
       createdSession.playbackId !== heldPlaybackId,
     deliveryUpdate,
+    /** Another source has audio in the viewer's language, which this session's lacks. */
+    audioFound,
     downloadedRanges,
     /** The realtime source attempt, else the one the session was created with. */
     sourceAttempt: pushedAttempt ?? session?.sourceAttempt ?? null,

@@ -21,14 +21,13 @@ export const createSubtitleRoutes = ({
       zValidator('json', subtitleSearchRequestSchema),
       async c => {
         const session = c.get('sessionInfo');
-        const { streamingKey, language, hearingImpaired, refresh, localOnly } = c.req.valid('json');
+        const { streamingKey, language, refresh, localOnly } = c.req.valid('json');
         try {
           return c.json(
             await subtitlesService.search(
               streamingKey,
               session.user.id,
               language,
-              hearingImpaired,
               refresh,
               localOnly
             )

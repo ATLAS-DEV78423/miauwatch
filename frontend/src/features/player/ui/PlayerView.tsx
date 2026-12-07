@@ -24,7 +24,7 @@ import type { PlayableRef } from '@miauwatch/backend';
 import { builtForTizen } from '@shared/config/constants';
 import { Button } from '@shared/design-system';
 import { useKeyboardNavigation } from '@shared/hooks/useKeyboardNavigation';
-import { mediaLanguage } from '@shared/i18n';
+import { languageName, mediaLanguage } from '@shared/i18n';
 import { useT } from '@shared/i18n';
 import { FocusScope, NavigationProvider, useNavigation } from '@shared/navigation';
 import { selectCurrentUser } from '@store/slices/auth';
@@ -140,15 +140,22 @@ function PlayerScreen({
   // Call order matters: each hook's effects run in this order, and later ones rely on it
   // (the session request resets resume state before the direct stream resumes, and converted
   // audio starts before a delivery update reads the element's position).
+  const audioLanguage = preferredAudioLanguage(languages, originalLanguage);
   const source = usePlaybackSource({
     playable,
     title,
     avplay: !!avplay,
     subtitleKey: subtitleStorageKey,
-    audioLanguage: preferredAudioLanguage(languages, originalLanguage),
+    audioLanguage,
     audioLanguageKnown: titleLanguage !== null || !titleLanguageLoading,
   });
   const { session, status, error } = source;
+  /** The playback whose offer of a source with the viewer's audio was turned down. */
+  const [audioOfferDismissed, setAudioOfferDismissed] = useState<string | null>(null);
+  const audioOffer =
+    source.audioFound && session && audioOfferDismissed !== session.playbackId
+      ? source.audioFound
+      : null;
   const [requestAvailability, availabilityRequest] = useRequestAvailabilityMutation();
   const resume = useResumePoint(playable);
   const audio = useAudioDelivery({
@@ -208,6 +215,7 @@ function PlayerScreen({
     nextEpisode,
     session,
     avplay: !!avplay,
+    audioLanguage,
     videoRef,
     seekTo: audio.seekTo,
     completeOnce: progress.completeOnce,
@@ -407,22 +415,7 @@ function PlayerScreen({
                 autoPlay={!audioDelivery && !holdingPicture}
                 playsInline
                 {...(holdingPicture ? {} : mediaEvents)}
-              >
-                {selectedSubtitle && subtitles.url && (
-                  <track
-                    key={`${selectedSubtitle.id}:${selectedSubtitle.provider === 'embedded' ? subtitles.subtitleWindow : 0}`}
-                    ref={node => {
-                      subtitles.trackRef.current = node;
-                      if (node) node.track.mode = 'hidden';
-                    }}
-                    kind="subtitles"
-                    srcLang={selectedSubtitle.language}
-                    label={`${selectedSubtitle.languageLabel}${selectedSubtitle.hearingImpaired ? ' (SDH)' : ''}`}
-                    src={subtitles.url}
-                    default
-                  />
-                )}
-              </video>
+              />
             )}
             {!playsInAvplay && selectedSubtitle && subtitles.nativeCaption && (
               <SubtitleCaption
@@ -454,6 +447,28 @@ function PlayerScreen({
                       </Button>
                     </PlayerPrompt>
                   )}
+                  {audioOffer &&
+                    session &&
+                    prompts.skipCountdown === null &&
+                    prompts.nextCountdown === null && (
+                      <PlayerPrompt layout="group" label={t('player.audioFound')}>
+                        <Button
+                          navId="player-switch-audio"
+                          onClick={() => {
+                            setAudioOfferDismissed(session.playbackId);
+                            source.chooseSource(audioOffer.sourceId, audioOffer.language);
+                          }}
+                        >
+                          {t('player.switchAudio', { language: languageName(audioOffer.language) })}
+                        </Button>
+                        <Button
+                          navId="player-keep-audio"
+                          onClick={() => setAudioOfferDismissed(session.playbackId)}
+                        >
+                          {t('player.keepAudio')}
+                        </Button>
+                      </PlayerPrompt>
+                    )}
                   {prompts.skipCountdown === null &&
                     nextEpisode &&
                     prompts.nextCountdown !== null && (
@@ -488,12 +503,12 @@ function PlayerScreen({
               subtitleConfigured={subtitles.configured}
               subtitleAvailable={subtitles.available}
               subtitleLoading={subtitles.loading}
+              subtitleSearchingLanguage={subtitles.browsingLanguage}
               subtitleMessage={subtitles.message}
               selectedSubtitleId={subtitles.selectedId}
               subtitleOffset={subtitles.offset}
-              onSearchSubtitles={subtitles.search}
+              onSearchSubtitles={subtitles.browse}
               onSelectSubtitle={subtitles.select}
-              onShowSubtitleLanguage={showSubtitleLanguage}
               onSubtitleOffsetChange={subtitles.changeOffset}
               subtitlePreferencesKey={currentUser?.id ?? null}
               subtitleDefaultLanguage={mediaLanguage(languages.subtitles)}
@@ -518,6 +533,9 @@ function PlayerScreen({
               selectedAudioTrackIndex={audio.audioTrackIndex}
               onSelectAudioTrack={audio.selectAudioTrack}
               audioMenu={{
+                // The tracks remembered per language belong to this file: the title (an
+                // episode of a season pack has its own) from this source
+                fileKey: `${subtitleStorageKey}:${session.source.id}`,
                 originalLanguage,
                 defaultLanguage: mediaLanguage(
                   preferredAudioLanguage(languages, originalLanguage) ?? navigator.language

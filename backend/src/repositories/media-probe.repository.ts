@@ -1,8 +1,10 @@
-import { In, type Repository } from 'typeorm';
+import { type EntityManager, In, type Repository } from 'typeorm';
 
 import type { Database } from '@database/database';
+import { ContentSource } from '@entities/content-source.entity';
 import { MediaProbe } from '@entities/media-probe.entity';
 import { probeCodecs } from '@repositories/media-variant.repository';
+import { mergeLanguages, probedLanguages } from '@utils/stream-language.util';
 
 /**
  * The fields probes ask ffprobe for. 2 added the video's profile, pixel format, size and frame
@@ -26,7 +28,7 @@ export class MediaProbeRepository {
   /**
    * First writer wins: concurrent probes of one file produce the same result. An out-of-date
    * probe is replaced. The file is also recorded as its source's original version, with its
-   * codecs.
+   * codecs, and its audio and subtitle languages are added to its source's probed ones.
    */
   async save(sourceId: number, filePath: string, result: string): Promise<void> {
     // One transaction: a stored probe always has its original version recorded, from the probe
@@ -43,16 +45,38 @@ export class MediaProbeRepository {
         .orIgnore()
         .execute();
       const kept = await manager.findOne(MediaProbe, { where: { sourceId, filePath } });
+      const probe = JSON.parse(kept?.result ?? result);
+      await this.recordLanguages(manager, sourceId, probedLanguages(probe));
       await this.db
         .getMediaVariantRepository()
-        .save(
-          sourceId,
-          filePath,
-          'original',
-          'ready',
-          probeCodecs(JSON.parse(kept?.result ?? result)),
-          manager
-        );
+        .save(sourceId, filePath, 'original', 'ready', probeCodecs(probe), manager);
+    });
+  }
+
+  /**
+   * Add a probed file's languages to its source's: a pack's files are probed one by one, and
+   * the source has every language any of them has.
+   */
+  async recordLanguages(
+    manager: EntityManager,
+    sourceId: number,
+    languages: { audio: string[]; subtitles: string[] }
+  ): Promise<void> {
+    const source = await manager.findOne(ContentSource, {
+      select: ['id', 'audioLangProbed', 'subLangProbed'],
+      where: { id: sourceId },
+    });
+    if (!source) return;
+    const audio = mergeLanguages(source.audioLangProbed, languages.audio);
+    const subtitles = mergeLanguages(source.subLangProbed, languages.subtitles);
+    if (
+      JSON.stringify(audio) === JSON.stringify(source.audioLangProbed ?? null) &&
+      JSON.stringify(subtitles) === JSON.stringify(source.subLangProbed ?? null)
+    )
+      return;
+    await manager.update(ContentSource, sourceId, {
+      audioLangProbed: audio,
+      subLangProbed: subtitles,
     });
   }
 

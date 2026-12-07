@@ -1,6 +1,26 @@
 import { describe, expect, it } from 'vitest';
 
-import { parseVtt } from './vtt';
+import { mergeCues, parseVtt } from './vtt';
+
+describe('mergeCues', () => {
+  it('adds only the cues not already there, in start order', () => {
+    const boundary = { start: 117.9, end: 120.87, text: 'Boundary' };
+    const existing = [{ start: 10, end: 12, text: 'First' }, boundary];
+    const merged = mergeCues(existing, [
+      { ...boundary },
+      { start: 121, end: 123, text: 'Next' },
+      { start: 60, end: 61, text: 'Middle' },
+    ]);
+    expect(merged.map(cue => cue.text)).toEqual(['First', 'Middle', 'Boundary', 'Next']);
+    // The cues already there keep their identity, so a text track does not add them again
+    expect(merged[2]).toBe(boundary);
+  });
+
+  it('returns the same list when a window brings nothing new', () => {
+    const existing = [{ start: 10, end: 12, text: 'First' }];
+    expect(mergeCues(existing, [{ start: 10, end: 12, text: 'First' }])).toBe(existing);
+  });
+});
 
 describe('parseVtt', () => {
   it('drops cue annotations and incomplete tags while decoding entities only once', () => {

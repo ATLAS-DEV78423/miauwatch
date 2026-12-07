@@ -23,9 +23,11 @@ import { isUsableSource } from '@services/source/source-availability.service';
 import type { SourceHealthService } from '@services/source/source-health.service';
 import { isVideoFile, mainVideoPath } from '@services/source/video-files';
 import {
+  likelyHasAudio,
   madeForOtherLanguage,
   viewerLanguageFirst,
   viewerLanguages,
+  wantedAudioFirst,
 } from '@utils/release-language.util';
 import { byPlaybackRank } from '@utils/streaming-score.util';
 
@@ -35,6 +37,11 @@ export interface PlaybackPreferences {
   subtitleLanguage?: string;
   /** The browser's languages ("it-IT"); releases made for other languages rank last. */
   audioLanguages?: string[];
+  /**
+   * The audio language the viewer chose for this title (their profile's, the original resolved):
+   * releases likely to have it rank first. Unset, the device's languages only demote others.
+   */
+  audioLanguage?: string;
   quality: Quality | 'auto';
   allowHevc: boolean;
   /**
@@ -640,24 +647,29 @@ export class PlayablePreparationService {
     const compatible = this.sortCandidates(sources, preferences, requireFile, bitrate);
     if (!compatible.length) return null;
     if (preferences.quality === 'auto') return compatible[0];
-    // The bitrate cap outranks the requested quality: an over-cap match would stall playback.
+    // As `sortCandidates` ranks them: the chosen audio language first of all, even in a release
+    // made for another market, then the bitrate cap (an over-cap match would stall playback),
+    // then releases in the viewer's language. The requested quality is looked for in what's left.
+    const { audioLanguage } = preferences;
+    const wanted = audioLanguage
+      ? compatible.filter(source => likelyHasAudio(source, audioLanguage))
+      : [];
+    const group = wanted.length ? wanted : compatible;
     const maxBitrateKbps = preferences.maxBitrateKbps;
     const withinCap =
       maxBitrateKbps && bitrate
-        ? compatible.filter(source =>
+        ? group.filter(source =>
             fitsBitrate(source, maxBitrateKbps, bitrate.runtimeSeconds, bitrate.sizeOf)
           )
         : [];
-    const capped = withinCap.length ? withinCap : compatible;
-    // The requested quality is looked for among releases in the viewer's language first.
+    const capped = withinCap.length ? withinCap : group;
     const understood = capped.filter(
       source => !madeForOtherLanguage(source, viewerLanguages(preferences))
     );
     const pool = understood.length ? understood : capped;
-    return (
-      pool.find(source => source.quality?.toLowerCase() === preferences.quality.toLowerCase()) ??
-      compatible[0]
-    );
+    const matchesQuality = (source: ContentSource) =>
+      source.quality?.toLowerCase() === preferences.quality.toLowerCase();
+    return pool.find(matchesQuality) ?? pool[0]!;
   }
 
   private sortCandidates(
@@ -678,16 +690,20 @@ export class PlayablePreparationService {
     // after the rest. A release made for another language's market (a French dub) plays last,
     // whatever its quality or bitrate: the viewer may not understand it.
     const playable = conversionLast(ranked, preferences.decodesHevc ?? preferences.allowHevc);
-    return viewerLanguageFirst(
-      preferences.maxBitrateKbps && bitrate
-        ? preferWithinBitrate(
-            playable,
-            preferences.maxBitrateKbps,
-            bitrate.runtimeSeconds,
-            bitrate.sizeOf
-          )
-        : playable,
-      viewerLanguages(preferences)
+    // Releases likely in the viewer's chosen audio language go first of all.
+    return wantedAudioFirst(
+      viewerLanguageFirst(
+        preferences.maxBitrateKbps && bitrate
+          ? preferWithinBitrate(
+              playable,
+              preferences.maxBitrateKbps,
+              bitrate.runtimeSeconds,
+              bitrate.sizeOf
+            )
+          : playable,
+        viewerLanguages(preferences)
+      ),
+      preferences.audioLanguage
     );
   }
 

@@ -292,4 +292,79 @@ describe('ContentSourceRepository', () => {
     expect(raw.pd).not.toContain('2026');
     expect(raw.updatedAt).toBe('2026-01-02 03:04:05');
   });
+
+  it('finds linked sources without a language estimate, with their movie or show', async () => {
+    const { database, repository, factory } = await setupTest();
+    const movie = await factory.createTestMovie();
+    const { show, episode } = await createEpisode(database);
+    const [forMovie] = await repository.upsertForMovie(movie.id, [sourceInput()]);
+    const forEpisode = await repository.upsertByHash(
+      sourceInput({ hash: '0000000000000000000000000000000000000002' })
+    );
+    await database
+      .getEpisodeSourceRepository()
+      .associate(episode.id, forEpisode.id, 'Show.S01E01.mkv', 'single');
+    const [estimated] = await repository.upsertForMovie(movie.id, [
+      sourceInput({
+        hash: '0000000000000000000000000000000000000003',
+        audioLangEstimate: ['en'],
+        subLangEstimate: [],
+      }),
+    ]);
+    // Not linked to anything: no title to estimate it with.
+    await repository.upsertByHash(
+      sourceInput({ hash: '0000000000000000000000000000000000000004' })
+    );
+
+    const missing = await repository.findWithoutLanguageEstimate(10);
+
+    expect(missing.map(source => source.id)).toEqual([forMovie.id, forEpisode.id]);
+    expect(missing[0]!.movies?.[0]?.movie.mediaId).toBe(movie.mediaId);
+    expect(missing[1]!.episodes?.[0]?.episode.season.tvShow.mediaId).toBe(show.mediaId);
+    expect(estimated.audioLangEstimate).toEqual(['en']);
+
+    await repository.updateLanguageEstimate(forMovie.id, {
+      audioLangEstimate: ['ja', 'en'],
+      subLangEstimate: ['en'],
+    });
+    const updated = await database
+      .getRepository(ContentSource)
+      .findOneByOrFail({ id: forMovie.id });
+    expect(updated.audioLangEstimate).toEqual(['ja', 'en']);
+    expect(updated.subLangEstimate).toEqual(['en']);
+    expect((await repository.findWithoutLanguageEstimate(10)).map(source => source.id)).toEqual([
+      forEpisode.id,
+    ]);
+    // A sweep goes on after the sources it already read.
+    expect(await repository.findWithoutLanguageEstimate(10, forEpisode.id)).toEqual([]);
+
+    // An estimate refreshed meanwhile (the provider reported the source again) is kept.
+    await repository.upsertByHash(
+      sourceInput({
+        hash: '0000000000000000000000000000000000000002',
+        audioLangEstimate: ['fr'],
+        subLangEstimate: [],
+      })
+    );
+    await repository.updateLanguageEstimate(forEpisode.id, {
+      audioLangEstimate: ['en'],
+      subLangEstimate: [],
+    });
+    const kept = await database.getRepository(ContentSource).findOneByOrFail({ id: forEpisode.id });
+    expect(kept.audioLangEstimate).toEqual(['fr']);
+  });
+
+  it('refreshes the language estimate when a provider reports the source again', async () => {
+    const { repository } = await setupTest();
+    await repository.upsertByHash(sourceInput());
+
+    const refreshed = await repository.upsertByHash(
+      sourceInput({ audioLangEstimate: ['ja', 'en'], subLangEstimate: ['en'] })
+    );
+    // A report without an estimate (the catalog was down) keeps the stored one.
+    const kept = await repository.upsertByHash(sourceInput());
+
+    expect(refreshed.audioLangEstimate).toEqual(['ja', 'en']);
+    expect(kept.audioLangEstimate).toEqual(['ja', 'en']);
+  });
 });

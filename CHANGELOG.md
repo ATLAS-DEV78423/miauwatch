@@ -6,6 +6,10 @@ Release notes for viewers and self-hosters. See the [detailed changelog](DETAILE
 
 ### Playback
 
+- The closed-captions menu is simpler. It lists Off and each language that has subtitles, with how many tracks it has. Choosing a language shows its last used track (or its first). Press Right on a language to see all its tracks and search online for more. More languages lists the other languages: choose one to search for its subtitles, and it joins the list once some are found. Searching never turns off the subtitles you're watching.
+- The audio menu works the same way as the closed-captions menu. It lists every language you can listen in, counting the video's own tracks and the other sources. Choosing a language switches to its track, or to another source when the video doesn't have it. Press Right on a language to see its tracks and other sources and to search for more sources. More languages searches sources in the languages that have none yet.
+- Online subtitle searches now list tracks for the deaf and hard of hearing (marked SDH) next to the others, so there's no SDH switch anymore. A language you choose starts on a plain track.
+- Subtitles built into the video file no longer blink off and back on every minute. A line on screen as playback passed a full minute (for example, right after an anime's opening) used to vanish for a moment and then come back.
 - The seek bar's light grey downloaded part now reaches the end of the bar when the whole video is downloaded.
 - In the player, Back with the audio or subtitle menu open closes the menu and stays on the video. Before, it left the player.
 - Videos start faster and keep playing what's already downloaded, even while the server is still connecting to a source or its VPN is down. The parts still missing download in the background as soon as playback starts, with the next minute or so first, and short VPN drops are noticed within seconds.
@@ -26,6 +30,9 @@ Release notes for viewers and self-hosters. See the [detailed changelog](DETAILE
 
 ### Sources
 
+- The server now records which audio and subtitle languages each source has once its file has been inspected, including files inspected before this update. This is groundwork for finding a source in your preferred audio language.
+- When you choose an audio language, such as English for anime, the player starts with a source likely to have it, and prepares the next episode the same way. It judges this from release names, including Dual-Audio, MULTi and dub tags, and from files it has already inspected.
+- When the source playing turns out not to have your audio language, the player looks through other sources while you watch and offers to switch when it finds one. The next episode gets the same search before its download starts.
 - Miauwatch no longer comes with source providers. Setup now asks you to add the ones you choose: it explains the three kinds (Stremio addon, your own Jackett or Prowlarr, or an indexer from the public catalog), each on its own page with step-by-step instructions, and turns on each source you add (also on servers configured from `.env`, where an admin is asked while no source is on), and you can change them later under Settings → Sources. Existing servers keep the providers they had.
 - Newly found sources that hadn't been downloaded before could fail to play right away ("Invalid torrent identifier"). They play again, including the ones already saved, and start without waiting for the server to check an empty download.
 - An episode no longer plays a special from a season pack instead (for example "Gintama Special - 01" for Gintama episode 1). Links already saved that way are removed when the server updates.

@@ -14,6 +14,8 @@ export interface BackgroundJobPayloads {
   'source.discover': { movieId?: number; movieMediaId?: number; priority?: number };
   'source.metadata': { sourceId?: number };
   'source.stats': { sourceId?: number };
+  /** Estimate the languages of stored sources that have none yet. */
+  'source.languages': Record<string, never>;
   /** Check whether a source, or a movie's candidates, hold real video. */
   'source.verify': { sourceId?: number; movieId?: number };
   /** Look again for sources of what users asked to be notified about. */
@@ -59,6 +61,7 @@ export const BACKGROUND_JOB_QUEUES: Record<BackgroundJobName, string> = {
   'source.discover': 'miauflix-source-discovery',
   'source.metadata': 'miauflix-source-metadata',
   'source.stats': 'miauflix-source-stats',
+  'source.languages': 'miauflix-source-languages',
   'source.verify': 'miauflix-source-verify',
   'availability.check': 'miauflix-source-verify',
   'watchlist.movie.download': 'miauflix-watchlist-downloads',

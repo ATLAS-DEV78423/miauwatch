@@ -35,6 +35,26 @@ function cueText(source: string): string {
   return text.replace(/&(amp|lt|gt|nbsp|lrm|rlm);/g, (entity: string) => ENTITIES[entity]).trim();
 }
 
+function cueKey(cue: SubtitleCue): string {
+  return `${cue.start}|${cue.end}|${cue.text}`;
+}
+
+/**
+ * `incoming` added to `existing` in start order, without the cues already there: windows of an
+ * embedded track overlap, so the same cue arrives with more than one of them.
+ */
+export function mergeCues(existing: SubtitleCue[], incoming: SubtitleCue[]): SubtitleCue[] {
+  const seen = new Set(existing.map(cueKey));
+  const fresh = incoming.filter(cue => {
+    const key = cueKey(cue);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  if (fresh.length === 0) return existing;
+  return [...existing, ...fresh].sort((left, right) => left.start - right.start);
+}
+
 /**
  * The cues of a WebVTT file as plain text, for players without `<track>`.
  * Entity decoding can produce literal markup: render as text, never as HTML.

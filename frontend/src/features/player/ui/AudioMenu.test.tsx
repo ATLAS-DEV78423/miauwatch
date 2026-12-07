@@ -1,5 +1,5 @@
 import type { AudioSourceDto } from '@miauwatch/backend';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import type { ComponentProps } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -43,9 +43,15 @@ const sources = [
 ];
 
 function renderMenu(props: Partial<ComponentProps<typeof AudioMenu>> = {}) {
-  const handlers = { onSearch: vi.fn(), onPlaySource: vi.fn(), onSelectTrack: vi.fn() };
-  render(
+  const handlers = {
+    onSearch: vi.fn().mockResolvedValue(true),
+    onPlaySource: vi.fn(),
+    onSelectTrack: vi.fn(),
+  };
+  let current = props;
+  const menu = (overrides: Partial<ComponentProps<typeof AudioMenu>>) => (
     <AudioMenu
+      fileKey="file-a"
       tracks={tracks}
       selectedTrackIndex={0}
       originalLanguage="en"
@@ -53,67 +59,186 @@ function renderMenu(props: Partial<ComponentProps<typeof AudioMenu>> = {}) {
       sources={sources}
       currentSourceId={1}
       {...handlers}
-      {...props}
+      {...overrides}
     />
   );
+  const view = render(menu(current));
   fireEvent.click(screen.getByRole('button', { name: 'Audio' }));
-  return handlers;
+  return {
+    ...handlers,
+    rerender: (next: Partial<ComponentProps<typeof AudioMenu>>) => {
+      current = { ...current, ...next };
+      view.rerender(menu(current));
+    },
+  };
 }
 
+const rowNames = (container: HTMLElement) =>
+  within(container)
+    .getAllByRole('radio')
+    .map(radio => radio.getAttribute('aria-label'));
+
 describe('AudioMenu', () => {
-  it('lists the tracks as original or dubbed, the default marked, the rest behind More languages', () => {
-    const { onSelectTrack } = renderMenu();
-    const languages = screen.getByRole('group', { name: 'Audio language' });
-    const radios = within(languages).getAllByRole('radio');
-    expect(radios).toHaveLength(5);
-    expect(radios[0]).toHaveAccessibleName('English · Original (5.1)');
-    expect(radios[0]).toBeChecked();
-    expect(radios[2]).toHaveAccessibleName('Lithuanian · Dubbed (5.1)');
-    expect(within(languages).getAllByText('Default')).toHaveLength(1);
-
-    fireEvent.click(screen.getByRole('button', { name: /More languages/ }));
-    expect(within(languages).getAllByRole('radio')).toHaveLength(6);
-
-    fireEvent.click(within(languages).getByRole('radio', { name: 'English · Original (2.0)' }));
-    expect(onSelectTrack).toHaveBeenCalledWith(1);
+  it("lists every language of the file's tracks and the other sources, the default first", () => {
+    renderMenu();
+    const languages = screen.getByRole('radiogroup', { name: 'Audio language' });
+    expect(rowNames(languages)).toEqual(['English', 'French', 'Italian', 'Lithuanian', 'Polish']);
+    const english = within(languages).getByRole('radio', { name: 'English' });
+    expect(english).toBeChecked();
+    expect(english).toHaveTextContent('English (2)');
+    expect(english).toHaveAccessibleDescription('2 tracks in this video');
+    // The source playing is not another source
+    expect(
+      within(languages).getByRole('radio', { name: 'Lithuanian' })
+    ).toHaveAccessibleDescription('1 track in this video, 2 other sources');
   });
 
-  it('offers the languages with sources first and lists those in the chosen one', () => {
-    const { onPlaySource, onSearch } = renderMenu();
-    const picker = screen.getByRole('combobox', { name: 'Language to search' });
-    // Lithuanian has two sources besides the one playing: it is suggested
-    expect(picker).toHaveValue('lt');
-    expect(
-      within(picker).getByRole('option', { name: 'Lithuanian · 2 sources' })
-    ).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Audio sources \(2\)/ })).toBeInTheDocument();
-    const probed = screen.getByRole('button', { name: /Lithuanian · Dubbed \(2\.0\)/ });
-    expect(probed).toHaveTextContent('1080p · WEB · x264 · 2 GB');
+  it("plays a language's last used track, else its first", () => {
+    const { onSelectTrack, rerender } = renderMenu();
+    fireEvent.click(screen.getByRole('radio', { name: 'Italian' }));
+    expect(onSelectTrack).toHaveBeenLastCalledWith(4);
 
+    rerender({ selectedTrackIndex: 1 });
+    rerender({ selectedTrackIndex: 2 });
+    fireEvent.click(screen.getByRole('radio', { name: 'English' }));
+    expect(onSelectTrack).toHaveBeenLastCalledWith(1);
+  });
+
+  it('plays the first other source of a language the file lacks', () => {
+    const { onPlaySource, onSelectTrack } = renderMenu({ tracks: [track(0, 'eng')] });
+    const lithuanian = screen.getByRole('radio', { name: 'Lithuanian' });
+    fireEvent.click(lithuanian);
+    expect(onPlaySource).toHaveBeenCalledWith(2, 'lt');
+    expect(onSelectTrack).not.toHaveBeenCalled();
+    expect(lithuanian).toHaveTextContent('Switching source…');
+  });
+
+  it('switches a source again for another of its languages, not for the same one', () => {
+    const multi = source(5, { releaseLanguages: ['de', 'es'] });
+    const { onPlaySource } = renderMenu({
+      tracks: [track(0, 'eng')],
+      sources: [...sources, multi],
+    });
+    fireEvent.click(screen.getByRole('radio', { name: 'German' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'German' }));
+    expect(onPlaySource).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('radio', { name: 'Spanish' }));
+    expect(onPlaySource).toHaveBeenLastCalledWith(5, 'es');
+    expect(onPlaySource).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens a language's tracks and sources, where more are searched for", () => {
+    const { onPlaySource, onSelectTrack, onSearch, rerender } = renderMenu();
+    fireEvent.click(screen.getByRole('button', { name: 'Lithuanian tracks and sources' }));
+    const inFile = screen.getByRole('group', { name: 'Audio tracks' });
+    fireEvent.click(within(inFile).getByRole('radio', { name: 'Track 3 · Dubbed (5.1)' }));
+    expect(onSelectTrack).toHaveBeenCalledWith(2);
+
+    const others = screen.getByRole('region', { name: 'Other sources' });
+    const probed = within(others).getAllByRole('button', { name: '1080p · WEB' })[1];
+    expect(probed).toHaveAccessibleDescription('Lithuanian · Dubbed (2.0) · x264 · 2 GB');
     fireEvent.click(probed);
     expect(onPlaySource).toHaveBeenCalledWith(3, 'lt');
     expect(probed).toHaveTextContent('Switching source…');
-    // Lithuanian stays chosen while the new source starts
-    expect(picker).toHaveValue('lt');
 
-    fireEvent.change(picker, { target: { value: 'it' } });
-    expect(screen.getByRole('button', { name: /Audio sources \(1\)/ })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
-    expect(onSearch).toHaveBeenCalledWith('it');
+    fireEvent.click(screen.getByRole('button', { name: 'Search for sources' }));
+    expect(onSearch).toHaveBeenCalledWith('lt');
+    rerender({ searching: true });
+    // Busy, not disabled: it keeps the focus, and a second press is ignored
+    const busy = screen.getByRole('button', { name: 'Searching…' });
+    expect(busy).toHaveAttribute('aria-busy', 'true');
+    fireEvent.click(busy);
+    expect(onSearch).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(screen.getByRole('radiogroup', { name: 'Audio language' })).toBeInTheDocument();
   });
 
-  it('says when a language has no other sources yet', () => {
-    renderMenu({ sources: [source(1, { releaseLanguages: ['en'] })], defaultLanguage: 'it' });
-    expect(screen.getByRole('combobox', { name: 'Language to search' })).toHaveValue('it');
+  it('searches a language without sources, which then works like a listed one', () => {
+    const { onSearch, onPlaySource, rerender } = renderMenu();
+    fireEvent.click(screen.getByRole('button', { name: 'More languages' }));
+    const more = screen.getByRole('group', { name: 'More languages' });
+    expect(within(more).queryByRole('button', { name: 'Italian' })).toBeNull();
+    fireEvent.click(within(more).getByRole('button', { name: 'German' }));
+    expect(onSearch).toHaveBeenCalledWith('de');
+
+    rerender({ searching: true });
+    expect(within(more).getByRole('button', { name: 'German' })).toHaveAttribute(
+      'aria-busy',
+      'true'
+    );
+    rerender({ searching: false, sources: [...sources, source(5, { releaseLanguages: ['de'] })] });
+    // Still here, now a language that plays: the rows are a choice
+    expect(more).toHaveAttribute('role', 'radiogroup');
+    const german = within(more).getByRole('radio', { name: 'German' });
+    expect(german).toHaveTextContent('German (1)');
+    fireEvent.click(german);
+    expect(onPlaySource).toHaveBeenCalledWith(5, 'de');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(rowNames(screen.getByRole('radiogroup', { name: 'Audio language' }))).toContain(
+      'German'
+    );
+  });
+
+  it('says when a language searched for has no sources, only once the search answered', async () => {
+    const { onSearch, rerender } = renderMenu();
+    fireEvent.click(screen.getByRole('button', { name: 'More languages' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Spanish' }));
+    rerender({ searching: true });
+    rerender({ searching: false });
+    expect(await screen.findByRole('button', { name: 'Spanish' })).toHaveAccessibleDescription(
+      'No sources found in this language.'
+    );
+
+    // A failed search stays one to try again
+    onSearch.mockResolvedValue(false);
+    fireEvent.click(screen.getByRole('button', { name: 'German' }));
+    rerender({ searching: true });
+    await act(async () => rerender({ searching: false, searchFailed: true }));
+    expect(screen.getByRole('button', { name: 'German' })).toHaveAccessibleDescription(
+      'Search for sources'
+    );
+  });
+
+  it('keeps a search that rejected one to try again', async () => {
+    const { onSearch, rerender } = renderMenu();
+    onSearch.mockRejectedValue(new Error('discovery failed'));
+    fireEvent.click(screen.getByRole('button', { name: 'More languages' }));
+    fireEvent.click(screen.getByRole('button', { name: 'German' }));
+    rerender({ searching: true });
+    await act(async () => rerender({ searching: false }));
+    expect(screen.getByRole('button', { name: 'German' })).toHaveAccessibleDescription(
+      'Search for sources'
+    );
+  });
+
+  it("remembers each file's own last track in a language", () => {
+    const { onSelectTrack, rerender } = renderMenu();
+    rerender({ selectedTrackIndex: 1 });
+    // Another file starts in Italian: its English is its first English track
+    rerender({ fileKey: 'file-b', selectedTrackIndex: 4 });
+    fireEvent.click(screen.getByRole('radio', { name: 'English' }));
+    expect(onSelectTrack).toHaveBeenLastCalledWith(0);
+  });
+
+  it('remembers the track playing as a new file starts, though it is the same one', () => {
+    const { onSelectTrack, rerender } = renderMenu({ selectedTrackIndex: 1 });
+    // Another file, its English track 1 still playing: it is that file's last English track
+    rerender({ fileKey: 'file-b' });
+    rerender({ selectedTrackIndex: 4 });
+    fireEvent.click(screen.getByRole('radio', { name: 'English' }));
+    expect(onSelectTrack).toHaveBeenLastCalledWith(1);
+  });
+
+  it('lists the sources before the video says its tracks', () => {
+    renderMenu({ tracks: [], selectedTrackIndex: undefined });
     expect(
-      screen.getByText('No other sources in Italian yet. Search to look for some.')
+      screen.getByText('The audio tracks are known once the video starts.')
     ).toBeInTheDocument();
-  });
-
-  it('keeps the search button busy while it searches', () => {
-    const { onSearch } = renderMenu({ searching: true });
-    const button = screen.getByRole('button', { name: 'Searching…' });
-    fireEvent.click(button);
-    expect(onSearch).not.toHaveBeenCalled();
+    expect(rowNames(screen.getByRole('radiogroup', { name: 'Audio language' }))).toEqual([
+      'Italian',
+      'Lithuanian',
+    ]);
   });
 });

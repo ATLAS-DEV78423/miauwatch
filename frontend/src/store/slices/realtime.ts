@@ -15,14 +15,23 @@ import type {
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
 
 type PlaybackDeliveredUpdate = Extract<RealtimePlaybackDelivery['update'], { type: 'delivery' }>;
+type PlaybackAudioFound = Omit<
+  Extract<RealtimePlaybackDelivery['update'], { type: 'audio-found' }>,
+  'type'
+>;
 
 interface RealtimeState {
   ready: boolean;
   preparationByMediaId: Record<number, PreloadPreparationSnapshot>;
   /** Latest background probe result per playback session. */
-  playbackDeliveries: Record<string, RealtimePlaybackDelivery['update']>;
+  playbackDeliveries: Record<
+    string,
+    Exclude<RealtimePlaybackDelivery['update'], { type: 'audio-found' }>
+  >;
   /** Latest delivery per playback session: a later `recreate` does not replace it. */
   playbackDelivered: Record<string, PlaybackDeliveredUpdate>;
+  /** A source found with the viewer's audio language, per playback whose source lacks it. */
+  playbackAudioFound: Record<string, PlaybackAudioFound>;
   /** Downloaded stretches of each playback's file (thousandths), for the seek bar. */
   playbackPieces: Record<string, RealtimePlaybackPieces['ranges']>;
   /** Where each playback's converted stream is while its player waits for it. */
@@ -44,6 +53,7 @@ const initialState: RealtimeState = {
   preparationByMediaId: {},
   playbackDeliveries: {},
   playbackDelivered: {},
+  playbackAudioFound: {},
   playbackPieces: {},
   playbackStages: {},
   availabilityByPlayable: {},
@@ -145,6 +155,14 @@ export const realtimeSlice = createSlice({
     },
     playbackDeliveryReceived(state, action: PayloadAction<RealtimePlaybackDelivery>) {
       const { playbackId, update } = action.payload;
+      // An offer, not the probe's result: the delivery the session has stands.
+      if (update.type === 'audio-found') {
+        state.playbackAudioFound[playbackId] = {
+          sourceId: update.sourceId,
+          language: update.language,
+        };
+        return;
+      }
       state.playbackDeliveries[playbackId] = update;
       if (update.type === 'delivery') state.playbackDelivered[playbackId] = update;
     },
@@ -190,6 +208,10 @@ export const selectPlaybackDelivery =
 export const selectPlaybackDelivered =
   (playbackId: string | undefined) => (state: { realtime: RealtimeState }) =>
     playbackId === undefined ? null : (state.realtime.playbackDelivered[playbackId] ?? null);
+
+export const selectPlaybackAudioFound =
+  (playbackId: string | undefined) => (state: { realtime: RealtimeState }) =>
+    playbackId === undefined ? null : (state.realtime.playbackAudioFound?.[playbackId] ?? null);
 
 export const selectPlaybackPieces =
   (playbackId: string | undefined) => (state: { realtime: RealtimeState }) =>

@@ -73,7 +73,7 @@ function RemoteSubtitleFlow() {
             videoRef={videoRef}
             durationSeconds={100}
             onBack={() => setExited(true)}
-            subtitleSearchPreferences={{ language: 'en', hearingImpaired: false }}
+            subtitleSearchPreferences={{ language: 'en' }}
             subtitleCues={selected ? cues : []}
             subtitleCandidates={subtitleTracks}
             subtitleConfigured={false}
@@ -84,13 +84,6 @@ function RemoteSubtitleFlow() {
             subtitleOffset={offset}
             onSearchSubtitles={() => {}}
             onSelectSubtitle={setSelected}
-            onShowSubtitleLanguage={language =>
-              setSelected(
-                subtitleTracks.find(
-                  candidate => candidate.language === language && candidate.provider === 'torrent'
-                )?.id ?? null
-              )
-            }
             onSubtitleOffsetChange={setOffset}
             subtitlePreferencesKey={null}
             subtitleDefaultLanguage="en"

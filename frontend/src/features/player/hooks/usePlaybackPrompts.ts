@@ -26,6 +26,11 @@ interface PlaybackPromptsOptions {
   session: PlaybackSource['session'];
   /** The player decodes through Samsung's AVPlay. */
   avplay: boolean;
+  /**
+   * The audio language the viewer chose for this title (the original resolved). The next episode
+   * of the same show is prepared in it too, so its source is likely to have it.
+   */
+  audioLanguage?: string;
   videoRef: RefObject<PlayerMedia | null>;
   /** Seek, restarting converted audio when needed. */
   seekTo: (position: number) => void;
@@ -45,6 +50,7 @@ export function usePlaybackPrompts({
   nextEpisode,
   session,
   avplay,
+  audioLanguage,
   videoRef,
   seekTo,
   completeOnce,
@@ -54,11 +60,26 @@ export function usePlaybackPrompts({
   const [prefetchedNextSession, setPrefetchedNextSession] =
     useState<CreatePlaybackSessionResponse | null>(null);
   const prefetchedNextRef = useRef<CreatePlaybackSessionResponse | null>(null);
-  /** The next-session request in flight, with the next episode it was made for. */
-  const nextRequestInFlight = useRef<{ key: string; promise: Promise<void> } | null>(null);
+  /** The next-session request in flight, with the next episode and playback it was made for. */
+  const nextRequestInFlight = useRef<{
+    key: string;
+    generation: number;
+    promise: Promise<void>;
+  } | null>(null);
   /** The next episode that already got its one retry at the 70% prefetch point. */
   const nextRetriedAtPrefetch = useRef<string | null>(null);
+  /**
+   * The next episode whose session was asked for with an audio language. The server meanwhile
+   * looks for a source confirmed to have it, so the session is asked for again before its download.
+   */
+  const nextRequestedWithAudio = useRef<string | null>(null);
+  const nextRefreshedAtPrefetch = useRef<string | null>(null);
   const nextDownloadStarted = useRef<string | null>(null);
+  /**
+   * Bumped when the next episode changes or the player closes: a request answered after that
+   * starts no download for the episode it was made for.
+   */
+  const nextGeneration = useRef(0);
   const [nextSearchReached, setNextSearchReached] = useState(false);
   const nextDismissed = useRef<string | null>(null);
   const nextTransitioned = useRef<string | null>(null);
@@ -73,48 +94,93 @@ export function usePlaybackPrompts({
   nextEpisodeRef.current = nextEpisode;
   const nextEpisodeKeyRef = useRef(nextEpisodeKey);
   nextEpisodeKeyRef.current = nextEpisodeKey;
+  const playableRef = useRef(playable);
+  playableRef.current = playable;
+  const audioLanguageRef = useRef(audioLanguage);
+  audioLanguageRef.current = audioLanguage;
 
   const prepareNextEpisode = useCallback(
-    (atPrefetchPoint = false) => {
+    (atPrefetchPoint = false): Promise<void> => {
       const target = nextEpisodeRef.current;
       const key = nextEpisodeKeyRef.current;
       if (!target || !key) return Promise.resolve();
-      if (prefetchedNextRef.current && nextEpisodeKeyRef.current === key) return Promise.resolve();
-      // A request for an earlier next episode does not stand in for this one's.
-      if (nextRequestInFlight.current?.key === key) return nextRequestInFlight.current.promise;
-      if (atPrefetchPoint) {
+      const generation = nextGeneration.current;
+      // A request for an earlier next episode, or made in an earlier playback (whose audio
+      // language may differ), does not stand in for this one's. One made before the prefetch
+      // point is looked at again once answered: it may still owe its refresh.
+      const inFlight = nextRequestInFlight.current;
+      if (inFlight?.key === key && inFlight.generation === generation) {
+        if (!atPrefetchPoint) return inFlight.promise;
+        // Not for another next episode, or after the player closed
+        return inFlight.promise.then(() =>
+          nextGeneration.current === generation ? prepareNextEpisodeRef.current(true) : undefined
+        );
+      }
+      // Another show's language preference may differ: only the same show's is known here.
+      const current = playableRef.current;
+      const sameShow =
+        current.kind === 'episode' &&
+        target.playable.kind === 'episode' &&
+        current.showMediaId === target.playable.showMediaId;
+      const audioLanguage = sameShow ? audioLanguageRef.current : undefined;
+      const prepared = prefetchedNextRef.current && nextEpisodeKeyRef.current === key;
+      if (prepared) {
+        // Once, before the download starts: the source with the audio may be known by now. A
+        // language chosen after the early request (made without one) is asked for then too.
+        if (
+          !atPrefetchPoint ||
+          (nextRequestedWithAudio.current !== key && !audioLanguage) ||
+          nextRefreshedAtPrefetch.current === key ||
+          nextDownloadStarted.current === key
+        )
+          return Promise.resolve();
+        nextRefreshedAtPrefetch.current = key;
+      } else if (atPrefetchPoint) {
         // Every timeupdate past 70% lands here; a failing source gets one retry, not one per tick.
         if (nextRetriedAtPrefetch.current === key) return Promise.resolve();
         nextRetriedAtPrefetch.current = key;
+        // Asked for at the prefetch point: its answer is as fresh as a refresh would be.
+        nextRefreshedAtPrefetch.current = key;
       }
+      if (audioLanguage) nextRequestedWithAudio.current = key;
       const request = createNextSession({
         playable: target.playable,
         deferDownload: true,
-        preferences: playbackPreferences(avplay),
+        preferences: playbackPreferences(avplay, audioLanguage),
       })
         .unwrap()
         .then(result => {
-          if (nextEpisodeKeyRef.current !== key) return;
+          // Another next episode, or another playback, which asks for its own
+          if (nextEpisodeKeyRef.current !== key || nextGeneration.current !== generation) return;
           prefetchedNextRef.current = result;
           setPrefetchedNextSession(result);
         })
         .catch(() => {
-          // A missing next source is retried once playback reaches the 70% prefetch point.
+          // A missing next source is retried once playback reaches the 70% prefetch point; a
+          // failed second request keeps the session already prepared.
         })
         .finally(() => {
           if (nextRequestInFlight.current?.promise === request) nextRequestInFlight.current = null;
         });
-      nextRequestInFlight.current = { key, promise: request };
+      nextRequestInFlight.current = { key, generation, promise: request };
       return request;
     },
     [avplay, createNextSession]
   );
+  const prepareNextEpisodeRef = useRef(prepareNextEpisode);
+  prepareNextEpisodeRef.current = prepareNextEpisode;
 
   const startNextEpisodeDownload = useCallback(() => {
     if (
       !nextEpisodeKey ||
       !prefetchedNextRef.current ||
-      nextDownloadStarted.current === nextEpisodeKey
+      nextDownloadStarted.current === nextEpisodeKey ||
+      // The session is being asked for again: its download waits for the answer.
+      (nextRequestInFlight.current?.key === nextEpisodeKey &&
+        nextRequestInFlight.current.generation === nextGeneration.current) ||
+      // Asked for with an audio language before the prefetch point: it is asked for again first.
+      (nextRequestedWithAudio.current === nextEpisodeKey &&
+        nextRefreshedAtPrefetch.current !== nextEpisodeKey)
     )
       return;
     nextDownloadStarted.current = nextEpisodeKey;
@@ -196,11 +262,17 @@ export function usePlaybackPrompts({
     if (remaining <= 0) playNextEpisode();
   }, [nextEpisodeKey, playNextEpisode, session, videoRef]);
 
+  useEffect(() => () => void nextGeneration.current++, []);
+
   useEffect(() => {
+    nextGeneration.current++;
     prefetchedNextRef.current = null;
     setPrefetchedNextSession(null);
     nextDownloadStarted.current = null;
     nextRetriedAtPrefetch.current = null;
+    // Once per playback: coming back to an episode refreshes its next one again
+    nextRequestedWithAudio.current = null;
+    nextRefreshedAtPrefetch.current = null;
     setNextSearchReached(false);
     nextDismissed.current = null;
     nextTransitioned.current = null;
@@ -216,8 +288,14 @@ export function usePlaybackPrompts({
   }, [session?.streamingKey, nextEpisodeKey, prepareNextEpisode]);
 
   useEffect(() => {
-    if (nextSearchReached && prefetchedNextSession) startNextEpisodeDownload();
-  }, [nextSearchReached, prefetchedNextSession, startNextEpisodeDownload]);
+    // The ref, not the state: a render left from the previous next episode still holds its session
+    if (!nextSearchReached || !prefetchedNextSession || !prefetchedNextRef.current) return;
+    // Through the prefetch point's preparation: a session it still has to refresh waits for it
+    const generation = nextGeneration.current;
+    void prepareNextEpisode(true).then(() => {
+      if (nextGeneration.current === generation) startNextEpisodeDownload();
+    });
+  }, [nextSearchReached, prefetchedNextSession, prepareNextEpisode, startNextEpisodeDownload]);
 
   const skipCredits = useCallback(() => {
     const creditsEnd = session?.delivery?.creditsEndSeconds;
@@ -311,7 +389,10 @@ export function usePlaybackPrompts({
         media.currentTime / duration >= 0.7
       ) {
         if (!nextSearchReached) setNextSearchReached(true);
-        void prepareNextEpisode(true);
+        const generation = nextGeneration.current;
+        void prepareNextEpisode(true).then(() => {
+          if (nextGeneration.current === generation) startNextEpisodeDownload();
+        });
         startNextEpisodeDownload();
       }
     },

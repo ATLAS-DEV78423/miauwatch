@@ -77,7 +77,7 @@ export const playbackApi = createApi({
     }),
     searchSubtitles: builder.mutation<
       SubtitleSearchResponse,
-      { streamingKey: string; language: string; hearingImpaired: boolean; refresh?: boolean }
+      { streamingKey: string; language: string; refresh?: boolean }
     >({
       async queryFn(input, api) {
         const session = selectCurrentSessionId(api.getState() as RootState);

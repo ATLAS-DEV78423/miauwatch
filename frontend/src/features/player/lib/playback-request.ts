@@ -22,6 +22,8 @@ export function playbackPreferences(avplay: boolean, audioLanguage?: string): Pl
     quality: 'auto',
     ...capabilities,
     audioLanguages,
+    // The profile's choice: the server ranks sources likely to have it first.
+    ...(audioLanguage ? { audioLanguage } : {}),
     ...(avplay ? avplayCapabilities() : {}),
   };
 }

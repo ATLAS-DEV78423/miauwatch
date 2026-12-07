@@ -73,9 +73,12 @@ describe('ServiceScheduleCoordinator', () => {
     const { coordinator, jobs } = setupTest(true);
     await jest.advanceTimersByTimeAsync(0);
 
-    expect(jobs.schedule).toHaveBeenCalledTimes(12);
+    expect(jobs.schedule).toHaveBeenCalledTimes(13);
     expect(jobs.schedule).toHaveBeenCalledWith(
       expect.objectContaining({ job: 'source.discover', intervalSeconds: 5, runOnStart: true })
+    );
+    expect(jobs.schedule).toHaveBeenCalledWith(
+      expect.objectContaining({ job: 'source.languages', intervalSeconds: 3600, runOnStart: true })
     );
     expect(jobs.schedule).toHaveBeenCalledWith(
       expect.objectContaining({ job: 'cache.cleanup', intervalSeconds: 21600, runOnStart: false })
@@ -98,7 +101,7 @@ describe('ServiceScheduleCoordinator', () => {
     await jest.advanceTimersByTimeAsync(0);
 
     expect(jobs.schedule).not.toHaveBeenCalled();
-    expect(jobs.removeSchedule).toHaveBeenCalledTimes(11);
+    expect(jobs.removeSchedule).toHaveBeenCalledTimes(12);
     expect(jobs.removeSchedulesByPrefix).toHaveBeenCalledWith('miauflix-list-refresh', 'refresh-');
     expect(jobs.removeScheduleByQueue).toHaveBeenCalledTimes(3);
     await coordinator.stop();

@@ -8,7 +8,6 @@ describe('per-media subtitle preferences', () => {
     const key = mediaSubtitleKey('user', { kind: 'movie', mediaId: 123 });
     const preference = {
       language: 'en',
-      hearingImpaired: false,
       selectedFileId: 42,
       offset: 10.25,
     };
@@ -35,7 +34,6 @@ describe('per-media subtitle preferences', () => {
     const key = mediaSubtitleKey(undefined, { kind: 'movie', mediaId: 123 });
     saveMediaSubtitles(key, {
       language: 'fr',
-      hearingImpaired: true,
       selectedFileId: null,
       offset: 0,
     });

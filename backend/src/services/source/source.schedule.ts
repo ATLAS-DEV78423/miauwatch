@@ -20,6 +20,15 @@ export function sourceSchedules(config: ConfigService): BackgroundJobSchedule[] 
       runOnStart: true,
     },
     {
+      // Sources stored before their languages were estimated, or while the catalog was down.
+      job: 'source.languages',
+      id: 'source-languages-seed',
+      intervalSeconds: 60 * 60,
+      payload: {},
+      priority: 5,
+      runOnStart: true,
+    },
+    {
       job: 'availability.check',
       id: 'availability-check-seed',
       intervalSeconds: 6 * 60 * 60,

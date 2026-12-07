@@ -27,6 +27,23 @@ describe('providerSourcesToEntities', () => {
     expect(row).not.toHaveProperty('movieId');
   });
 
+  it('estimates the release languages when the title context is known', () => {
+    const metadata = {
+      ...createMockSourceMetadata(),
+      releaseName: '[AnoZu] Show S01E04 1080p CR WEB-DL Dual-Audio DDP 2.0 H.264',
+    };
+
+    const [estimated] = providerSourcesToEntities([metadata], undefined, {
+      anime: true,
+      originalLanguage: 'ja',
+    });
+    const [unknown] = providerSourcesToEntities([metadata]);
+
+    expect(estimated.audioLangEstimate).toEqual(['ja', 'en']);
+    expect(estimated.subLangEstimate).toEqual(['en']);
+    expect(unknown).not.toHaveProperty('audioLangEstimate');
+  });
+
   it('treats the epoch as an unknown upload date, so it is not scored as ancient', () => {
     const known = createMockSourceMetadata({ uploadDate: new Date() });
     const unknown = createMockSourceMetadata({ ...known, uploadDate: new Date(0) });

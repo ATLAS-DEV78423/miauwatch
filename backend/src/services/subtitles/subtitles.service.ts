@@ -22,9 +22,13 @@ import { toWebVtt } from './subtitles.util';
 
 const API_BASE = 'https://api.opensubtitles.com/api/v1';
 const MAX_CANDIDATES = 500;
+/** Online tracks offered per search, of each kind (plain and SDH). */
+const MAX_ONLINE_TRACKS = 30;
 const MAX_CACHED_TRACK_BYTES = 32 * 1024 * 1024;
 const MAX_CACHED_TRACKS = 256;
 const MAX_TRACK_BYTES = 2 * 1024 * 1024;
+/** A stored search list: the plain and the SDH answers merged, each up to `MAX_TRACK_BYTES`. */
+const MAX_SEARCH_LIST_BYTES = 2 * MAX_TRACK_BYTES;
 const MAX_CACHED_FONTS = 4;
 /** Every attached font of a few recent tracks, for the full ASS renderer. */
 const MAX_CACHED_FONT_SET_BYTES = 96 * 1024 * 1024;
@@ -59,6 +63,8 @@ export interface SubtitleCandidate {
 export interface SubtitleSearchResult {
   configured: boolean;
   available: boolean;
+  /** OpenSubtitles answered for the language (its stored list counts); false when not asked or failed. */
+  searchedOnline: boolean;
   candidates: SubtitleCandidate[];
 }
 
@@ -77,6 +83,12 @@ interface OpenSubtitlesResult {
     feature_details?: { imdb_id?: number | string };
     files: OpenSubtitlesFile[];
   };
+}
+
+/** A search's tracks; `complete` when both the plain and the SDH lists were had. */
+interface SearchResults {
+  results: OpenSubtitlesResult[];
+  complete: boolean;
 }
 
 interface CandidateRecord {
@@ -178,16 +190,14 @@ export class SubtitlesService {
       type: 'movie',
       order_by: 'download_count',
       order_direction: 'desc',
-      hearing_impaired: 'exclude',
     });
-    await this.searchResults(imdbId, language, false, params, apiKey, false);
+    await this.searchResults(imdbId, language, params, apiKey, false);
   }
 
   async search(
     streamingKey: string,
     userId: string,
     language: string,
-    hearingImpaired: boolean,
     refresh = false,
     localOnly = false
   ): Promise<SubtitleSearchResult> {
@@ -237,6 +247,7 @@ export class SubtitlesService {
     const localResult = () => ({
       configured: !!apiKey,
       available: local.length > 0 || !!apiKey,
+      searchedOnline: false,
       candidates: local,
     });
     if (localOnly || grant.playableKind !== 'movie' || !apiKey) return localResult();
@@ -250,21 +261,19 @@ export class SubtitlesService {
       type: 'movie',
       order_by: 'download_count',
       order_direction: 'desc',
-      hearing_impaired: hearingImpaired ? 'include' : 'exclude',
     });
 
     try {
-      const results = await this.searchResults(
-        movie.imdbId,
-        language,
-        hearingImpaired,
-        params,
-        apiKey,
-        refresh
-      );
-      if (!results) return { configured: true, available: local.length > 0, candidates: local };
+      const found = await this.searchResults(movie.imdbId, language, params, apiKey, refresh);
+      if (!found)
+        return {
+          configured: true,
+          available: local.length > 0,
+          searchedOnline: false,
+          candidates: local,
+        };
       const videoFilename = await this.getSelectedVideoFilename(source.file);
-      const ranked = results
+      const sorted = found.results
         .map(result => {
           const candidate = result.attributes;
           const release = candidate.release || candidate.files[0].file_name || 'Subtitle';
@@ -281,15 +290,22 @@ export class SubtitlesService {
               : 'title';
           return { result, candidate, match, release, score };
         })
-        .filter(item => !hearingImpaired || item.candidate.hearing_impaired)
         .sort(
           (left, right) =>
             Number(right.match === 'file') - Number(left.match === 'file') ||
             (right.score ?? -1) - (left.score ?? -1) ||
             Number(right.candidate.from_trusted ?? false) -
-              Number(left.candidate.from_trusted ?? false)
-        )
-        .slice(0, 30);
+              Number(left.candidate.from_trusted ?? false) ||
+            // Of two equal matches, the plain one first: it is the one turned on by itself
+            Number(left.candidate.hearing_impaired ?? false) -
+              Number(right.candidate.hearing_impaired ?? false)
+        );
+      // Each kind keeps its own share, so SDH tracks aren't pushed out by plain ones
+      const kept = { plain: 0, sdh: 0 };
+      const ranked = sorted.filter(({ candidate }) => {
+        const kind = candidate.hearing_impaired ? 'sdh' : 'plain';
+        return kept[kind]++ < MAX_ONLINE_TRACKS;
+      });
 
       this.prune();
       const candidates = ranked.map(({ result, candidate, match, release, score }) => {
@@ -318,66 +334,84 @@ export class SubtitlesService {
         return item;
       });
       this.prune();
-      return { configured: true, available: true, candidates: [...local, ...candidates] };
+      return {
+        configured: true,
+        available: true,
+        // Half an answer isn't the language's list: nothing is said to be all there is
+        searchedOnline: found.complete,
+        candidates: [...local, ...candidates],
+      };
     } catch (error) {
       logger.warn(
         'SubtitlesService',
         'OpenSubtitles search failed',
         error instanceof Error ? error.message : error
       );
-      return { configured: true, available: local.length > 0, candidates: local };
+      return {
+        configured: true,
+        available: local.length > 0,
+        searchedOnline: false,
+        candidates: local,
+      };
     }
   }
 
-  private readonly pendingSearches = new Map<string, Promise<OpenSubtitlesResult[] | null>>();
+  /** Searches in progress by title and language; `refresh` when it asks OpenSubtitles anew. */
+  private readonly pendingSearches = new Map<
+    string,
+    { refresh: boolean; result: Promise<SearchResults | null> }
+  >();
+
+  /**
+   * The latest provider search by stored list: one finishing after a later one started doesn't
+   * store its older answer over the later one's.
+   */
+  private readonly latestProviderSearch = new Map<string, symbol>();
+  /** Stored-list writes by file, one at a time. */
+  private readonly listStores = new Map<string, Promise<void>>();
 
   private async searchResults(
     imdbId: string,
     language: string,
-    hearingImpaired: boolean,
     params: URLSearchParams,
     apiKey: string,
     refresh: boolean
-  ): Promise<OpenSubtitlesResult[] | null> {
-    const key = `${imdbId}:${language.toLowerCase()}:${hearingImpaired}`;
+  ): Promise<SearchResults | null> {
+    const key = `${imdbId}:${language.toLowerCase()}`;
     const pending = this.pendingSearches.get(key);
-    if (pending) return pending;
-    const result = this.fetchSearchResults(
-      imdbId,
-      language,
-      hearingImpaired,
-      params,
-      apiKey,
-      refresh
-    );
-    this.pendingSearches.set(key, result);
+    // A refresh joins only a search that asks OpenSubtitles too, not one reading the stored list
+    if (pending && (pending.refresh || !refresh)) return pending.result;
+    const result = this.fetchSearchResults(imdbId, language, params, apiKey, refresh);
+    const entry = { refresh, result };
+    this.pendingSearches.set(key, entry);
     try {
       return await result;
     } finally {
-      if (this.pendingSearches.get(key) === result) this.pendingSearches.delete(key);
+      if (this.pendingSearches.get(key) === entry) this.pendingSearches.delete(key);
     }
   }
 
   private async fetchSearchResults(
     imdbId: string,
     language: string,
-    hearingImpaired: boolean,
     params: URLSearchParams,
     apiKey: string,
     refresh: boolean
-  ): Promise<OpenSubtitlesResult[] | null> {
+  ): Promise<SearchResults | null> {
     const directory = resolve(this.config.getOrThrow('DATA_DIR'), 'subtitles', 'searches');
     const filename = resolve(
       directory,
-      `${imdbId}-${language.toLowerCase()}-${hearingImpaired ? 'sdh' : 'standard'}.json`
+      // Lists stored apart (`-standard`, `-sdh`) or from one mixed page (`-all`) are not read
+      `${imdbId}-${language.toLowerCase()}.json`
     );
     if (!refresh) {
       try {
         const file = await open(filename, 'r');
         try {
-          if ((await file.stat()).size > MAX_TRACK_BYTES)
+          if ((await file.stat()).size > MAX_SEARCH_LIST_BYTES)
             throw new Error('Stored subtitle list is too large');
-          return this.parseSearchResponse(JSON.parse(await file.readFile('utf8')), imdbId);
+          const results = this.parseSearchResponse(JSON.parse(await file.readFile('utf8')), imdbId);
+          return { results, complete: true };
         } finally {
           await file.close();
         }
@@ -391,16 +425,95 @@ export class SubtitlesService {
           throw error;
       }
     }
-    const response = await this.requestService.request<unknown>(`${API_BASE}/subtitles?${params}`, {
-      headers: this.headers(apiKey),
-      timeout: 10_000,
-      maxResponseBytes: MAX_TRACK_BYTES,
-    });
-    if (!response.ok) return null;
-    const results = this.parseSearchResponse(response.body, imdbId);
-    await mkdir(directory, { recursive: true, mode: 0o700 });
-    await this.storeFile(filename, JSON.stringify({ data: results }));
-    return results;
+    const token = Symbol(filename);
+    this.latestProviderSearch.set(filename, token);
+    // Plain and SDH tracks are asked for apart, so neither kind's first page crowds out the other.
+    // A kind that failed (an error status, a timeout, too large) leaves the other's answer usable.
+    const responses = await Promise.allSettled(
+      (['exclude', 'only'] as const).map(hearingImpaired => {
+        const query = new URLSearchParams(params);
+        query.set('hearing_impaired', hearingImpaired);
+        return this.requestService.request<unknown>(`${API_BASE}/subtitles?${query}`, {
+          headers: this.headers(apiKey),
+          timeout: 10_000,
+          maxResponseBytes: MAX_TRACK_BYTES,
+        });
+      })
+    );
+    const answered = responses.flatMap(response =>
+      response.status === 'fulfilled' && response.value.ok ? [response.value] : []
+    );
+    const release = () => {
+      if (this.latestProviderSearch.get(filename) === token)
+        this.latestProviderSearch.delete(filename);
+    };
+    if (!answered.length) {
+      release();
+      return null;
+    }
+    const lists = answered.map(response => this.parseSearchResponse(response.body, imdbId));
+    // Taken from both lists in turn, within what a stored list may weigh (it is read back with the
+    // same limit). Each answer is within half of it, so nothing is normally left out: ranking by
+    // the video's file name then sees every track either answer had.
+    const seen = new Set<number>();
+    const results: OpenSubtitlesResult[] = [];
+    let bytes = Buffer.byteLength('{"data":[]}');
+    let truncated = false;
+    const longest = Math.max(...lists.map(list => list.length));
+    fill: for (let index = 0; index < longest; index++) {
+      for (const list of lists) {
+        const result = list[index];
+        if (!result) continue;
+        const fileId = result.attributes.files[0].file_id;
+        if (seen.has(fileId)) continue;
+        const size = Buffer.byteLength(JSON.stringify(result)) + 1;
+        if (bytes + size > MAX_SEARCH_LIST_BYTES) {
+          truncated = true;
+          break fill;
+        }
+        seen.add(fileId);
+        results.push(result);
+        bytes += size;
+      }
+    }
+    // Half a list, or one cut short, is used, not stored: the next search asks again
+    if (answered.length < responses.length || truncated) {
+      release();
+      return { results, complete: false };
+    }
+    try {
+      await this.storeLatestList(directory, filename, token, JSON.stringify({ data: results }));
+    } finally {
+      release();
+    }
+    return { results, complete: true };
+  }
+
+  /**
+   * Stores a search's list unless a later search (a refresh) started meanwhile. Writes to one file
+   * go one at a time, and whether this search is still the latest is checked just before its
+   * write, so an older answer never lands over a later one.
+   */
+  private async storeLatestList(
+    directory: string,
+    filename: string,
+    token: symbol,
+    body: string
+  ): Promise<void> {
+    const previous = this.listStores.get(filename) ?? Promise.resolve();
+    const store = previous
+      .catch(() => undefined)
+      .then(async () => {
+        if (this.latestProviderSearch.get(filename) !== token) return;
+        await mkdir(directory, { recursive: true, mode: 0o700 });
+        await this.storeFile(filename, body);
+      });
+    this.listStores.set(filename, store);
+    try {
+      await store;
+    } finally {
+      if (this.listStores.get(filename) === store) this.listStores.delete(filename);
+    }
   }
 
   private async storeFile(filename: string, body: string): Promise<void> {

@@ -4,7 +4,8 @@ export const subtitleSearchRequestSchema = z
   .object({
     streamingKey: z.string().min(10).max(256),
     language: z.string().regex(/^[a-z]{2,3}$/i),
-    hearingImpaired: z.boolean().default(false),
+    /** Ignored: searches list SDH tracks with the others. Accepted from older clients. */
+    hearingImpaired: z.boolean().optional(),
     refresh: z.boolean().default(false),
     localOnly: z.boolean().optional(),
   })
@@ -38,5 +39,7 @@ export interface SubtitleFontListResponse {
 export interface SubtitleSearchResponse {
   configured: boolean;
   available: boolean;
+  /** OpenSubtitles answered for the language: only then can it be said to have nothing. */
+  searchedOnline: boolean;
   candidates: SubtitleCandidateDto[];
 }

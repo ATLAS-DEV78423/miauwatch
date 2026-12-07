@@ -28,6 +28,8 @@ export const playbackPreferencesSchema = z
       .max(2)
       .optional(),
     audioLanguages: z.array(z.string().min(1).max(35)).max(20).optional(),
+    /** The audio language the viewer chose for this title; sources likely to have it rank first. */
+    audioLanguage: z.string().min(1).max(35).optional(),
     /** Audio codecs the client decodes natively, in ffprobe names. */
     supportedAudioCodecs: z.array(codecNameSchema).max(64).optional(),
     /**

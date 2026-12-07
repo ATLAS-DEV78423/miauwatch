@@ -1,6 +1,7 @@
 import { Language } from '@miauwatch/source-metadata-extractor';
 
 import type { ContentSource } from '@entities/content-source.entity';
+import { streamLanguageCode } from '@utils/stream-language.util';
 
 /** ISO 639-1 and 639-2 codes of each language a release name can give. */
 const CODES: Partial<Record<Language, string[]>> = {
@@ -105,4 +106,33 @@ export function viewerLanguageFirst<T extends Pick<ContentSource, 'languages'>>(
   const other = sources.filter(source => madeForOtherLanguage(source, viewer));
   if (!other.length || other.length === sources.length) return sources;
   return [...sources.filter(source => !other.includes(source)), ...other];
+}
+
+/**
+ * Whether the source likely has audio in `language` (an ISO 639 code or tag): its inspected files
+ * have a track in it, or, until they are inspected, its release is estimated to. Files with an
+ * untagged track (`und`) may hold it there, so the estimate still counts for them.
+ */
+export function likelyHasAudio(
+  source: Pick<ContentSource, 'audioLangEstimate' | 'audioLangProbed'>,
+  language: string
+): boolean {
+  const wanted = streamLanguageCode(language);
+  const probed = source.audioLangProbed;
+  if (probed?.includes(wanted)) return true;
+  if (probed?.length && !probed.includes('und')) return false;
+  return source.audioLangEstimate?.includes(wanted) ?? false;
+}
+
+/**
+ * The sources in the same order, those likely to have audio in the viewer's chosen language first:
+ * finding that language outranks quality and bitrate. Unchanged without a chosen language.
+ */
+export function wantedAudioFirst<
+  T extends Pick<ContentSource, 'audioLangEstimate' | 'audioLangProbed'>,
+>(sources: T[], language?: string): T[] {
+  if (!language) return sources;
+  const wanted = sources.filter(source => likelyHasAudio(source, language));
+  if (!wanted.length || wanted.length === sources.length) return sources;
+  return [...wanted, ...sources.filter(source => !wanted.includes(source))];
 }

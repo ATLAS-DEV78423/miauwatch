@@ -1,5 +1,9 @@
 import type { ContentSource } from '@entities/content-source.entity';
 import type { SourceMetadata } from '@services/sources-client/source-candidate';
+import {
+  estimateReleaseLanguages,
+  type ReleaseLanguageContext,
+} from '@utils/release-language-estimate.util';
 import { calculateStreamingScore } from '@utils/streaming-score.util';
 
 /**
@@ -16,12 +20,19 @@ type ProviderSourceRow = Omit<
 export const normalizeInfoHash = (hash: string): string => hash.trim().toLowerCase();
 
 /**
- * Transform a provider source to a database entity format
+ * Transform a provider source to a database entity format. With the title's language context, its
+ * audio and subtitle languages are estimated from the release name; without, they're left as they
+ * are.
  */
 export const providerSourceToEntity = (
   providerSource: SourceMetadata,
-  providerName?: string
+  providerName?: string,
+  languageContext?: ReleaseLanguageContext | null
 ): ProviderSourceRow => {
+  const estimate =
+    languageContext && providerSource.releaseName
+      ? estimateReleaseLanguages(providerSource.releaseName, languageContext)
+      : null;
   const row = {
     hash: providerSource.hash,
     magnetLink: providerSource.magnetLink,
@@ -29,6 +40,7 @@ export const providerSourceToEntity = (
     size: providerSource.size,
     videoCodec: providerSource.videoCodec,
     languages: providerSource.language ?? null,
+    ...(estimate ? { audioLangEstimate: estimate.audio, subLangEstimate: estimate.subtitles } : {}),
     broadcasters: providerSource.broadcasters,
     watchers: providerSource.watchers,
     // The sources service reports an unknown upload date as the Unix epoch; scoring treats a
@@ -48,7 +60,8 @@ export const providerSourceToEntity = (
  */
 export const providerSourcesToEntities = (
   sources: SourceMetadata[],
-  providerName?: string
+  providerName?: string,
+  languageContext?: ReleaseLanguageContext | null
 ): ProviderSourceRow[] => {
-  return sources.map(source => providerSourceToEntity(source, providerName));
+  return sources.map(source => providerSourceToEntity(source, providerName, languageContext));
 };

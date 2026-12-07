@@ -4,7 +4,8 @@ import { randomBytes } from 'crypto';
 import { DataSource } from 'typeorm';
 
 import type { Database } from '@database/database';
-import { MediaProbe } from '@entities/media-probe.entity';
+import { ENTITIES } from '@database/entities';
+import { ContentSource } from '@entities/content-source.entity';
 import { MediaVariant } from '@entities/media-variant.entity';
 import { EncryptionService } from '@services/encryption/encryption.service';
 import { EncryptedColumns } from '@utils/encrypted-column.util';
@@ -13,11 +14,14 @@ import { MediaProbeRepository } from './media-probe.repository';
 import { MediaVariantRepository } from './media-variant.repository';
 
 const setupTest = async () => {
-  EncryptedColumns.configure(new EncryptionService(randomBytes(32).toString('base64')));
+  const encryption = new EncryptionService(randomBytes(32).toString('base64'));
+  EncryptedColumns.configure(encryption);
+  // Storing a probe also records its languages on its source.
+  ContentSource.encryptionService = encryption;
   const dataSource = await new DataSource({
     type: 'sqlite',
     database: ':memory:',
-    entities: [MediaProbe, MediaVariant],
+    entities: ENTITIES,
     synchronize: true,
   }).initialize();
   const holder: { variants?: MediaVariantRepository } = {};

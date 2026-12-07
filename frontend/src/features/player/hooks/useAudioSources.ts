@@ -16,8 +16,15 @@ export function useAudioSources(playable: PlayableRef) {
   const onPanelOpenChange = useCallback((open: boolean) => {
     if (open) setWanted(true);
   }, []);
+  /** Searches sources in a language: true once the search answered, false when it failed. */
   const searchLanguage = useCallback(
-    (language: string) => void searchSources({ playable, language }),
+    (language: string) =>
+      searchSources({ playable, language })
+        .unwrap()
+        .then(
+          () => true,
+          () => false
+        ),
     [playable, searchSources]
   );
   return {

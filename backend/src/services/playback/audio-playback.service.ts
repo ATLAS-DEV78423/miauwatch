@@ -147,7 +147,12 @@ export interface ProbeResult {
     extradata?: string;
     channels?: number;
     tags?: { language?: string; title?: string };
-    disposition?: { default?: number; forced?: number; hearing_impaired?: number };
+    disposition?: {
+      default?: number;
+      forced?: number;
+      hearing_impaired?: number;
+      comment?: number;
+    };
   }>;
 }
 
@@ -757,7 +762,7 @@ export class AudioPlaybackService {
           '-show_streams',
           '-show_format',
           '-show_entries',
-          'stream=codec_type,codec_name,profile,pix_fmt,width,height,r_frame_rate,avg_frame_rate,channels:stream_tags=language,title:stream_disposition=default,forced,hearing_impaired:chapter=start_time:chapter_tags=title:format=duration,format_name',
+          'stream=codec_type,codec_name,profile,pix_fmt,width,height,r_frame_rate,avg_frame_rate,channels:stream_tags=language,title:stream_disposition=default,forced,hearing_impaired,comment:chapter=start_time:chapter_tags=title:format=duration,format_name',
         ],
         signal,
         input.close

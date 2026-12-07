@@ -104,6 +104,7 @@ export {
   type SettingRowProps,
   type SettingToggle,
 } from './list/SettingRow';
+export { SplitRow, type SplitRowPart, type SplitRowProps, SplitRows } from './list/SplitRow';
 export { Menu, type MenuProps, type MenuTriggerProps } from './menu/Menu';
 export type { MenuAction, MenuEntry, MenuSeparator } from './menu/menuItems';
 export { Message, type MessageProps, type MessageTone } from './message/Message';

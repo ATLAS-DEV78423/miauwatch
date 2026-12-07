@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   realtimeActions,
   realtimeSlice,
+  selectPlaybackAudioFound,
   selectPlaybackDelivered,
   selectPlaybackDelivery,
   selectServerNetworkProtected,
@@ -57,6 +58,7 @@ describe('realtime state', () => {
       preparationByMediaId: {},
       playbackDeliveries: {},
       playbackDelivered: {},
+      playbackAudioFound: {},
       playbackPieces: {},
       playbackStages: {},
       availabilityByPlayable: {},
@@ -136,6 +138,25 @@ describe('realtime state', () => {
     const root = { realtime: state };
     expect(selectPlaybackDelivery('playback-1')(root)?.type).toBe('recreate');
     expect(selectPlaybackDelivered('playback-1')(root)).toEqual(delivery);
+  });
+
+  it('keeps an audio offer apart from the probe result it follows', () => {
+    let state = realtimeSlice.reducer(undefined, { type: '@@test/init' });
+    for (const update of [
+      { type: 'unprobed' as const },
+      { type: 'audio-found' as const, sourceId: 7, language: 'en' },
+    ])
+      state = realtimeSlice.reducer(
+        state,
+        realtimeActions.playbackDeliveryReceived({
+          type: 'playback-delivery',
+          playbackId: 'playback-1',
+          update,
+        })
+      );
+    const root = { realtime: state };
+    expect(selectPlaybackDelivery('playback-1')(root)?.type).toBe('unprobed');
+    expect(selectPlaybackAudioFound('playback-1')(root)).toEqual({ sourceId: 7, language: 'en' });
   });
 
   it('keeps the state unchanged when the backend repeats a status', () => {

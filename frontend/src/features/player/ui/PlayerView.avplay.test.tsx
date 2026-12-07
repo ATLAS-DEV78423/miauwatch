@@ -241,10 +241,9 @@ describe('PlayerView on a Samsung TV', () => {
     render(<PlayerView playable={playable} title="Subtitles fixture" onBack={vi.fn()} />);
     await screen.findByLabelText('Subtitles fixture');
     fireEvent.click(screen.getByRole('button', { name: 'Subtitles' }));
-    fireEvent.click(await screen.findByRole('button', { name: /^Online/ }));
-    const search = await screen.findByRole('button', { name: /Search in/ });
-    await waitFor(() => expect(search).not.toBeDisabled());
-    fireEvent.click(search);
+    // A language's tracks, where more are searched for online
+    fireEvent.click(await screen.findByRole('button', { name: 'English tracks' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Search online' }));
     fireEvent.click(await screen.findByRole('radio', { description: /A long release/ }));
 
     await waitFor(() =>
@@ -256,6 +255,7 @@ describe('PlayerView on a Samsung TV', () => {
     act(() => listener().oncurrentplaytime?.(10_500));
     expect(await screen.findByTestId('avplay-caption')).toHaveTextContent('Preview word');
 
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
     fireEvent.click(screen.getByRole('button', { name: /Synchronize subtitles/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Subtitles 5 seconds later' }));
     expect(screen.queryByTestId('avplay-caption')).toBeNull();

@@ -29,26 +29,25 @@ test('selects subtitles and shifts cues with remote keys only', async ({ page })
   const off = settings.getByRole('radio', { name: 'Off', exact: true });
   await expect(off).toBeChecked();
   await expect(off).toBeFocused();
-  await expect(settings.getByText('Default')).toBeVisible();
 
-  // Choosing a language shows a track in it.
+  // Down moves along the languages; choosing one shows a track in it.
   await page.keyboard.press('ArrowDown');
   const english = settings.getByRole('radio', { name: 'English', exact: true });
   await expect(english).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(english).toBeChecked();
 
-  // Down walks the panel to the sources and the timing.
-  const embedded = settings.getByRole('button', { name: /^Embedded/ });
-  for (let step = 0; step < 10 && !(await embedded.evaluate(isFocused)); step++)
-    await page.keyboard.press('ArrowDown');
-  await expect(embedded).toBeFocused();
-  // A source opens its own view on its tracks; Back returns to it.
+  // Right moves to the language's tracks, which open on the track showing; Back returns there.
+  await page.keyboard.press('ArrowRight');
+  const englishTracks = settings.getByRole('button', { name: 'English tracks' });
+  await expect(englishTracks).toBeFocused();
   await page.keyboard.press('Enter');
-  const source = page.getByRole('dialog', { name: 'Embedded' });
-  await expect(source.getByRole('radio', { name: 'Off', exact: true })).toBeFocused();
+  const tracks = page.getByRole('dialog', { name: 'English' });
+  await expect(tracks.getByRole('radio', { name: 'Track 1', exact: true })).toBeFocused();
   await page.keyboard.press('Escape');
-  await expect(embedded).toBeFocused();
+  await expect(englishTracks).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(english).toBeFocused();
 
   const timing = settings.getByRole('button', { name: /Synchronize subtitles/ });
   for (let step = 0; step < 5 && !(await timing.evaluate(isFocused)); step++)

@@ -1,7 +1,6 @@
 import type { PlayerMedia } from '@features/player/lib/avplay-media';
 import type { SubtitleCandidateDto } from '@miauwatch/backend';
 import {
-  Badge,
   Button,
   List,
   ListItem,
@@ -9,35 +8,22 @@ import {
   RadioGroup,
   type RadioOption,
   ScrollArea,
-  Switch,
+  SplitRow,
+  SplitRows,
   Text,
 } from '@shared/design-system';
-import {
-  INTERFACE_LANGUAGES,
-  languageName,
-  MEDIA_LANGUAGES,
-  mediaLanguage,
-  t as translate,
-  useT,
-} from '@shared/i18n';
-import { useOptionalNavigation } from '@shared/navigation';
+import { languageName, MEDIA_LANGUAGES, mediaLanguage, t as translate, useT } from '@shared/i18n';
+import { FocusGroup, useOptionalNavigation } from '@shared/navigation';
 import { type RefObject, useEffect, useRef, useState } from 'react';
 
-import { Part, SheetHeader, SheetLead, ViewHeading } from './PlayerSheet';
+import { SheetHeader, ViewHeading } from './PlayerSheet';
 import * as styles from './playerSheet.css';
 import { SubtitleTiming, type SubtitleTimingCue } from './SubtitleTiming';
 
-import ChevronDownIcon from '~icons/mdi/chevron-down';
 import ChevronRightIcon from '~icons/mdi/chevron-right';
-import ChevronUpIcon from '~icons/mdi/chevron-up';
 import CaptionsIcon from '~icons/mdi/closed-caption-outline';
-import CloudIcon from '~icons/mdi/cloud-outline';
-import HearingIcon from '~icons/mdi/ear-hearing';
-import FilmIcon from '~icons/mdi/filmstrip';
-import FolderIcon from '~icons/mdi/folder-outline';
-import SourcesIcon from '~icons/mdi/layers-outline';
+import SearchIcon from '~icons/mdi/magnify';
 import SyncIcon from '~icons/mdi/swap-horizontal';
-import LanguageIcon from '~icons/mdi/web';
 
 /** Navigation IDs inside the panel. */
 const NAV = {
@@ -46,33 +32,26 @@ const NAV = {
   language: 'subtitle-language',
   moreLanguages: 'subtitle-more-languages',
   allLanguages: 'subtitle-all-languages',
-  hearingImpaired: 'subtitle-hearing-impaired',
-  embedded: 'subtitle-embedded',
-  files: 'subtitle-files',
-  online: 'subtitle-online',
   search: 'subtitle-search',
-  onlineTracks: 'subtitle-online-tracks',
   tracks: 'subtitle-tracks',
   timing: 'subtitle-timing',
 } as const;
 
-/** The "no subtitles" choice (candidate IDs and language codes are never this). */
-const OFF = '__off__';
-/** Languages listed on the panel itself; the rest are behind More languages. */
-const LISTED_LANGUAGES = 4;
+const OFF_ROW = `${NAV.language}:off`;
+const languageRow = (language: string) => `${NAV.language}:${language}`;
+const moreRow = (language: string) => `${NAV.allLanguages}:${language}`;
 
-/** A drill-in view, and the row on the main view that opens it (focused again on return). */
-const VIEWS = {
-  languages: NAV.moreLanguages,
-  embedded: NAV.embedded,
-  files: NAV.files,
-  timing: NAV.timing,
-} as const;
-type View = keyof typeof VIEWS | 'main';
+/**
+ * A drill-in screen over the languages: a language's tracks, the languages without tracks, or the
+ * timing. Screens stack (a language opened from More languages returns there).
+ */
+type Screen =
+  | { kind: 'language'; language: string }
+  | { kind: 'more'; languages: readonly string[] }
+  | { kind: 'timing' };
 
 interface Preferences {
   language: string;
-  hearingImpaired: boolean;
 }
 
 const isMediaLanguage = (value: string | null | undefined): value is string =>
@@ -83,7 +62,6 @@ function readPreferences(key: string | null): Preferences {
     typeof navigator === 'undefined' ? 'en' : navigator.language.split('-')[0];
   const defaults = {
     language: isMediaLanguage(browserLanguage) ? browserLanguage : 'en',
-    hearingImpaired: false,
   };
   if (!key || typeof window === 'undefined') return defaults;
   try {
@@ -93,7 +71,6 @@ function readPreferences(key: string | null): Preferences {
     if (!stored) return defaults;
     return {
       language: isMediaLanguage(stored.language) ? stored.language : defaults.language,
-      hearingImpaired: stored.hearingImpaired === true,
     };
   } catch {
     return defaults;
@@ -109,48 +86,71 @@ function savePreferences(key: string | null, preferences: Preferences): void {
   }
 }
 
-/** A track as a choice: its language (and SDH), with the release it belongs to under it. */
-function trackOption(candidate: SubtitleCandidateDto): RadioOption {
+/** The set without `item`. */
+const without = (set: ReadonlySet<string>, item: string) => {
+  const next = new Set(set);
+  next.delete(item);
+  return next;
+};
+
+const isLocal = (candidate: SubtitleCandidateDto) =>
+  candidate.provider === 'embedded' || candidate.provider === 'torrent';
+
+/** The tracks of each language, in the order they were found. */
+function tracksByLanguage(candidates: readonly SubtitleCandidateDto[]) {
+  const byLanguage = new Map<string, SubtitleCandidateDto[]>();
+  for (const candidate of candidates) {
+    const language = mediaLanguage(candidate.language) ?? candidate.language;
+    const tracks = byLanguage.get(language);
+    if (tracks) tracks.push(candidate);
+    else byLanguage.set(language, [candidate]);
+  }
+  return byLanguage;
+}
+
+/** The profile's default first, then the rest by name in the interface language. */
+function byName(languages: Iterable<string>, first: string): string[] {
+  const locale = translate('meta.locale');
+  return [...languages].sort(
+    (left, right) =>
+      Number(right === first) - Number(left === first) ||
+      languageName(left).localeCompare(languageName(right), locale)
+  );
+}
+
+/** A track as a choice: its number in the language (and SDH), with where it comes from under it. */
+function trackOption(candidate: SubtitleCandidateDto, index: number): RadioOption {
+  const source =
+    candidate.provider === 'embedded'
+      ? translate('subtitles.embedded')
+      : candidate.provider === 'torrent'
+        ? translate('subtitles.files')
+        : translate('subtitles.online');
   return {
     value: candidate.id,
-    label: [candidate.languageLabel, candidate.hearingImpaired ? translate('subtitles.sdh') : null]
+    label: [
+      translate('subtitles.track', { number: index + 1 }),
+      candidate.hearingImpaired ? translate('subtitles.sdh') : null,
+    ]
       .filter(Boolean)
       .join(' · '),
-    description: candidate.release && candidate.release !== 'root' ? candidate.release : undefined,
+    description: [
+      source,
+      candidate.release && candidate.release !== 'root' ? candidate.release : null,
+    ]
+      .filter(Boolean)
+      .join(' · '),
   };
 }
 
 /**
- * The languages offered on the panel: the profile's default first, the one showing, those with a
- * track at hand, then the interface languages and the rest, up to LISTED_LANGUAGES (more when more
- * have tracks).
- */
-function listedLanguages(
-  defaultLanguage: string,
-  current: string | null,
-  candidates: readonly SubtitleCandidateDto[]
-): string[] {
-  const listed = [
-    ...new Set(
-      [
-        defaultLanguage,
-        current,
-        ...candidates.map(candidate => mediaLanguage(candidate.language)),
-      ].filter(isMediaLanguage)
-    ),
-  ];
-  for (const language of [...INTERFACE_LANGUAGES, ...MEDIA_LANGUAGES]) {
-    if (listed.length >= LISTED_LANGUAGES) break;
-    if (!listed.includes(language)) listed.push(language);
-  }
-  return listed;
-}
-
-/**
  * Closed captions: a Button in the player's controls row opening a modal side sheet over the
- * player (`container`), its full height. The main view picks the subtitle language (the
- * profile's default marked), hearing impaired, and where tracks come from (the video file, the
- * torrent's files, online), with the timing; each of those opens a view of its own. Back returns from a view to the main one, then closes the panel.
+ * player (`container`), its full height. The main screen lists Off and every language with
+ * tracks; a language row chooses the language (its last used track, else its first) and, to its
+ * right, opens its tracks, where more can be searched for online. More languages lists the
+ * languages without tracks, each searched for online on a press; one that has tracks then works
+ * like a row of the main screen, and is listed there. Back returns to the screen before, then
+ * closes the panel.
  */
 export function SubtitleMenu({
   searchPreferences,
@@ -161,12 +161,12 @@ export function SubtitleMenu({
   configured,
   available,
   loading,
+  searchingLanguage = null,
   message,
   selectedId,
   offset,
   onSearch,
   onSelect,
-  onShowLanguage,
   onOffsetChange,
   preferencesKey,
   defaultLanguage,
@@ -180,41 +180,51 @@ export function SubtitleMenu({
   onOpenChange?: (open: boolean) => void;
   /** The player, which the sheet covers the end of (also in full screen). */
   container?: HTMLElement | null;
-  searchPreferences?: { language: string; hearingImpaired: boolean };
+  searchPreferences?: { language: string };
   videoRef?: RefObject<PlayerMedia | null>;
   subtitleCues?: SubtitleTimingCue[];
   pendingPosition?: number;
   candidates: SubtitleCandidateDto[];
   configured: boolean | null;
   available: boolean | null;
+  /** The tracks are being looked for (the player's own search, at start or for a language). */
   loading: boolean;
+  /** The language `onSearch` is looking up, while it does. */
+  searchingLanguage?: string | null;
   message: string;
   selectedId: string | null;
   offset: number;
-  onSearch: (language: string, hearingImpaired: boolean) => void;
-  onSelect: (id: string | null) => void;
   /**
-   * Shows subtitles in a language: a track of it at hand, else one searched for. Without it, a
-   * language choice searches online.
+   * Looks a language's tracks up online, adding them to `candidates`; what shows stays. Resolves
+   * true once the online provider answered (not when it wasn't asked, or failed).
    */
-  onShowLanguage?: (language: string, hearingImpaired: boolean) => void;
+  onSearch: (language: string) => Promise<boolean> | void;
+  onSelect: (id: string | null) => void;
   onOffsetChange: (offset: number) => void;
   preferencesKey: string | null;
-  /** The profile's subtitle language for this title, marked Default (ISO 639-1). */
+  /** The profile's subtitle language for this title, listed first (ISO 639-1). */
   defaultLanguage?: string;
 }) {
   const t = useT();
   const navigation = useOptionalNavigation();
   const [open, setOpen] = useState(false);
-  const [view, setView] = useState<View>('main');
-  const [onlineOpen, setOnlineOpen] = useState(false);
-  /** The language last chosen, shown as chosen while its track is looked for. */
-  const [chosenLanguage, setChosenLanguage] = useState<string | null>(null);
+  const [screens, setScreens] = useState<Screen[]>([]);
+  /**
+   * Languages a provider answered a search for since the panel opened: only those can say nothing
+   * was found (not one it couldn't search, or whose search failed).
+   */
+  const [searched, setSearched] = useState<ReadonlySet<string>>(new Set());
   const onOpenChangeRef = useRef(onOpenChange);
   onOpenChangeRef.current = onOpenChange;
+  /** Bumped as the panel closes: a search answered after that is not this opening's. */
+  const opening = useRef(0);
   useEffect(() => {
     onOpenChangeRef.current?.(open);
-    if (!open) setView('main');
+    if (!open) {
+      opening.current++;
+      setScreens([]);
+      setSearched(new Set());
+    }
   }, [open]);
   const [preferences, setPreferences] = useState(() => readPreferences(preferencesKey));
   const updatePreferences = (next: Preferences) => {
@@ -230,201 +240,145 @@ export function SubtitleMenu({
     if (searchPreferences) setPreferences(searchPreferences);
   }, [searchPreferences]);
 
-  const embedded = candidates.filter(candidate => candidate.provider === 'embedded');
-  const files = candidates.filter(candidate => candidate.provider === 'torrent');
-  const embeddedCount = embedded.length;
-  const filesCount = files.length;
+  const byLanguage = tracksByLanguage(candidates);
+  const selected = candidates.find(candidate => candidate.id === selectedId) ?? null;
+  const showing = selected ? (mediaLanguage(selected.language) ?? selected.language) : null;
+  const profileDefault = isMediaLanguage(defaultLanguage) ? defaultLanguage : preferences.language;
+
+  /** The track last shown in each language, chosen again when its language is. */
+  const lastTrack = useRef(new Map<string, string>());
+  useEffect(() => {
+    if (selected && showing) lastTrack.current.set(showing, selected.id);
+  }, [selected, showing]);
 
   // Turning subtitles off leaves nothing to time
   useEffect(() => {
-    if (!selectedId) setView(current => (current === 'timing' ? 'main' : current));
+    if (!selectedId) setScreens(current => current.filter(screen => screen.kind !== 'timing'));
   }, [selectedId]);
 
-  // A view opens on its choices (Back, when it has none); coming back from it lands on the row
-  // that opened it
-  const returnTo = useRef<string | null>(null);
+  // A screen opens on its choices; coming back from it lands on the row that opened it
+  const returnTo = useRef<{ id: string; part?: string }[]>([]);
+  const screen = screens.length ? screens[screens.length - 1] : null;
+  const depth = screens.length;
+  const previousDepth = useRef(0);
   useEffect(() => {
-    if (view !== 'main') {
+    const deeper = depth > previousDepth.current;
+    previousDepth.current = depth;
+    if (deeper && screen) {
       // Timing focuses its own adjustment
-      const entry: Partial<Record<Exclude<View, 'main'>, string>> = {
-        languages: NAV.allLanguages,
-        embedded: embeddedCount ? NAV.tracks : NAV.back,
-        files: filesCount ? NAV.tracks : NAV.back,
-      };
-      const target = entry[view];
-      if (target) navigation?.focus(target);
+      if (screen.kind === 'language') navigation?.focus(NAV.tracks);
+      else if (screen.kind === 'more') navigation?.focus(NAV.allLanguages);
       return;
     }
-    if (!returnTo.current) return;
-    navigation?.focus(returnTo.current);
-    returnTo.current = null;
-    // Only a change of view moves focus; the store's methods are stable
+    const target = returnTo.current.pop();
+    if (target) navigation?.focus(target.id, target.part ? { part: target.part } : undefined);
+    // Only a change of screen moves focus; the store's methods are stable
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view]);
-  const openView = (next: Exclude<View, 'main'>) => setView(next);
-  const backToMain = () => {
-    if (view !== 'main') returnTo.current = VIEWS[view];
-    setView('main');
+  }, [depth]);
+  const push = (next: Screen, from: string, part?: string) => {
+    returnTo.current.push({ id: from, part });
+    setScreens(current => [...current, next]);
+  };
+  const back = () => setScreens(current => current.slice(0, -1));
+  useEffect(() => {
+    if (!open) returnTo.current = [];
+  }, [open]);
+
+  /** Shows the language: its last used track, else its first plain one (not SDH), else its first. */
+  const chooseLanguage = (language: string) => {
+    const tracks = byLanguage.get(language);
+    if (!tracks?.length) return;
+    if (isMediaLanguage(language)) updatePreferences({ language });
+    if (showing === language) return;
+    const last = lastTrack.current.get(language);
+    const track =
+      tracks.find(candidate => candidate.id === last) ??
+      tracks.find(candidate => !candidate.hearingImpaired) ??
+      tracks[0];
+    onSelect(track.id);
+  };
+  const search = (language: string) => {
+    if (searchingLanguage === language) return;
+    setSearched(current => without(current, language));
+    const current = opening.current;
+    // A search that throws or rejects failed: it stays one to try again
+    void new Promise<boolean | void>(resolve => resolve(onSearch(language)))
+      .catch(() => false)
+      .then(answered => {
+        if (answered && opening.current === current)
+          setSearched(searched => new Set(searched).add(language));
+      });
   };
 
-  const selected = candidates.find(candidate => candidate.id === selectedId) ?? null;
-  const showing = selected ? (mediaLanguage(selected.language) ?? null) : null;
-  // A chosen language counts as chosen while its track is looked for
-  const currentLanguage = showing ?? (loading ? chosenLanguage : null);
-  const profileDefault = isMediaLanguage(defaultLanguage) ? defaultLanguage : preferences.language;
-  const languages = listedLanguages(profileDefault, currentLanguage, candidates);
-  const languageOption = (language: string): RadioOption => ({
-    value: language,
-    label: languageName(language),
-    metadata: language === profileDefault ? <Badge>{t('subtitles.default')}</Badge> : undefined,
-  });
-  const chooseLanguage = (value: string) => {
-    if (value === OFF) {
-      setChosenLanguage(null);
-      onSelect(null);
-      return;
-    }
-    setChosenLanguage(value);
-    updatePreferences({ ...preferences, language: value });
-    if (onShowLanguage) onShowLanguage(value, preferences.hearingImpaired);
-    else onSearch(value, preferences.hearingImpaired);
+  const countText = (language: string) => {
+    const count = byLanguage.get(language)?.length ?? 0;
+    return {
+      suffix: t('subtitles.count', { count }),
+      description: t('subtitles.trackCount', { count }),
+    };
   };
-
-  const online = candidates.filter(
-    candidate => candidate.provider !== 'embedded' && candidate.provider !== 'torrent'
-  );
-  const trackChoice = (tracks: SubtitleCandidateDto[], groupNavId: string) => (
-    <RadioGroup
-      navId={groupNavId}
-      appearance="rows"
-      label={t('subtitles.tracks')}
-      hideLabel
-      options={[{ value: OFF, label: t('subtitles.off') }, ...tracks.map(trackOption)]}
-      value={
-        selectedId === null
-          ? OFF
-          : tracks.some(candidate => candidate.id === selectedId)
-            ? selectedId
-            : null
-      }
-      onChange={value => onSelect(value === OFF ? null : value)}
+  /** A language with tracks: chooses it, and opens its tracks to the right. */
+  const trackedRow = (language: string, rowId: string) => (
+    <SplitRow
+      key={language}
+      navId={rowId}
+      kind="radio"
+      label={languageName(language)}
+      {...countText(language)}
+      checked={showing === language}
+      onActivate={() => chooseLanguage(language)}
+      onOpen={() => push({ kind: 'language', language }, rowId, 'open')}
+      openLabel={t('subtitles.languageTracks', { language: languageName(language) })}
     />
   );
 
   const label = t('subtitles.subtitles');
   const offsetText = `${offset > 0 ? '+' : ''}${Number(offset.toFixed(2))}`;
 
-  const viewTitles: Record<Exclude<View, 'main'>, string> = {
-    languages: t('subtitles.moreLanguages'),
-    embedded: t('subtitles.embedded'),
-    files: t('subtitles.files'),
-    timing: t('subtitles.timingTitle'),
-  };
+  const languages = [...byLanguage.keys()].sort(
+    (left, right) =>
+      Number(right === profileDefault) - Number(left === profileDefault) ||
+      Number(right === showing) - Number(left === showing) ||
+      languageName(left).localeCompare(languageName(right), t('meta.locale'))
+  );
+  const withoutTracks = () =>
+    byName(
+      MEDIA_LANGUAGES.filter(language => !byLanguage.has(language)),
+      profileDefault
+    );
 
-  const mainView = (
+  const mainScreen = (
     <>
-      <Part
-        icon={<LanguageIcon />}
-        title={t('subtitles.language')}
-        description={t('subtitles.languageDescription')}
-      >
-        <RadioGroup
-          navId={NAV.language}
-          appearance="rows"
-          label={t('subtitles.language')}
-          hideLabel
-          options={[{ value: OFF, label: t('subtitles.off') }, ...languages.map(languageOption)]}
-          value={currentLanguage ?? (selected ? null : OFF)}
-          onChange={chooseLanguage}
-        />
+      <div className={styles.part}>
+        <FocusGroup id={NAV.language} layout="vertical">
+          <SplitRows radio label={t('subtitles.language')}>
+            <SplitRow
+              navId={OFF_ROW}
+              kind="radio"
+              label={t('subtitles.off')}
+              checked={selectedId === null}
+              // Always passed on: turning off also cancels a search that would pick a track
+              onActivate={() => onSelect(null)}
+            />
+            {languages.map(language => trackedRow(language, languageRow(language)))}
+          </SplitRows>
+        </FocusGroup>
+        {loading && <Text tone="secondary">{t('subtitles.searching')}</Text>}
         <List>
           <ListItem
             navId={NAV.moreLanguages}
             title={t('subtitles.moreLanguages')}
             metadata={<ChevronRightIcon aria-hidden="true" />}
-            onClick={() => openView('languages')}
+            onClick={() => push({ kind: 'more', languages: withoutTracks() }, NAV.moreLanguages)}
           />
         </List>
-      </Part>
-      <div className={styles.part}>
-        <div className={styles.toggleRow}>
-          <SheetLead icon={<HearingIcon />} />
-          <span className={styles.toggle}>
-            <Switch
-              navId={NAV.hearingImpaired}
-              label={t('subtitles.hearingImpaired')}
-              description={t('subtitles.hearingImpairedDescription')}
-              checked={preferences.hearingImpaired}
-              onCheckedChange={checked =>
-                updatePreferences({ ...preferences, hearingImpaired: checked })
-              }
-            />
-          </span>
-        </div>
       </div>
-      <Part
-        icon={<SourcesIcon />}
-        title={t('subtitles.sources')}
-        description={t('subtitles.sourcesDescription')}
-      >
-        <List>
-          <ListItem
-            navId={NAV.embedded}
-            leading={<FilmIcon aria-hidden="true" />}
-            title={t('subtitles.embedded')}
-            description={t('subtitles.embeddedDescription', { count: embedded.length })}
-            metadata={<ChevronRightIcon aria-hidden="true" />}
-            onClick={() => openView('embedded')}
-          />
-          <ListItem
-            navId={NAV.files}
-            leading={<FolderIcon aria-hidden="true" />}
-            title={t('subtitles.files')}
-            description={t('subtitles.filesDescription', { count: files.length })}
-            metadata={<ChevronRightIcon aria-hidden="true" />}
-            onClick={() => openView('files')}
-          />
-          <ListItem
-            navId={NAV.online}
-            leading={<CloudIcon aria-hidden="true" />}
-            title={t('subtitles.online')}
-            description={t('subtitles.onlineDescription')}
-            metadata={
-              onlineOpen ? (
-                <ChevronUpIcon aria-hidden="true" />
-              ) : (
-                <ChevronDownIcon aria-hidden="true" />
-              )
-            }
-            onClick={() => setOnlineOpen(value => !value)}
-          />
-        </List>
-        {onlineOpen && (
-          <div className={styles.online}>
-            <Button
-              navId={NAV.search}
-              loading={loading}
-              onClick={() => onSearch(preferences.language, preferences.hearingImpaired)}
-            >
-              {loading
-                ? t('subtitles.searching')
-                : t('subtitles.searchIn', { language: languageName(preferences.language) })}
-            </Button>
-            {configured === false && <Text tone="secondary">{t('subtitles.notConfigured')}</Text>}
-            {configured && available === false && (
-              <Text tone="secondary">{t('subtitles.providerUnavailable')}</Text>
-            )}
-            {online.length > 0 && trackChoice(online, NAV.onlineTracks)}
-          </div>
-        )}
-      </Part>
       <div className={styles.part}>
         <List>
           <ListItem
             navId={NAV.timing}
             leading={<SyncIcon aria-hidden="true" />}
             title={t('subtitles.synchronize')}
-            description={t('subtitles.synchronizeDescription')}
             metadata={
               <>
                 {selectedId && t('subtitles.offsetValue', { offset: offsetText })}
@@ -432,44 +386,110 @@ export function SubtitleMenu({
               </>
             }
             disabled={!selectedId}
-            onClick={() => openView('timing')}
+            onClick={() => push({ kind: 'timing' }, NAV.timing)}
           />
         </List>
       </div>
     </>
   );
 
-  const viewContent = (current: Exclude<View, 'main'>) => {
-    switch (current) {
-      case 'languages':
-        return (
+  const providerNote =
+    configured === false ? (
+      <Text tone="secondary">{t('subtitles.notConfigured')}</Text>
+    ) : configured && available === false ? (
+      <Text tone="secondary">{t('subtitles.providerUnavailable')}</Text>
+    ) : null;
+
+  const languageScreen = (language: string) => {
+    const tracks = byLanguage.get(language) ?? [];
+    const searching = searchingLanguage === language;
+    const nothingOnline =
+      searched.has(language) && !searching && !tracks.some(candidate => !isLocal(candidate));
+    return (
+      <>
+        {tracks.length > 0 && (
           <RadioGroup
-            navId={NAV.allLanguages}
+            navId={NAV.tracks}
             appearance="rows"
-            label={t('subtitles.language')}
+            label={t('subtitles.tracks')}
             hideLabel
-            options={[...MEDIA_LANGUAGES]
-              .map(languageOption)
-              .sort((left, right) => left.label.localeCompare(right.label, t('meta.locale')))}
-            value={currentLanguage}
-            onChange={value => {
-              backToMain();
-              chooseLanguage(value);
-            }}
+            options={tracks.map(trackOption)}
+            value={tracks.some(candidate => candidate.id === selectedId) ? selectedId : null}
+            onChange={onSelect}
           />
-        );
-      case 'embedded':
-        return embedded.length ? (
-          trackChoice(embedded, NAV.tracks)
-        ) : (
-          <Text tone="secondary">{t('subtitles.noTracks')}</Text>
-        );
-      case 'files':
-        return files.length ? (
-          trackChoice(files, NAV.tracks)
-        ) : (
-          <Text tone="secondary">{t('subtitles.noTracks')}</Text>
-        );
+        )}
+        <div className={styles.online}>
+          <Button
+            navId={NAV.search}
+            icon={<SearchIcon />}
+            loading={searching}
+            onClick={() => search(language)}
+          >
+            {searching ? t('subtitles.searching') : t('subtitles.searchOnline')}
+          </Button>
+          {providerNote}
+          {nothingOnline && <Text tone="secondary">{t('subtitles.noneOnline')}</Text>}
+        </div>
+      </>
+    );
+  };
+
+  const moreScreen = (moreLanguages: readonly string[]) => (
+    <>
+      <FocusGroup id={NAV.allLanguages} layout="vertical">
+        {/* A choice once a language has tracks; only searches before that */}
+        <SplitRows
+          radio={moreLanguages.some(language => byLanguage.has(language))}
+          label={t('subtitles.moreLanguages')}
+        >
+          {moreLanguages.map(language => {
+            const rowId = moreRow(language);
+            if (byLanguage.has(language)) return trackedRow(language, rowId);
+            const searching = searchingLanguage === language;
+            const noneFound = searched.has(language) && !searching;
+            return (
+              <SplitRow
+                key={language}
+                navId={rowId}
+                kind="action"
+                icon={<SearchIcon />}
+                label={languageName(language)}
+                description={
+                  searching
+                    ? t('subtitles.searching')
+                    : noneFound
+                      ? undefined
+                      : t('subtitles.searchOnline')
+                }
+                detail={noneFound ? t('subtitles.noneFound') : undefined}
+                busy={searching}
+                onActivate={() => search(language)}
+              />
+            );
+          })}
+        </SplitRows>
+      </FocusGroup>
+      {providerNote && <div className={styles.note}>{providerNote}</div>}
+    </>
+  );
+
+  const screenTitle = (current: Screen) => {
+    switch (current.kind) {
+      case 'language':
+        return languageName(current.language);
+      case 'more':
+        return t('subtitles.moreLanguages');
+      case 'timing':
+        return t('subtitles.timingTitle');
+    }
+  };
+
+  const screenContent = (current: Screen) => {
+    switch (current.kind) {
+      case 'language':
+        return languageScreen(current.language);
+      case 'more':
+        return moreScreen(current.languages);
       case 'timing':
         return (
           <SubtitleTiming
@@ -487,9 +507,9 @@ export function SubtitleMenu({
   return (
     <Popover
       open={open}
-      onDismiss={() => (view === 'main' ? setOpen(false) : backToMain())}
+      onDismiss={() => (screen ? back() : setOpen(false))}
       modality="modal"
-      title={view === 'main' ? t('subtitles.panelTitle') : viewTitles[view]}
+      title={screen ? screenTitle(screen) : t('subtitles.panelTitle')}
       hideTitle
       placement="sheet"
       container={container}
@@ -518,18 +538,18 @@ export function SubtitleMenu({
       />
       <div className={styles.body}>
         <ScrollArea label={label}>
-          {view === 'main' ? (
-            mainView
-          ) : (
+          {screen ? (
             <>
               <ViewHeading
-                title={viewTitles[view]}
+                title={screenTitle(screen)}
                 backLabel={t('subtitles.back')}
                 backNavId={NAV.back}
-                onBack={backToMain}
+                onBack={back}
               />
-              {viewContent(view)}
+              {screenContent(screen)}
             </>
+          ) : (
+            mainScreen
           )}
           {message && (
             <div className={styles.note}>

@@ -24,6 +24,7 @@ import { MediaService } from '@services/media/media.service';
 import { MediaLoadClientService } from '@services/media-load/media-load-client.service';
 import { createStorageHandoff } from '@services/media-load/storage-handoff';
 import { NotificationService } from '@services/notifications/notification.service';
+import { AudioHuntService } from '@services/playback/audio-hunt.service';
 import { AudioPlaybackService } from '@services/playback/audio-playback.service';
 import { AudioSourcesService } from '@services/playback/audio-sources.service';
 import { ClamAvService } from '@services/playback/clamav.service';
@@ -48,6 +49,7 @@ import { SearchService } from '@services/search/search.service';
 import { AuditLogService } from '@services/security/audit-log.service';
 import { createSecurityCleanup } from '@services/security/security-cleanup';
 import { SourceMetadataFileService, SourceService } from '@services/source';
+import { ReleaseLanguageService } from '@services/source/release-language.service';
 import { SearchTitlesService } from '@services/source/search-titles.service';
 import { SourceAvailabilityService } from '@services/source/source-availability.service';
 import { SourceHealthService } from '@services/source/source-health.service';
@@ -134,6 +136,7 @@ try {
     configurationService,
     { sourcesClient: sourcesClientService }
   );
+  const searchTitles = new SearchTitlesService(catalogClient, db.getUserRepository());
   const sourceService = new SourceService({
     db,
     peers: mediaLoadClient,
@@ -143,7 +146,8 @@ try {
     backgroundJobs,
     notifications: notificationService,
     availability: sourceAvailabilityService,
-    searchTitles: new SearchTitlesService(catalogClient, db.getUserRepository()),
+    searchTitles,
+    releaseLanguages: new ReleaseLanguageService(catalogClient, searchTitles),
   });
   const playbackTargetService = new PlaybackTargetService(
     db,
@@ -220,6 +224,12 @@ try {
     watchOnce: watchOnceService,
     abandonedHours: configurationService.getOrThrow('WATCH_ONCE_ABANDONED_HOURS'),
   });
+  const audioHuntService = new AudioHuntService({
+    preparation: playablePreparationService,
+    audio: audioPlaybackService,
+    mediaLoad: mediaLoadClient,
+    canReachPeers: () => sourceService.canRunPeerJobs(),
+  });
   const progressService = new ProgressService(
     db,
     listClient,
@@ -241,6 +251,7 @@ try {
     remux: tvRemuxService,
     watchOnce: watchOnceService,
     users: db.getUserRepository(),
+    audioHunt: audioHuntService,
   });
   const audioSourcesService = new AudioSourcesService(
     mediaService,

@@ -204,12 +204,12 @@ export function PlayerControls({
   subtitleConfigured,
   subtitleAvailable,
   subtitleLoading,
+  subtitleSearchingLanguage,
   subtitleMessage,
   selectedSubtitleId,
   subtitleOffset,
   onSearchSubtitles,
   onSelectSubtitle,
-  onShowSubtitleLanguage,
   onSubtitleOffsetChange,
   subtitlePreferencesKey,
   subtitleDefaultLanguage,
@@ -238,19 +238,20 @@ export function PlayerControls({
   nextEpisodeLabel?: string;
   /** Plays the next episode; the header has no such button without it. */
   onNextEpisode?: () => void;
-  subtitleSearchPreferences?: { language: string; hearingImpaired: boolean };
+  subtitleSearchPreferences?: { language: string };
   subtitleCues?: SubtitleTimingCue[];
   subtitleCandidates: SubtitleCandidateDto[];
   subtitleConfigured: boolean | null;
   subtitleAvailable: boolean | null;
   subtitleLoading: boolean;
+  /** The language `onSearchSubtitles` is looking up, while it does. */
+  subtitleSearchingLanguage?: string | null;
   subtitleMessage: string;
   selectedSubtitleId: string | null;
   subtitleOffset: number;
-  onSearchSubtitles: (language: string, hearingImpaired: boolean) => void;
+  /** Looks a language's subtitle tracks up online, adding them; what shows stays. */
+  onSearchSubtitles: (language: string) => Promise<boolean> | void;
   onSelectSubtitle: (id: string | null) => void;
-  /** Shows subtitles in a language (a track at hand, else one searched for). */
-  onShowSubtitleLanguage?: (language: string, hearingImpaired: boolean) => void;
   onSubtitleOffsetChange: (offset: number) => void;
   subtitlePreferencesKey: string | null;
   /** The profile's subtitle language for the title, marked Default in the subtitle panel. */
@@ -844,12 +845,12 @@ export function PlayerControls({
                 configured={subtitleConfigured}
                 available={subtitleAvailable}
                 loading={subtitleLoading}
+                searchingLanguage={subtitleSearchingLanguage}
                 message={subtitleMessage}
                 selectedId={selectedSubtitleId}
                 offset={subtitleOffset}
                 onSearch={onSearchSubtitles}
                 onSelect={onSelectSubtitle}
-                onShowLanguage={onShowSubtitleLanguage}
                 onOffsetChange={onSubtitleOffsetChange}
                 preferencesKey={subtitlePreferencesKey}
                 defaultLanguage={subtitleDefaultLanguage}

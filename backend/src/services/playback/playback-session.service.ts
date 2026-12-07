@@ -24,7 +24,14 @@ import type { SourceWarmupController } from '@services/preload/source-warmup.con
 import { findResumeFraction } from '@services/progress/resume-fraction';
 import type { SourceHealthService } from '@services/source/source-health.service';
 import { viewerLanguages } from '@utils/release-language.util';
+import { probedLanguages } from '@utils/stream-language.util';
 
+import {
+  type AudioHuntService,
+  audioVerdict,
+  PLAYING_HUNT,
+  PRELOAD_HUNT,
+} from './audio-hunt.service';
 import {
   AudioConversionRequiredError,
   AudioPlaybackError,
@@ -94,7 +101,9 @@ export interface PlaybackDeliveryUpdate {
   userId: string;
   sessionId?: string;
   playbackId: string;
+  /** `audio-found`: another source has audio in the viewer's language, which this one lacks. */
   update:
+    | { type: 'audio-found'; sourceId: number; language: string }
     | { type: 'delivery'; delivery: PlaybackDelivery; streamUrl: string }
     | { type: 'recreate'; reason: string }
     | { type: 'unprobed' };
@@ -261,6 +270,8 @@ export interface PlaybackSessionServiceOptions {
   remux?: Pick<TvRemuxService, 'existing' | 'onChange' | 'request' | 'status' | 'usable'>;
   watchOnce?: WatchOnceService;
   users?: Pick<UserRepository, 'findWatchOnceById'>;
+  /** Looks for a source with the viewer's audio language when the chosen one lacks it. */
+  audioHunt?: Pick<AudioHuntService, 'hunt'>;
 }
 
 export class PlaybackSessionService {
@@ -295,6 +306,7 @@ export class PlaybackSessionService {
   >;
   private readonly watchOnce?: WatchOnceService;
   private readonly users?: Pick<UserRepository, 'findWatchOnceById'>;
+  private readonly audioHunt?: Pick<AudioHuntService, 'hunt'>;
 
   constructor({
     db,
@@ -310,6 +322,7 @@ export class PlaybackSessionService {
     remux,
     watchOnce,
     users,
+    audioHunt,
   }: PlaybackSessionServiceOptions) {
     this.preparation = preparation;
     this.warmup = warmup;
@@ -322,6 +335,7 @@ export class PlaybackSessionService {
     this.remux = remux;
     this.watchOnce = watchOnce;
     this.users = users;
+    this.audioHunt = audioHunt;
     this.grants = db.getPlaybackGrantRepository();
     this.ttlMs = config.getOrThrow('STREAM_TOKEN_EXPIRATION');
     sourceHealth?.onFailed(sourceId => this.failOver(sourceId));
@@ -691,6 +705,13 @@ export class PlaybackSessionService {
     });
     // The remux may have progressed while the session was set up, with no event left to hear.
     if (awaitingRemux) void this.recheckRemux(playbackId);
+    if (options.deferDownload)
+      void this.huntAudioAhead(playable, prepared.target ?? null, {
+        ...preferences,
+        allowHevc,
+        decodesHevc,
+      });
+    else if (delivery && !pendingTarget) this.huntAudio(playbackId, delivery);
     if (pendingTarget) {
       this.deliverWhenProbed(pendingTarget, preferences, {
         userId,
@@ -1174,6 +1195,77 @@ export class PlaybackSessionService {
     }
   }
 
+  /**
+   * The playing file has no audio in the viewer's chosen language (its tracks name others): look
+   * for a source that has it while the viewer watches, and offer it once found. A source the viewer
+   * chose plays as chosen; files whose tracks are untagged may hold the language, and are kept.
+   */
+  private huntAudio(playbackId: string, delivery: PlaybackDelivery): void {
+    const live = this.liveSessions.get(playbackId);
+    const language = live?.preferences.audioLanguage;
+    if (!this.audioHunt || !live || !language || live.chosenSource || live.retiring) return;
+    const tracks = delivery.audioTracks ?? [];
+    const playing = probedLanguages({
+      streams: tracks.map(track => ({
+        codec_type: 'audio',
+        tags: { language: track.language ?? undefined, title: track.title ?? undefined },
+      })),
+    }).audio;
+    if (audioVerdict(playing, language) !== 'lacks') return;
+    const current = () => this.liveSessions.get(playbackId) === live && !live.retiring;
+    void this.audioHunt
+      .hunt({
+        key: this.huntKey(live.playable, live.preferences, language),
+        playable: live.playable,
+        preferences: { ...live.preferences, audioLanguage: language },
+        exclude: [live.sourceId],
+        budget: PLAYING_HUNT,
+        wanted: current,
+      })
+      .then(source => {
+        if (!source || source.id === live.sourceId || !current()) return;
+        for (const listener of this.deliveryListeners)
+          listener({
+            userId: live.userId,
+            ...(live.sessionId ? { sessionId: live.sessionId } : {}),
+            playbackId,
+            update: { type: 'audio-found', sourceId: source.id, language },
+          });
+      });
+  }
+
+  /**
+   * A playable prepared ahead (the next episode) whose file isn't known to have the viewer's
+   * audio language: look for one that has it in the background. What is found is stored, so the
+   * playable's next session (and its download) ranks that source first.
+   */
+  private async huntAudioAhead(
+    playable: PlayableRef,
+    target: PlaybackTarget | null,
+    preferences: PlaybackPreferences
+  ): Promise<void> {
+    const language = preferences.audioLanguage;
+    if (!this.audioHunt || !language || !target) return;
+    // The prepared file's own probe decides: a season pack's languages (`audioLangProbed`) merge
+    // every episode's, so another episode's track would hide this one lacking it
+    const known = await this.audioPlaybackService?.knownProbe(target).catch(() => null);
+    if (known && audioVerdict(probedLanguages(known).audio, language) === 'has') return;
+    void this.audioHunt.hunt({
+      key: this.huntKey(playable, preferences, language),
+      playable,
+      preferences: { ...preferences, audioLanguage: language },
+      budget: PRELOAD_HUNT,
+    });
+  }
+
+  /**
+   * Hunts are shared by playable and language, and by what the hunt may pick: a session that
+   * can't play H.265 must not be offered one found for a session that can.
+   */
+  private huntKey(playable: PlayableRef, preferences: PlaybackPreferences, language: string) {
+    return `${this.playableKey(playable)}:${language}:${preferences.allowHevc ? 'hevc' : 'avc'}`;
+  }
+
   private deliverWhenProbed(
     target: PlaybackTarget,
     preferences: AudioPlaybackPreferences,
@@ -1232,6 +1324,7 @@ export class PlaybackSessionService {
           if (fits) live.awaitingRemux = true;
         }
         emit({ type: 'delivery', delivery, streamUrl: this.streamUrl(streamingKey, delivery) });
+        this.huntAudio(address.playbackId, delivery);
         // A remux event heard before the session was waiting for it was dropped: ask again.
         if (live?.awaitingRemux) void this.recheckRemux(address.playbackId);
       })

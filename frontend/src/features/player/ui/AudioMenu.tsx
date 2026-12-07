@@ -1,10 +1,5 @@
-import type {
-  AudioSourceDto,
-  AudioSourceTrack,
-  CreatePlaybackSessionResponse,
-} from '@miauwatch/backend';
+import type { AudioSourceDto, CreatePlaybackSessionResponse } from '@miauwatch/backend';
 import {
-  Badge,
   Button,
   IconButton,
   List,
@@ -13,24 +8,22 @@ import {
   RadioGroup,
   type RadioOption,
   ScrollArea,
-  Select,
-  type SelectItems,
+  SplitRow,
+  SplitRows,
   Text,
 } from '@shared/design-system';
 import { languageName, MEDIA_LANGUAGES, mediaLanguage, t as translate, useT } from '@shared/i18n';
 import { qualityLabel, sourceLabel } from '@shared/lib/source-quality';
+import { FocusGroup, useOptionalNavigation } from '@shared/navigation';
 import { useEffect, useRef, useState } from 'react';
 
-import { Part, SheetHeader } from './PlayerSheet';
+import { SheetHeader, ViewHeading } from './PlayerSheet';
 import * as styles from './playerSheet.css';
 
-import ChevronDownIcon from '~icons/mdi/chevron-down';
-import ChevronUpIcon from '~icons/mdi/chevron-up';
-import CloudIcon from '~icons/mdi/cloud-outline';
+import ChevronRightIcon from '~icons/mdi/chevron-right';
 import HeadphonesIcon from '~icons/mdi/headphones';
 import SearchIcon from '~icons/mdi/magnify';
 import PlayIcon from '~icons/mdi/play';
-import LanguageIcon from '~icons/mdi/web';
 
 export type AudioTrack = NonNullable<
   NonNullable<CreatePlaybackSessionResponse['delivery']>['audioTracks']
@@ -39,16 +32,25 @@ export type AudioTrack = NonNullable<
 /** Navigation IDs inside the panel. */
 const NAV = {
   close: 'audio-close',
+  back: 'audio-back',
+  language: 'audio-language',
+  moreLanguages: 'audio-more-languages',
+  allLanguages: 'audio-all-languages',
   tracks: 'audio-tracks',
-  moreTracks: 'audio-more-tracks',
-  searchLanguage: 'audio-search-language',
   search: 'audio-search',
-  sources: 'audio-sources',
   source: (id: number) => `audio-source-${id}`,
 } as const;
 
-/** Tracks listed before More languages. */
-const LISTED_TRACKS = 5;
+/** A track that names no language is listed under this code. */
+const UNKNOWN = 'und';
+
+const languageRow = (language: string) => `${NAV.language}:${language}`;
+const moreRow = (language: string) => `${NAV.allLanguages}:${language}`;
+
+/** A drill-in screen: a language's tracks and sources, or the languages with neither. */
+type Screen =
+  | { kind: 'language'; language: string }
+  | { kind: 'more'; languages: readonly string[] };
 
 /** A channel count as its speaker layout ("5.1"); other counts as a number of channels. */
 function channelLayout(channels: number | null | undefined): string | null {
@@ -57,24 +59,34 @@ function channelLayout(channels: number | null | undefined): string | null {
   return layouts[channels] ?? translate('audio.channels', { count: channels });
 }
 
+/** The language a track is listed under. */
+const trackLanguage = (language: string | null | undefined) => {
+  const code = mediaLanguage(language);
+  return !code || code === UNKNOWN ? UNKNOWN : code;
+};
+
+const nameOf = (language: string) =>
+  language === UNKNOWN ? translate('audio.unknownLanguage') : languageName(language);
+
 /**
- * A track's name: its language, whether that is the title's original language or a dub (when the
- * original is known), and its channel layout: "English · Original (5.1)".
+ * What a track or source is, after its name: Original or Dubbed (when the title's language is
+ * known) and the channel layout, e.g. "Track 1 · Original (5.1)".
  */
-function trackLabel(
-  track: Pick<AudioSourceTrack, 'language' | 'channels'>,
-  originalLanguage: string | null | undefined,
-  fallback: string
+function audioLabel(
+  name: string,
+  language: string,
+  channels: number | null | undefined,
+  originalLanguage: string | null | undefined
 ): string {
-  const language = mediaLanguage(track.language === 'und' ? null : track.language);
+  const original = mediaLanguage(originalLanguage);
   const kind =
-    language && originalLanguage
-      ? language === mediaLanguage(originalLanguage)
+    language !== UNKNOWN && original
+      ? language === original
         ? translate('audio.original')
         : translate('audio.dubbed')
       : null;
-  const layout = channelLayout(track.channels);
-  return `${[language ? languageName(language) : fallback, kind].filter(Boolean).join(' · ')}${layout ? ` (${layout})` : ''}`;
+  const layout = channelLayout(channels);
+  return `${[name, kind].filter(Boolean).join(' · ')}${layout ? ` (${layout})` : ''}`;
 }
 
 /** The languages a source plays in: its file's tracks once probed, else its release name's. */
@@ -99,13 +111,18 @@ export interface AudioMenuProps {
   onOpenChange?: (open: boolean) => void;
   /** The player, which the sheet covers the end of (also in full screen). */
   container?: HTMLElement | null;
+  /**
+   * Names the playing file (its title and source): the track last used in each language is
+   * remembered for it alone.
+   */
+  fileKey?: string;
   /** The playing file's audio tracks; unknown until its delivery is. */
   tracks?: AudioTrack[];
   selectedTrackIndex?: number;
   onSelectTrack?: (index: number) => void;
   /** The language the title was made in, so tracks read as Original or Dubbed. */
   originalLanguage?: string | null;
-  /** The profile's audio language for this title (ISO 639-1), marked Default. */
+  /** The profile's audio language for this title (ISO 639-1), listed first. */
   defaultLanguage?: string;
   /** The title's known sources; undefined while they load. */
   sources?: AudioSourceDto[];
@@ -114,23 +131,29 @@ export interface AudioMenuProps {
   currentSourceId?: number;
   searching?: boolean;
   searchFailed?: boolean;
-  /** Looks for the title's sources in a language (ISO 639-1). */
-  onSearch: (language: string) => void;
+  /**
+   * Looks for the title's sources in a language (ISO 639-1), adding them to `sources`. Resolves
+   * true once the search answered.
+   */
+  onSearch: (language: string) => Promise<boolean> | void;
   /** Plays another source, with its audio in `language`. */
   onPlaySource: (sourceId: number, language: string) => void;
 }
 
 /**
  * Audio: an IconButton in the player's controls row opening a modal side sheet over the player
- * (`container`), its full height. It picks the playing file's audio track (the profile's
- * language marked Default), and plays the title from another source in a chosen language: the
- * languages the title has sources in are offered first, a search looks for more, and the sources
- * in the chosen language are listed to play.
+ * (`container`), its full height. The main screen lists every language the title can be heard
+ * in: the playing file's tracks and the other sources. A language row plays the language (its
+ * last used track, else its first, else its first other source) and, to its right, opens the
+ * language: its tracks, its other sources and a search for more. More languages lists the
+ * languages with neither, each searched for on a press; one with sources then works like a row
+ * of the main screen, and is listed there. Back returns to the screen before, then closes.
  */
 export function AudioMenu({
   navId,
   onOpenChange,
   container,
+  fileKey,
   tracks = [],
   selectedTrackIndex,
   onSelectTrack,
@@ -145,131 +168,336 @@ export function AudioMenu({
   onPlaySource,
 }: AudioMenuProps) {
   const t = useT();
+  const navigation = useOptionalNavigation();
   const [open, setOpen] = useState(false);
-  const [allTracks, setAllTracks] = useState(false);
-  const [sourcesOpen, setSourcesOpen] = useState(true);
+  const [screens, setScreens] = useState<Screen[]>([]);
+  /**
+   * The language last searched for, and those whose search answered since the panel opened: only
+   * those can say nothing was found (a failed search stays one to try again).
+   */
+  const [searchedLanguage, setSearchedLanguage] = useState<string | null>(null);
+  const [searched, setSearched] = useState<ReadonlySet<string>>(new Set());
   const onOpenChangeRef = useRef(onOpenChange);
   onOpenChangeRef.current = onOpenChange;
+  /** Bumped as the panel closes: a search answered after that is not this opening's. */
+  const opening = useRef(0);
   useEffect(() => {
     onOpenChangeRef.current?.(open);
+    if (!open) {
+      opening.current++;
+      setScreens([]);
+      setSearched(new Set());
+    }
   }, [open]);
 
-  // Tracks
-  const selectedTrack = tracks.find(track => track.index === selectedTrackIndex);
-  const playingLanguage = mediaLanguage(selectedTrack?.language);
-  const defaultTrack =
-    tracks.find(track => defaultLanguage && mediaLanguage(track.language) === defaultLanguage) ??
-    tracks.find(track => track.isDefault);
-  const shownTracks =
-    allTracks || tracks.length <= LISTED_TRACKS
-      ? tracks
-      : [
-          ...tracks.slice(0, LISTED_TRACKS),
-          ...(selectedTrack && tracks.indexOf(selectedTrack) >= LISTED_TRACKS
-            ? [selectedTrack]
-            : []),
-        ];
-  const trackOption = (track: AudioTrack): RadioOption => ({
-    value: String(track.index),
-    label: trackLabel(track, originalLanguage, t('audio.track', { number: track.index + 1 })),
-    description: track.title ?? undefined,
-    metadata: track === defaultTrack ? <Badge>{t('audio.default')}</Badge> : undefined,
-  });
-
-  // Sources in other languages: how many each language has, besides the one playing
+  // The file's tracks and the other sources, by language
+  const tracksIn = new Map<string, AudioTrack[]>();
+  for (const track of tracks) {
+    const language = trackLanguage(track.language);
+    tracksIn.set(language, [...(tracksIn.get(language) ?? []), track]);
+  }
   const alternatives = (sources ?? []).filter(source => source.id !== currentSourceId);
-  const counts = new Map<string, number>();
+  const sourcesIn = new Map<string, AudioSourceDto[]>();
   for (const source of alternatives)
     for (const language of languagesOf(source))
-      counts.set(language, (counts.get(language) ?? 0) + 1);
-  const known = [...counts.keys()].sort(
-    (left, right) =>
-      counts.get(right)! - counts.get(left)! ||
-      languageName(left).localeCompare(languageName(right), t('meta.locale'))
-  );
-  const others = [...MEDIA_LANGUAGES]
-    .filter(language => !counts.has(language))
-    .sort((left, right) => languageName(left).localeCompare(languageName(right), t('meta.locale')));
-  const languageItems: SelectItems = known.length
-    ? [
-        {
-          label: t('audio.knownLanguages'),
-          options: known.map(language => ({
-            value: language,
-            label: t('audio.languageWithSources', {
-              language: languageName(language),
-              count: counts.get(language)!,
-            }),
-          })),
-        },
-        {
-          label: t('audio.otherLanguages'),
-          options: others.map(language => ({ value: language, label: languageName(language) })),
-        },
-      ]
-    : others.map(language => ({ value: language, label: languageName(language) }));
+      sourcesIn.set(language, [...(sourcesIn.get(language) ?? []), source]);
+  const available = (language: string) =>
+    (tracksIn.get(language)?.length ?? 0) + (sourcesIn.get(language)?.length ?? 0);
 
-  /** The language chosen to search; until the viewer picks one, the likeliest wanted. */
-  const [picked, setPicked] = useState<string | null>(null);
-  const suggested =
-    known.find(language => language !== playingLanguage) ??
-    (defaultLanguage && defaultLanguage !== playingLanguage ? defaultLanguage : undefined) ??
-    others.find(language => language !== playingLanguage) ??
-    'en';
-  const searchLanguage = picked ?? suggested;
-  const inLanguage = alternatives.filter(source => languagesOf(source).includes(searchLanguage));
+  const selectedTrack = tracks.find(track => track.index === selectedTrackIndex);
+  const playing = selectedTrack ? trackLanguage(selectedTrack.language) : null;
+  const profileDefault = mediaLanguage(defaultLanguage);
+
+  /** The track last played in each language of this file, chosen again when its language is. */
+  const lastTrack = useRef({ fileKey, tracks: new Map<string, number>() });
+  if (lastTrack.current.fileKey !== fileKey) lastTrack.current = { fileKey, tracks: new Map() };
+  useEffect(() => {
+    if (selectedTrack && playing) lastTrack.current.tracks.set(playing, selectedTrack.index);
+  }, [selectedTrack, playing, fileKey]);
 
   /**
    * The source asked for, shown as switching while its session is requested: until another
    * session plays, whether that source or one played instead.
    */
-  const [switching, setSwitching] = useState<{ to: number; from: number | undefined } | null>(null);
-  const switchingTo = switching?.to ?? null;
+  const [switching, setSwitching] = useState<{
+    to: number;
+    language: string;
+    from: number | undefined;
+  } | null>(null);
   useEffect(() => {
     if (switching && switching.from !== currentSourceId) setSwitching(null);
   }, [currentSourceId, switching]);
+  const playSource = (source: AudioSourceDto, language: string) => {
+    if (switching?.to === source.id && switching.language === language) return;
+    setSwitching({ to: source.id, language, from: currentSourceId });
+    onPlaySource(source.id, language);
+  };
 
-  const sourceRow = (source: AudioSourceDto) => {
-    const track = source.audioTracks?.find(item => mediaLanguage(item.language) === searchLanguage);
+  // A screen opens on its choices; coming back from it lands on the part that opened it
+  const returnTo = useRef<{ id: string; part?: string }[]>([]);
+  const screen = screens.length ? screens[screens.length - 1] : null;
+  const depth = screens.length;
+  const previousDepth = useRef(0);
+  useEffect(() => {
+    const deeper = depth > previousDepth.current;
+    previousDepth.current = depth;
+    if (deeper && screen) {
+      if (screen.kind === 'more') navigation?.focus(NAV.allLanguages);
+      else navigation?.focus(tracksIn.has(screen.language) ? NAV.tracks : NAV.back);
+      return;
+    }
+    const target = returnTo.current.pop();
+    if (target) navigation?.focus(target.id, target.part ? { part: target.part } : undefined);
+    // Only a change of screen moves focus; the store's methods are stable
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [depth]);
+  const push = (next: Screen, from: string, part?: string) => {
+    returnTo.current.push({ id: from, part });
+    setScreens(current => [...current, next]);
+  };
+  const back = () => setScreens(current => current.slice(0, -1));
+  useEffect(() => {
+    if (!open) returnTo.current = [];
+  }, [open]);
+
+  /** Plays the language: its last used track, else its first, else its first other source. */
+  const chooseLanguage = (language: string) => {
+    if (playing === language) return;
+    const inFile = tracksIn.get(language);
+    if (inFile?.length) {
+      const last = lastTrack.current.tracks.get(language);
+      onSelectTrack?.((inFile.find(track => track.index === last) ?? inFile[0]).index);
+      return;
+    }
+    const source = sourcesIn.get(language)?.[0];
+    if (source) playSource(source, language);
+  };
+  const search = (language: string) => {
+    if (searching) return;
+    setSearchedLanguage(language);
+    setSearched(current => {
+      const next = new Set(current);
+      next.delete(language);
+      return next;
+    });
+    const current = opening.current;
+    // A search that throws or rejects failed: it stays one to try again
+    void new Promise<boolean | void>(resolve => resolve(onSearch(language)))
+      .catch(() => false)
+      .then(answered => {
+        if (answered && opening.current === current)
+          setSearched(searched => new Set(searched).add(language));
+      });
+  };
+  const searchingIn = (language: string) => searching && searchedLanguage === language;
+
+  /** A language that can be played: plays it, and opens it to the right. */
+  const playableRow = (language: string, rowId: string) => {
+    const inFile = tracksIn.get(language)?.length ?? 0;
+    const elsewhere = sourcesIn.get(language)?.length ?? 0;
+    return (
+      <SplitRow
+        key={language}
+        navId={rowId}
+        kind="radio"
+        label={nameOf(language)}
+        suffix={t('audio.count', { count: inFile + elsewhere })}
+        description={[
+          inFile ? t('audio.trackCount', { count: inFile }) : null,
+          elsewhere ? t('audio.sourceCount', { count: elsewhere }) : null,
+        ]
+          .filter(Boolean)
+          .join(', ')}
+        detail={switching?.language === language ? t('audio.switching') : undefined}
+        checked={playing === language}
+        onActivate={() => chooseLanguage(language)}
+        onOpen={() => push({ kind: 'language', language }, rowId, 'open')}
+        openLabel={t('audio.languageOptions', { language: nameOf(language) })}
+      />
+    );
+  };
+
+  const locale = t('meta.locale');
+  const languages = [...new Set([...tracksIn.keys(), ...sourcesIn.keys()])].sort(
+    (left, right) =>
+      Number(right === profileDefault) - Number(left === profileDefault) ||
+      Number(right === playing) - Number(left === playing) ||
+      Number(left === UNKNOWN) - Number(right === UNKNOWN) ||
+      nameOf(left).localeCompare(nameOf(right), locale)
+  );
+  const withNothing = () =>
+    MEDIA_LANGUAGES.filter(language => !available(language)).sort(
+      (left, right) =>
+        Number(right === profileDefault) - Number(left === profileDefault) ||
+        languageName(left).localeCompare(languageName(right), locale)
+    );
+
+  const failures = (
+    <>
+      {sourcesFailed && <Text tone="secondary">{t('audio.loadFailed')}</Text>}
+      {searchFailed && (
+        <Text tone="secondary" role="status">
+          {t('audio.searchFailed')}
+        </Text>
+      )}
+    </>
+  );
+
+  const mainScreen = (
+    <div className={styles.part}>
+      {languages.length > 0 && (
+        <FocusGroup id={NAV.language} layout="vertical">
+          <SplitRows radio label={t('audio.language')}>
+            {languages.map(language => playableRow(language, languageRow(language)))}
+          </SplitRows>
+        </FocusGroup>
+      )}
+      {!tracks.length && <Text tone="secondary">{t('audio.noTracks')}</Text>}
+      <List>
+        <ListItem
+          navId={NAV.moreLanguages}
+          title={t('audio.moreLanguages')}
+          metadata={<ChevronRightIcon aria-hidden="true" />}
+          onClick={() => push({ kind: 'more', languages: withNothing() }, NAV.moreLanguages)}
+        />
+      </List>
+      {failures}
+    </div>
+  );
+
+  const trackOption = (track: AudioTrack): RadioOption => ({
+    value: String(track.index),
+    label: audioLabel(
+      t('audio.track', { number: track.index + 1 }),
+      trackLanguage(track.language),
+      track.channels,
+      originalLanguage
+    ),
+    description: track.title ?? undefined,
+  });
+
+  const sourceRow = (source: AudioSourceDto, language: string) => {
+    const track = source.audioTracks?.find(item => mediaLanguage(item.language) === language);
     return (
       <ListItem
         key={source.id}
         navId={NAV.source(source.id)}
         leading={<PlayIcon aria-hidden="true" />}
-        title={trackLabel(
-          { language: searchLanguage, channels: track?.channels ?? null },
-          originalLanguage,
-          languageName(searchLanguage)
-        )}
+        title={[qualityLabel(source.quality), sourceLabel(source.sourceType)]
+          .filter(Boolean)
+          .join(' · ')}
         description={[
-          qualityLabel(source.quality),
-          sourceLabel(source.sourceType),
+          audioLabel(nameOf(language), language, track?.channels, originalLanguage),
           source.videoCodec?.toLowerCase().replace('_10bit', ' 10-bit'),
-          sizeText(source.size, t('meta.locale')),
+          sizeText(source.size, locale),
         ]
           .filter(Boolean)
           .join(' · ')}
-        metadata={switchingTo === source.id ? t('audio.switching') : undefined}
-        onClick={() => {
-          // The language stays chosen once its source plays, whatever is suggested then
-          setPicked(searchLanguage);
-          setSwitching({ to: source.id, from: currentSourceId });
-          onPlaySource(source.id, searchLanguage);
-        }}
+        metadata={switching?.to === source.id ? t('audio.switching') : undefined}
+        onClick={() => playSource(source, language)}
       />
     );
   };
 
+  const languageScreen = (language: string) => {
+    const inFile = tracksIn.get(language) ?? [];
+    const elsewhere = sourcesIn.get(language) ?? [];
+    const busy = searchingIn(language);
+    return (
+      <>
+        {inFile.length > 0 && (
+          <div className={styles.part}>
+            <RadioGroup
+              navId={NAV.tracks}
+              appearance="rows"
+              label={t('audio.tracks')}
+              hideLabel
+              options={inFile.map(trackOption)}
+              value={
+                selectedTrack && inFile.includes(selectedTrack) ? String(selectedTrack.index) : null
+              }
+              onChange={value => onSelectTrack?.(Number(value))}
+            />
+          </div>
+        )}
+        <section className={styles.part} aria-label={t('audio.otherSources')}>
+          <div className={styles.partHeading}>
+            <span className={styles.partTitle}>{t('audio.otherSources')}</span>
+          </div>
+          {elsewhere.length > 0 && (
+            <List>{elsewhere.map(source => sourceRow(source, language))}</List>
+          )}
+          <div className={styles.online}>
+            {language !== UNKNOWN && (
+              <Button
+                navId={NAV.search}
+                icon={<SearchIcon />}
+                loading={busy}
+                onClick={() => search(language)}
+              >
+                {busy ? t('audio.searching') : t('audio.searchSources')}
+              </Button>
+            )}
+            {!elsewhere.length && sources && !busy && (
+              <Text tone="secondary">
+                {searched.has(language) ? t('audio.noneFound') : t('audio.noSources')}
+              </Text>
+            )}
+            {failures}
+          </div>
+        </section>
+      </>
+    );
+  };
+
+  const moreScreen = (moreLanguages: readonly string[]) => (
+    <>
+      <FocusGroup id={NAV.allLanguages} layout="vertical">
+        {/* A choice once a language has sources; only searches before that */}
+        <SplitRows
+          radio={moreLanguages.some(language => available(language) > 0)}
+          label={t('audio.moreLanguages')}
+        >
+          {moreLanguages.map(language => {
+            const rowId = moreRow(language);
+            if (available(language)) return playableRow(language, rowId);
+            const busy = searchingIn(language);
+            const noneFound = searched.has(language) && !busy;
+            return (
+              <SplitRow
+                key={language}
+                navId={rowId}
+                kind="action"
+                icon={<SearchIcon />}
+                label={languageName(language)}
+                description={
+                  busy ? t('audio.searching') : noneFound ? undefined : t('audio.searchSources')
+                }
+                detail={noneFound ? t('audio.noneFound') : undefined}
+                busy={busy}
+                onActivate={() => search(language)}
+              />
+            );
+          })}
+        </SplitRows>
+      </FocusGroup>
+      {(sourcesFailed || searchFailed) && <div className={styles.note}>{failures}</div>}
+    </>
+  );
+
+  const screenTitle = (current: Screen) =>
+    current.kind === 'more' ? t('audio.moreLanguages') : nameOf(current.language);
+
   return (
     <Popover
       open={open}
-      onDismiss={() => setOpen(false)}
+      onDismiss={() => (screen ? back() : setOpen(false))}
       modality="modal"
-      title={t('audio.panelTitle')}
+      title={screen ? screenTitle(screen) : t('audio.panelTitle')}
       hideTitle
       placement="sheet"
       container={container}
-      initialNavId={tracks.length ? NAV.tracks : NAV.searchLanguage}
+      initialNavId={languages.length ? NAV.language : NAV.moreLanguages}
       align="end"
       size="lg"
       trigger={props => (
@@ -293,109 +521,21 @@ export function AudioMenu({
       />
       <div className={styles.body}>
         <ScrollArea label={t('audio.panelTitle')}>
-          <Part
-            icon={<LanguageIcon />}
-            title={t('audio.language')}
-            description={t('audio.languageDescription')}
-          >
-            {tracks.length ? (
-              <>
-                <RadioGroup
-                  navId={NAV.tracks}
-                  appearance="rows"
-                  label={t('audio.language')}
-                  hideLabel
-                  options={shownTracks.map(trackOption)}
-                  value={selectedTrackIndex === undefined ? null : String(selectedTrackIndex)}
-                  onChange={value => onSelectTrack?.(Number(value))}
-                />
-                {tracks.length > LISTED_TRACKS && (
-                  <List>
-                    <ListItem
-                      navId={NAV.moreTracks}
-                      title={allTracks ? t('audio.fewerLanguages') : t('audio.moreLanguages')}
-                      metadata={
-                        allTracks ? (
-                          <ChevronUpIcon aria-hidden="true" />
-                        ) : (
-                          <ChevronDownIcon aria-hidden="true" />
-                        )
-                      }
-                      onClick={() => setAllTracks(value => !value)}
-                    />
-                  </List>
-                )}
-              </>
-            ) : (
-              <Text tone="secondary">{t('audio.noTracks')}</Text>
-            )}
-          </Part>
-          <Part
-            icon={<SearchIcon />}
-            title={t('audio.search')}
-            description={t('audio.searchDescription')}
-          >
-            <div className={styles.searchRow}>
-              <span className={styles.searchLanguage}>
-                <Select
-                  navId={NAV.searchLanguage}
-                  label={t('audio.searchLanguage')}
-                  labelHidden
-                  fullWidth
-                  items={languageItems}
-                  value={searchLanguage}
-                  onChange={setPicked}
-                />
-              </span>
-              <Button
-                navId={NAV.search}
-                loading={searching}
-                onClick={() => {
-                  if (searching) return;
-                  setPicked(searchLanguage);
-                  onSearch(searchLanguage);
-                }}
-              >
-                {searching ? t('audio.searching') : t('audio.searchButton')}
-              </Button>
-            </div>
-            {searchFailed && (
-              <div className={styles.note}>
-                <Text tone="secondary" role="status">
-                  {t('audio.searchFailed')}
-                </Text>
-              </div>
-            )}
-          </Part>
-          <div className={styles.part}>
-            <List>
-              <ListItem
-                navId={NAV.sources}
-                leading={<CloudIcon aria-hidden="true" />}
-                title={t('audio.sources', { count: inLanguage.length })}
-                metadata={
-                  sourcesOpen ? (
-                    <ChevronUpIcon aria-hidden="true" />
-                  ) : (
-                    <ChevronDownIcon aria-hidden="true" />
-                  )
-                }
-                onClick={() => setSourcesOpen(value => !value)}
+          {screen ? (
+            <>
+              <ViewHeading
+                title={screenTitle(screen)}
+                backLabel={t('audio.back')}
+                backNavId={NAV.back}
+                onBack={back}
               />
-            </List>
-            {sourcesOpen &&
-              (sourcesFailed ? (
-                <Text tone="secondary">{t('audio.loadFailed')}</Text>
-              ) : inLanguage.length ? (
-                <List>{inLanguage.map(sourceRow)}</List>
-              ) : (
-                sources && (
-                  <Text tone="secondary">
-                    {t('audio.noSources', { language: languageName(searchLanguage) })}
-                  </Text>
-                )
-              ))}
-          </div>
+              {screen.kind === 'more'
+                ? moreScreen(screen.languages)
+                : languageScreen(screen.language)}
+            </>
+          ) : (
+            mainScreen
+          )}
         </ScrollArea>
       </div>
     </Popover>

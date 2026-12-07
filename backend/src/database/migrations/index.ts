@@ -1,4 +1,5 @@
 import { backfillMediaVariants } from './backfill-media-variants.migration';
+import { backfillProbedLanguages } from './backfill-probed-languages.migration';
 import { backfillSourceVideoVerdicts } from './backfill-source-video-verdicts.migration';
 import { backfillStreamingScores } from './backfill-streaming-scores.migration';
 import { clearBrokenTorrentFiles } from './clear-broken-torrent-files.migration';
@@ -29,4 +30,5 @@ export const migrations: readonly Migration[] = [
   dropUntitledSpecialLinks,
   clearBrokenTorrentFiles,
   dropOtherWorkLinks,
+  backfillProbedLanguages,
 ];

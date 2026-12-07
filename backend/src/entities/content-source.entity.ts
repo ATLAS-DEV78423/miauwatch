@@ -156,6 +156,29 @@ export class ContentSource {
   })
   languages: Language[] | null;
 
+  /*
+   * Audio and subtitle languages, as JSON arrays of ISO 639-1 codes (`["ja","en"]`; `und` for a
+   * track that names none), searchable with json_each. Null while unknown. The estimates come
+   * from what is known about the release (its name, title, group), the probed ones from its
+   * files' streams: every probed file's languages, merged.
+   */
+
+  /** The audio languages the release likely has. */
+  @Column({ type: 'simple-json', nullable: true, name: 'audio_lang_estimate' })
+  audioLangEstimate?: string[] | null;
+
+  /** The audio languages its probed files have. */
+  @Column({ type: 'simple-json', nullable: true, name: 'audio_lang_probed' })
+  audioLangProbed?: string[] | null;
+
+  /** The subtitle languages the release likely has. */
+  @Column({ type: 'simple-json', nullable: true, name: 'sub_lang_estimate' })
+  subLangEstimate?: string[] | null;
+
+  /** The embedded subtitle languages its probed files have (subtitle files beside it aren't). */
+  @Column({ type: 'simple-json', nullable: true, name: 'sub_lang_probed' })
+  subLangProbed?: string[] | null;
+
   @Column({ nullable: true })
   broadcasters?: number;
 

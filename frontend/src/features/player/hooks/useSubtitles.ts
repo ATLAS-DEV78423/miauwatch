@@ -7,12 +7,20 @@ import {
   saveMediaSubtitles,
 } from '@features/player/lib/media-subtitles';
 import { useSubtitleFont } from '@features/player/lib/subtitle-font';
-import { parseVtt, type SubtitleCue } from '@features/player/lib/vtt';
+import { mergeCues, parseVtt, type SubtitleCue } from '@features/player/lib/vtt';
 import type { SubtitleTimingCue } from '@features/player/ui/SubtitleTiming';
 import type { SubtitleCandidateDto } from '@miauwatch/backend';
 import { API_CREDENTIALS, API_URL } from '@shared/config/constants';
-import { t } from '@shared/i18n';
-import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { mediaLanguage, t } from '@shared/i18n';
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 
 import type { ResumePoint } from './usePlaybackProgress';
 import type { PlaybackSource } from './usePlaybackSource';
@@ -23,11 +31,68 @@ function minuteWindow(seconds: number): number {
   return Math.floor(Math.max(0, seconds) / 60) * 60;
 }
 
+/** The cues are created from text already stripped of markup, so `text` is what is shown. */
 function cueText(cue: TextTrackCue): string {
-  const vttCue = cue as VTTCue;
-  return typeof vttCue.getCueAsHTML === 'function'
-    ? (vttCue.getCueAsHTML().textContent ?? '')
-    : (vttCue.text ?? '');
+  return (cue as VTTCue).text ?? '';
+}
+
+const NO_CUES: SubtitleCue[] = [];
+
+const isLocal = (candidate: SubtitleCandidateDto) =>
+  candidate.provider === 'embedded' || candidate.provider === 'torrent';
+
+/**
+ * A search's tracks in place of the ones it answers for: the tracks at hand, and the language's
+ * online ones when the search answered for them (`online`: OpenSubtitles answered). Online tracks
+ * of other languages found earlier stay, and all of them after a search of the tracks at hand
+ * only (one that may finish after a browse found online tracks).
+ */
+export function replaceLanguageCandidates(
+  current: readonly SubtitleCandidateDto[],
+  found: readonly SubtitleCandidateDto[],
+  language: string,
+  online = true
+): SubtitleCandidateDto[] {
+  const searched = mediaLanguage(language);
+  const ids = new Set(found.map(candidate => candidate.id));
+  const kept = current.filter(
+    candidate =>
+      !isLocal(candidate) &&
+      (!online || mediaLanguage(candidate.language) !== searched) &&
+      !ids.has(candidate.id)
+  );
+  return [...found, ...kept];
+}
+
+/** A search's tracks added to the ones already found, none of which is dropped. */
+export function addCandidates(
+  current: readonly SubtitleCandidateDto[],
+  found: readonly SubtitleCandidateDto[]
+): SubtitleCandidateDto[] {
+  const ids = new Set(current.map(candidate => candidate.id));
+  const added = found.filter(candidate => !ids.has(candidate.id));
+  return added.length ? [...current, ...added] : (current as SubtitleCandidateDto[]);
+}
+
+/**
+ * The one text track the player fills for a video element. Created once and reused: a media
+ * element's script-created tracks cannot be removed, only emptied.
+ */
+const videoTextTracks = new WeakMap<HTMLVideoElement, TextTrack>();
+function videoTextTrack(video: HTMLVideoElement): TextTrack | null {
+  const existing = videoTextTracks.get(video);
+  if (existing) return existing;
+  if (typeof video.addTextTrack !== 'function' || typeof VTTCue === 'undefined') return null;
+  const track = video.addTextTrack('subtitles');
+  track.mode = 'disabled';
+  videoTextTracks.set(video, track);
+  return track;
+}
+
+function clearTextTrack(track: TextTrack) {
+  // `cues` is null while a track is disabled
+  track.mode = 'hidden';
+  for (const cue of Array.from(track.cues ?? [])) track.removeCue(cue);
 }
 
 interface SubtitlesOptions {
@@ -75,13 +140,13 @@ export function useSubtitles({
 }: SubtitlesOptions) {
   const [searchSubtitles] = useSearchSubtitlesMutation();
   const rememberedSubtitles = useRef<MediaSubtitles | null>(readMediaSubtitles(storageKey));
-  const [searchPreferences, setSearchPreferences] = useState<
-    { language: string; hearingImpaired: boolean } | undefined
-  >();
+  const [searchPreferences, setSearchPreferences] = useState<{ language: string } | undefined>();
   const [candidates, setCandidates] = useState<SubtitleCandidateDto[]>([]);
   const [configured, setConfigured] = useState<boolean | null>(null);
   const [available, setAvailable] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(false);
+  /** The language looked up online without changing what shows (the panel's search). */
+  const [browsingLanguage, setBrowsingLanguage] = useState<string | null>(null);
   const [message, setMessage] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [offset, setOffset] = useState(0);
@@ -97,8 +162,20 @@ export function useSubtitles({
     () => ({ top: headerInset, bottom: controlsInset }),
     [headerInset, controlsInset]
   );
-  const trackRef = useRef<HTMLTrackElement | null>(null);
+  /** The video element's track the cues are added to; null for AVPlay, which draws them itself. */
+  const [textTrack, setTextTrack] = useState<TextTrack | null>(null);
+  // Added once the render is committed: a render React drops leaves the video untouched
+  useLayoutEffect(() => {
+    setTextTrack(
+      mediaElement instanceof HTMLVideoElement && !playsInAvplay
+        ? videoTextTrack(mediaElement)
+        : null
+    );
+  }, [mediaElement, playsInAvplay]);
+  const textTrackRef = useRef<TextTrack | null>(null);
+  textTrackRef.current = textTrack;
   const requestId = useRef(0);
+  const browseRequestId = useRef(0);
   const currentStreamingKey = useRef<string | null>(null);
   const cueTimes = useRef(new WeakMap<TextTrackCue, { start: number; end: number }>());
   const offsetRef = useRef(0);
@@ -107,6 +184,8 @@ export function useSubtitles({
 
   useEffect(() => {
     requestId.current += 1;
+    browseRequestId.current += 1;
+    setBrowsingLanguage(null);
     setCandidates([]);
     setConfigured(null);
     setAvailable(null);
@@ -118,13 +197,14 @@ export function useSubtitles({
     cueTimes.current = new WeakMap();
     return () => {
       requestId.current += 1;
+      browseRequestId.current += 1;
     };
   }, [session?.streamingKey]);
 
   const applyOffset = useCallback(() => {
-    const trackCues = trackRef.current?.track.cues;
+    const trackCues = textTrackRef.current?.cues;
     if (!trackCues) return;
-    for (const cue of trackCues) {
+    for (const cue of Array.from(trackCues)) {
       let original = cueTimes.current.get(cue);
       if (!original) {
         original = { start: cue.startTime, end: cue.endTime };
@@ -141,26 +221,14 @@ export function useSubtitles({
   }, [offset, videoRef]);
 
   const syncNativeCaption = useCallback(() => {
-    const active = trackRef.current?.track.activeCues;
+    const track = textTrackRef.current;
+    const active = track && track.mode !== 'disabled' ? track.activeCues : null;
     setNativeCaption(active ? Array.from(active).map(cueText).filter(Boolean).join('\n') : '');
   }, []);
-
-  const handleTrackLoaded = useCallback(() => {
-    const trackCues = trackRef.current?.track.cues;
-    if (trackCues)
-      setCues(
-        Array.from(trackCues).map(cue => {
-          const original = cueTimes.current.get(cue) ?? { start: cue.startTime, end: cue.endTime };
-          return { ...original, text: cueText(cue) };
-        })
-      );
-    applyOffset();
-  }, [applyOffset]);
 
   const search = useCallback(
     async (
       language: string,
-      hearingImpaired: boolean,
       {
         restoring = false,
         localOnly = false,
@@ -176,22 +244,25 @@ export function useSubtitles({
       setSelectedId(null);
       setCues([]);
       setOffset(0);
-      setSearchPreferences({ language, hearingImpaired });
+      setSearchPreferences({ language });
       const saved = rememberedSubtitles.current;
-      const remembered =
-        restoring || (saved?.language === language && saved?.hearingImpaired === hearingImpaired)
-          ? saved
-          : null;
+      const remembered = restoring || saved?.language === language ? saved : null;
       try {
         const result = await searchSubtitles({
           streamingKey,
           language,
-          hearingImpaired,
           refresh: !restoring,
           ...(localOnly ? { localOnly: true } : {}),
         }).unwrap();
         if (requestId.current !== request || currentStreamingKey.current !== streamingKey) return;
-        setCandidates(result.candidates);
+        setCandidates(current =>
+          replaceLanguageCandidates(
+            current,
+            result.candidates,
+            language,
+            !localOnly && result.searchedOnline === true
+          )
+        );
         setConfigured(result.configured);
         setAvailable(result.available);
         if (result.available && (result.configured || result.candidates.length > 0)) {
@@ -206,7 +277,6 @@ export function useSubtitles({
             selected !== undefined && selected.fileId === remembered?.selectedFileId;
           const preferences: MediaSubtitles = {
             language,
-            hearingImpaired,
             selectedFileId: selected?.fileId ?? null,
             offset: keepsOffset ? remembered.offset : 0,
           };
@@ -232,6 +302,42 @@ export function useSubtitles({
     [searchSubtitles, session, sessionStorageKey, storageKey]
   );
 
+  /**
+   * Looks a language's tracks up online and adds them to the ones found, leaving what shows (and
+   * the remembered choice) as it is: the panel's search for more tracks. True once the online
+   * provider answered (whatever it found); false when it wasn't asked (not set up, or an episode),
+   * failed or was superseded. The tracks at hand are kept either way.
+   */
+  const browse = useCallback(
+    async (language: string): Promise<boolean> => {
+      if (!session || sessionStorageKey.current !== storageKey) return false;
+      const request = ++browseRequestId.current;
+      const streamingKey = session.streamingKey;
+      setBrowsingLanguage(language);
+      setMessage('');
+      try {
+        const result = await searchSubtitles({
+          streamingKey,
+          language,
+          refresh: true,
+        }).unwrap();
+        if (browseRequestId.current !== request || currentStreamingKey.current !== streamingKey)
+          return false;
+        setCandidates(current => addCandidates(current, result.candidates));
+        setConfigured(result.configured);
+        setAvailable(result.available);
+        return result.searchedOnline === true;
+      } catch {
+        if (browseRequestId.current === request && currentStreamingKey.current === streamingKey)
+          setMessage(t('subtitles.searchFailed'));
+        return false;
+      } finally {
+        if (browseRequestId.current === request) setBrowsingLanguage(null);
+      }
+    },
+    [searchSubtitles, session, sessionStorageKey, storageKey]
+  );
+
   // Read when a session starts, not a dependency: the title's details can arrive later
   const preferredLanguageRef = useRef('en');
   preferredLanguageRef.current = preferredLanguage ?? (navigator.language.split('-')[0] || 'en');
@@ -245,16 +351,15 @@ export function useSubtitles({
     const saved = resumeRef.current;
     if (remembered && saved && saved.state !== 'completed' && saved.positionSeconds > 5)
       setSubtitleWindow(minuteWindow(saved.positionSeconds));
-    if (remembered)
-      void search(remembered.language, remembered.hearingImpaired, { restoring: true });
+    if (remembered) void search(remembered.language, { restoring: true });
     else if (autoEnableRef.current)
       // Any provider may have the track; the choice is remembered only once the viewer makes one
-      void search(preferredLanguageRef.current, false, {
+      void search(preferredLanguageRef.current, {
         restoring: true,
         autoSelect: true,
         persist: false,
       });
-    else void search(preferredLanguageRef.current, false, { restoring: true, localOnly: true });
+    else void search(preferredLanguageRef.current, { restoring: true, localOnly: true });
   }, [session, storageKey, search, sessionStorageKey, sessionKeyVersion, resumeRef]);
 
   /** A search still running won't apply its result: a later choice of the viewer's replaced it. */
@@ -273,10 +378,25 @@ export function useSubtitles({
       setMessage('');
       cueTimes.current = new WeakMap();
       const remembered = rememberedSubtitles.current;
+      const chosen = candidates.find(candidate => candidate.id === id);
+      // A track is looked for again in its own language: one found by searching another language
+      // than the remembered one is remembered with its language
+      const chosenLanguage = chosen ? mediaLanguage(chosen.language) : undefined;
+      const language =
+        chosenLanguage && /^[a-z]{2,3}$/.test(chosenLanguage) ? chosenLanguage : undefined;
       if (remembered) {
         const next = {
           ...remembered,
-          selectedFileId: candidates.find(candidate => candidate.id === id)?.fileId ?? null,
+          ...(language ? { language } : {}),
+          selectedFileId: chosen?.fileId ?? null,
+          offset: 0,
+        };
+        rememberedSubtitles.current = next;
+        saveMediaSubtitles(storageKey, next);
+      } else if (chosen && language) {
+        const next: MediaSubtitles = {
+          language,
+          selectedFileId: chosen.fileId,
           offset: 0,
         };
         rememberedSubtitles.current = next;
@@ -285,7 +405,6 @@ export function useSubtitles({
         // Off before the first automatic search settled: remembered, so it isn't turned on again
         const next: MediaSubtitles = {
           language: searchPreferences?.language ?? preferredLanguageRef.current,
-          hearingImpaired: searchPreferences?.hearingImpaired ?? false,
           selectedFileId: null,
           offset: 0,
         };
@@ -336,70 +455,120 @@ export function useSubtitles({
     onCues: handleAssCues,
     onError: handleAssError,
   });
+  /** The chosen plain (WebVTT) track, unless it is drawn as styled ASS. */
   const url =
     selected && session && !usesAss
-      ? `${trackUrl}?streamingKey=${encodeURIComponent(session.streamingKey)}${selected.provider === 'embedded' ? `&start=${subtitleWindow}` : ''}`
+      ? `${trackUrl}?streamingKey=${encodeURIComponent(session.streamingKey)}`
       : null;
+  const windowed = selected?.provider === 'embedded';
   const fontFamily = useSubtitleFont(
     selected?.embeddedFonts && session && !usesAss
       ? `${API_URL.replace(/\/+$/, '')}/api/subtitles/tracks/${encodeURIComponent(selected.id)}/font?streamingKey=${encodeURIComponent(session.streamingKey)}`
       : null
   );
 
-  /** The selected subtitle's cues, drawn over AVPlay, which has no `<track>`. */
-  const [avplayCues, setAvplayCues] = useState<SubtitleCue[]>([]);
+  /**
+   * The chosen plain track's cues, gathered across every window loaded so far. Windows are added
+   * to what is there, never swapped for it: a line on screen as the playhead crosses into the
+   * next window stays up (each window spans two minutes, so the next one's lines are already in).
+   */
+  const [loaded, setLoaded] = useState<{ url: string | null; cues: SubtitleCue[] }>({
+    url: null,
+    cues: NO_CUES,
+  });
+  const plainCues = loaded.url === url ? loaded.cues : NO_CUES;
+  const loadedWindows = useRef(new Set<number>());
+  /** The window the playhead is in: a failure of one it left shows no error. */
+  const currentWindow = useRef(subtitleWindow);
+  currentWindow.current = subtitleWindow;
+  const loadController = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    setAvplayCues([]);
-    if (!playsInAvplay || !url) return;
+    loadedWindows.current = new Set();
+    if (!url) return;
     const controller = new AbortController();
-    fetch(url, { credentials: API_CREDENTIALS, signal: controller.signal })
+    loadController.current = controller;
+    return () => {
+      controller.abort();
+      if (loadController.current === controller) loadController.current = null;
+    };
+  }, [url]);
+
+  useEffect(() => {
+    const controller = loadController.current;
+    if (!url || !controller) return;
+    const start = windowed ? subtitleWindow : 0;
+    const windows = loadedWindows.current;
+    if (windows.has(start)) return;
+    windows.add(start);
+    fetch(windowed ? `${url}&start=${start}` : url, {
+      credentials: API_CREDENTIALS,
+      signal: controller.signal,
+    })
       .then(async (response: Response) => {
         if (!response.ok) throw new Error(`Subtitle request failed: ${response.status}`);
         const parsed = parseVtt(await response.text());
-        setAvplayCues(parsed);
-        setCues(parsed);
+        if (controller.signal.aborted) return;
+        setLoaded(current =>
+          current.url === url
+            ? { url, cues: mergeCues(current.cues, parsed) }
+            : { url, cues: mergeCues(NO_CUES, parsed) }
+        );
+        // The window showing loaded: a load failure said before is over. Another message (a failed
+        // search) stays, and so does a failure while a window other than this one shows.
+        if (!windowed || currentWindow.current === start) {
+          const failed = t('subtitles.loadFailed');
+          setMessage(current => (current === failed ? '' : current));
+        }
       })
       .catch(() => {
-        if (!controller.signal.aborted) setMessage(t('subtitles.loadFailed'));
+        // The next visit to this window tries again; the cues already in stay up.
+        windows.delete(start);
+        if (!controller.signal.aborted && (!windowed || currentWindow.current === start))
+          setMessage(t('subtitles.loadFailed'));
       });
-    return () => controller.abort();
-  }, [playsInAvplay, url]);
+  }, [url, windowed, subtitleWindow]);
 
   useEffect(() => {
-    const track = trackRef.current;
-    if (!track || !selected) return;
-    const failed = () => setMessage(t('subtitles.loadFailed'));
-    // Track load/error events do not bubble; subscribe to the native element.
-    track.addEventListener('load', handleTrackLoaded);
-    track.addEventListener('error', failed);
-    const textTrack = track.track;
-    textTrack.addEventListener?.('cuechange', syncNativeCaption);
-    if (track.readyState === 2) handleTrackLoaded();
-    const previewTimer = window.setInterval(() => {
-      if (track.readyState === 3) window.clearInterval(previewTimer);
-      if (track.track.cues?.length) {
-        handleTrackLoaded();
-        window.clearInterval(previewTimer);
-      }
-    }, 100);
+    if (!usesAss) setCues(plainCues);
+  }, [plainCues, usesAss]);
+
+  /** The video element's track holds the cues of `url`; emptied when the choice changes. */
+  const addedCues = useRef(new Set<SubtitleCue>());
+  useEffect(() => {
+    if (!textTrack) return;
+    textTrack.addEventListener('cuechange', syncNativeCaption);
     return () => {
-      window.clearInterval(previewTimer);
-      track.removeEventListener('load', handleTrackLoaded);
-      track.removeEventListener('error', failed);
-      textTrack.removeEventListener?.('cuechange', syncNativeCaption);
+      textTrack.removeEventListener('cuechange', syncNativeCaption);
+      clearTextTrack(textTrack);
+      textTrack.mode = 'disabled';
+      addedCues.current = new Set();
       setNativeCaption('');
     };
-  }, [selected, handleTrackLoaded, syncNativeCaption, subtitleWindow]);
+  }, [textTrack, url, syncNativeCaption]);
 
   useEffect(() => {
-    const track = trackRef.current;
-    if (!track) return;
-    // Hidden still tracks the active cues; the player draws them itself
-    track.track.mode = selected ? 'hidden' : 'disabled';
-    if (selected) applyOffset();
+    if (!textTrack || !url) return;
+    textTrack.mode = 'hidden';
+    const current = offsetRef.current;
+    for (const cue of plainCues) {
+      if (addedCues.current.has(cue)) continue;
+      addedCues.current.add(cue);
+      const start = Math.max(0, cue.start + current);
+      const added = new VTTCue(start, Math.max(start + 0.01, cue.end + current), cue.text);
+      cueTimes.current.set(added, { start: cue.start, end: cue.end });
+      textTrack.addCue(added);
+    }
     syncNativeCaption();
-  }, [applyOffset, syncNativeCaption, selected, offset, audioSeek, audioTrackIndex]);
+  }, [textTrack, url, plainCues, syncNativeCaption]);
+
+  useEffect(() => {
+    if (!textTrack) return;
+    // Hidden still tracks the active cues; the player draws them itself
+    textTrack.mode = url ? 'hidden' : 'disabled';
+    if (url) applyOffset();
+    syncNativeCaption();
+  }, [applyOffset, syncNativeCaption, textTrack, url, offset, audioSeek, audioTrackIndex]);
 
   /** Follow the playhead (on seek and time updates) so embedded tracks load the right window. */
   const followPlayhead = useCallback((currentTime: number) => {
@@ -412,22 +581,23 @@ export function useSubtitles({
     configured,
     available,
     loading,
+    browsingLanguage,
     message,
     selectedId,
     selected,
     offset,
     cues,
-    subtitleWindow,
-    /** The `<track>` URL for the chosen subtitle, unless it is drawn as styled ASS. */
+    /** The chosen subtitle's track URL, unless it is drawn as styled ASS. */
     url,
     fontFamily,
     nativeCaption,
-    avplayCues,
+    /** The selected subtitle's cues, drawn over AVPlay, which has no text tracks. */
+    avplayCues: playsInAvplay ? plainCues : NO_CUES,
     controlsInset,
     setControlsInset,
     setHeaderInset,
-    trackRef,
     search,
+    browse,
     cancelSearch,
     select,
     changeOffset,

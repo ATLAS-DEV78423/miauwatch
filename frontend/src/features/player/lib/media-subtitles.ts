@@ -2,7 +2,6 @@ import type { PlayableRef } from '@miauwatch/backend';
 
 export interface MediaSubtitles {
   language: string;
-  hearingImpaired: boolean;
   selectedFileId: number | string | null;
   offset: number;
 }
@@ -22,7 +21,6 @@ export function readMediaSubtitles(key: string): MediaSubtitles | null {
       !value ||
       typeof value.language !== 'string' ||
       !/^[a-z]{2,3}$/i.test(value.language) ||
-      typeof value.hearingImpaired !== 'boolean' ||
       !Number.isFinite(value.offset) ||
       (value.selectedFileId !== null &&
         (typeof value.selectedFileId === 'string'
@@ -32,7 +30,6 @@ export function readMediaSubtitles(key: string): MediaSubtitles | null {
       return null;
     return {
       language: value.language,
-      hearingImpaired: value.hearingImpaired,
       selectedFileId: value.selectedFileId,
       offset: value.offset,
     };

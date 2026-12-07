@@ -82,6 +82,11 @@ const playbackDeliveryFrameSchema = z.object({
     }),
     z.object({ type: z.literal('recreate'), reason: z.string() }),
     z.object({ type: z.literal('unprobed') }),
+    z.object({
+      type: z.literal('audio-found'),
+      sourceId: z.number().int(),
+      language: z.string().min(1),
+    }),
   ]),
 });
 
@@ -236,7 +241,9 @@ export interface RealtimePlaybackDelivery {
       }
     | { type: 'recreate'; reason: string }
     /** The probe gave up: the direct stream stands. */
-    | { type: 'unprobed' };
+    | { type: 'unprobed' }
+    /** Another source has audio in the viewer's language, which this one lacks. */
+    | { type: 'audio-found'; sourceId: number; language: string };
 }
 
 /** Downloaded stretches of a playback's file, `[start, end)` in thousandths of the file. */
