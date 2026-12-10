@@ -154,6 +154,65 @@ describe('useAudioDelivery', () => {
     expect(nativeTracks.map(track => track.enabled)).toEqual([false, true]);
   });
 
+  it("plays the asked-for language from the player's tracks until the server's probe comes", () => {
+    const enabled: boolean[] = [false, false];
+    const listeners: EventListener[] = [];
+    const audioTracks: { language: string; enabled: boolean }[] = [];
+    const video = {
+      currentTime: 0,
+      paused: false,
+      audioTracks,
+      addEventListener: vi.fn((type: string, listener: EventListener) => {
+        if (type === 'loadedmetadata') listeners.push(listener);
+      }),
+      removeEventListener: vi.fn(),
+    } as unknown as PlayerMedia;
+    const unprobed = {
+      ...sessionWith({}),
+      delivery: null,
+    } as unknown as PlaybackSource['session'];
+    const { rerender, options } = renderAudio(unprobed, video, true);
+    act(() => rerender({ ...options, audioLanguage: 'en' }));
+    // AVPlay names the tracks once it has prepared the file
+    ['jpn', 'eng'].forEach((language, index) =>
+      audioTracks.push({
+        language,
+        get enabled() {
+          return enabled[index]!;
+        },
+        set enabled(value: boolean) {
+          enabled[index] = value;
+        },
+      })
+    );
+    act(() => listeners.forEach(listener => listener(new Event('loadedmetadata'))));
+    expect(enabled).toEqual([false, true]);
+  });
+
+  it("leaves the player's tracks alone once the server names the default track", () => {
+    const enabled: boolean[] = [false, false];
+    const video = {
+      currentTime: 0,
+      paused: false,
+      audioTracks: ['en', 'it'].map((language, index) => ({
+        language,
+        get enabled() {
+          return enabled[index];
+        },
+        set enabled(value: boolean) {
+          enabled[index] = value;
+        },
+      })),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    } as unknown as PlayerMedia;
+    const { result, rerender, options } = renderAudio(sessionWith({}), video, true);
+    act(() => result.current.resetForSession(sessionWith({}) as never));
+    act(() => rerender({ ...options, audioLanguage: 'it' }));
+    // The server's default (English) is what plays, not the preference's own pick
+    expect(enabled).toEqual([true, false]);
+  });
+
   it('asks for a new session when the backend says to recreate it', () => {
     const video = { currentTime: 0, paused: false } as PlayerMedia;
     const { rerender, options } = renderAudio(sessionWith({}), video);

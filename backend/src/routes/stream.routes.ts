@@ -1,5 +1,4 @@
 import { zValidator } from '@hono/zod-validator';
-import { logger } from '@logger';
 import { ContractError } from '@miauwatch/contract';
 import { Hono } from 'hono';
 import { z } from 'zod';
@@ -16,10 +15,10 @@ export const createStreamRoutes = ({
   rateLimitGuard,
   audioPlaybackService,
   mediaLoadClient,
+  nextEpisodePrefetchService,
   playbackSessionService,
   seekThumbnailService,
   streamService,
-  tvRemuxService,
 }: RouteDeps) => {
   const openedPlaylists = new OpenedPlaylists();
   /** A fake source surfaces as `source_file_unavailable`; `null` lets the route answer 404. */
@@ -45,26 +44,18 @@ export const createStreamRoutes = ({
       zValidator('param', z.object({ token: z.string().regex(/^[A-Za-z0-9_-]{43}$/) })),
       zValidator('query', z.object({ remux: z.enum(['true', 'false']).optional() })),
       async c => {
-        const grant = await playbackSessionService.verify(c.req.valid('param').token);
+        const token = c.req.valid('param').token;
+        const grant = await playbackSessionService.verify(token);
         if (!grant) throw new HttpError(401, 'Invalid or expired streaming key');
         // Only the next episode is prefetched; movie grants never reach source resolution.
         if (grant.playableKind !== 'episode')
           throw new HttpError(404, 'Episode file is unavailable');
-        const { resolved, unavailable } = await resolveTarget(grant);
-        if (unavailable) throw new HttpError(404, unavailable);
-        if (!resolved) throw new HttpError(403, 'Playback grant does not match source');
-        // Best-effort: grant and source are validated above, so failures here are only logged.
-        void mediaLoadClient
-          .predownload(resolved.target, {
-            kind: 'prefetch',
-            ownerKey: `next:${grant.userId}:${grant.playableKey}`,
-          })
-          .catch((error: unknown) =>
-            logger.warn('StreamRoutes', 'Next-episode prefetch failed', error)
-          );
-        // A TV gets the episode's remux built once it is downloaded, when it needs one.
-        if (c.req.valid('query').remux === 'true')
-          tvRemuxService.requestWhenDownloaded(resolved.target);
+        // The server picks the source (the prepared one, or another when it cannot play or lacks
+        // the viewer's language) and tells the player over the realtime socket. Asking again
+        // joins the prefetch under way.
+        nextEpisodePrefetchService.start(grant, token, {
+          remux: c.req.valid('query').remux === 'true',
+        });
         return c.body(null, 202);
       }
     )
@@ -85,6 +76,7 @@ export const createStreamRoutes = ({
         const { start } = c.req.valid('query');
         const grant = await playbackSessionService.verify(token);
         if (!grant) throw new HttpError(401, 'Invalid or expired streaming key');
+        playbackSessionService.noteStreamRequested(token);
         const { resolved, unavailable } = await resolveTarget(grant);
         if (unavailable) throw new HttpError(404, unavailable);
         if (!resolved) throw new HttpError(403, 'Playback grant does not match source');
@@ -131,6 +123,7 @@ export const createStreamRoutes = ({
         const { token } = c.req.valid('param');
         const grant = await playbackSessionService.verify(token);
         if (!grant) throw new HttpError(401, 'Invalid or expired streaming key');
+        playbackSessionService.noteStreamRequested(token);
         const { resolved, unavailable } = await resolveTarget(grant);
         if (unavailable) throw new HttpError(404, unavailable);
         if (!resolved) {
@@ -166,6 +159,7 @@ export const createStreamRoutes = ({
         const { token } = c.req.valid('param');
         const grant = await playbackSessionService.verify(token);
         if (!grant) throw new HttpError(401, 'Invalid or expired streaming key');
+        playbackSessionService.noteStreamRequested(token);
         const { resolved, unavailable } = await resolveTarget(grant);
         if (unavailable) throw new HttpError(404, unavailable);
         if (!resolved) throw new HttpError(403, 'Playback grant does not match source');
@@ -204,6 +198,7 @@ export const createStreamRoutes = ({
           // they never fall back to source ranking.
           const playbackGrant = await playbackSessionService.verify(token);
           if (!playbackGrant) throw new HttpError(401, 'Invalid or expired streaming key');
+          playbackSessionService.noteStreamRequested(token);
           const resolved = await streamService.resolvePlaybackTarget(playbackGrant);
           if (!resolved) {
             throw new HttpError(403, 'Playback grant does not match source');

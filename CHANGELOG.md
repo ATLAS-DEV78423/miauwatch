@@ -6,6 +6,7 @@ Release notes for viewers and self-hosters. See the [detailed changelog](DETAILE
 
 ### Playback
 
+- On the TV, a video with more than one audio language now plays the one you chose, even when the source is new to the server. Before the server has read the file's tracks, the TV picks the language from the file itself, and a switch the TV refuses while buffering is tried again. Before, it could stay on the file's first track (often Japanese).
 - The closed-captions menu is simpler. It lists Off and each language that has subtitles, with how many tracks it has. Choosing a language shows its last used track (or its first). Press Right on a language to see all its tracks and search online for more. More languages lists the other languages: choose one to search for its subtitles, and it joins the list once some are found. Searching never turns off the subtitles you're watching.
 - The audio menu works the same way as the closed-captions menu. It lists every language you can listen in, counting the video's own tracks and the other sources. Choosing a language switches to its track, or to another source when the video doesn't have it. Press Right on a language to see its tracks and other sources and to search for more sources. More languages searches sources in the languages that have none yet.
 - Online subtitle searches now list tracks for the deaf and hard of hearing (marked SDH) next to the others, so there's no SDH switch anymore. A language you choose starts on a plain track.
@@ -22,6 +23,10 @@ Release notes for viewers and self-hosters. See the [detailed changelog](DETAILE
 - When the server's VPN is down, the app says so: titles show a "Server offline" badge, and the player explains why a video stopped instead of trying every source. Playback starts again by itself once the connection is back, on the source that was playing.
 - While the server's VPN is down, the part of a video already downloaded still plays, instead of every source failing to start.
 - When the server's VPN drops, sources that were playing or starting are no longer marked as broken. Once the connection is back, they play again instead of being skipped for half an hour.
+- On Samsung TVs, switching to another source from the audio menu no longer leaves a black picture with only the sound. The new source starts where you were instead of from the beginning, and pause works again.
+- Choosing a language in the audio menu now closes the menu.
+- On older Samsung TVs, audio tracks show their language instead of "Unknown language", so a language's count includes the source that's playing.
+- The next episode plays straight away from the copy downloaded while you watched the previous one. Before, the server could mark that copy's source as broken while getting it ready, then skip the downloaded file and start a different source when you pressed play.
 - A short buffering pause no longer makes the player switch sources in a loop. A source that has been playing reloads where you are instead of being dropped, and a new source is no longer marked as failed just because the server took a while to start it.
 - Videos in 10-bit H.264 (Hi10P, common in older anime releases), which no TV or browser can play, are no longer sent to the player as they are: they're converted, or playback moves to another source.
 - Video conversion now turns itself on when needed. The new "Video conversion" setting is automatic by default: a source that needs no conversion is played when a comparable one is available (alive, at most one quality step lower, in your language), and otherwise the video is converted if the server has CPU to spare, at 720p when 1080p doesn't fit. It can also be set to always or never; servers with "Convert H.265 to H.264" on keep converting always. Conversion uses more than one CPU thread when the video needs it, and a 24 fps film is no longer converted to 30 fps.
@@ -30,6 +35,8 @@ Release notes for viewers and self-hosters. See the [detailed changelog](DETAILE
 
 ### Sources
 
+- A real source could be wrongly marked as fake when the server read its file list at the same moment it was still downloading it. The next episode then wasn't preloaded and started from scratch, showing "trying source 2". Sources marked fake this way are restored on update.
+- The server now chooses the source the next episode downloads on. When the prepared one turns out to be fake, or doesn't have your audio language, it keeps looking through every source until it finds one that plays in your language (or runs out of sources), downloads that one, and the next episode starts on it.
 - The server now records which audio and subtitle languages each source has once its file has been inspected, including files inspected before this update. This is groundwork for finding a source in your preferred audio language.
 - When you choose an audio language, such as English for anime, the player starts with a source likely to have it, and prepares the next episode the same way. It judges this from release names, including Dual-Audio, MULTi and dub tags, and from files it has already inspected.
 - When the source playing turns out not to have your audio language, the player looks through other sources while you watch and offers to switch when it finds one. The next episode gets the same search before its download starts.
@@ -44,10 +51,15 @@ Release notes for viewers and self-hosters. See the [detailed changelog](DETAILE
 - An anime episode no longer plays a spin-off, special or different show that shares its number (Gintama episode 3 played "3-nen Z-gumi Ginpachi-sensei - 03", episode 1 a Magi episode). Links already saved that way are removed when the server updates.
 - An anime episode found only in complete-series packs (Gintama episode 3) could fail to load: the search stopped at the first pack and never asked Torrentio, which knows which file holds the episode. An anime pack now counts only once it is known to hold the episode.
 - When the TV avoids converted audio, playback no longer moves to a much lower-resolution source whose name only claims the same quality (Gintama episode 3 left a 1080p file with Opus audio for a "1080p" release that is a 576p DVD upscale). The other source is checked first, and is used only when it is at most one step lower (720p for 1080p). Looking for that other source takes at most 20 seconds, skips releases whose name already rules them out, and refuses one whose name gives no quality, so playback no longer takes minutes to start.
+- Searching for English audio on an anime episode now asks every source provider. Before, the search stopped at the first well-seeded release from the anime sites, usually with Japanese audio only, so the English dubs listed by Torrentio were never found (The World's Strongest Witch episode 6).
+- The server learns which source providers bring releases in each audio language, for each show and for anime, TV shows and movies in general, and asks those first when looking for an episode or movie in your audio language. A show's first episode is searched on every provider to learn from. When two providers are about as good, it picks one at random each time, so the load is shared. What it learns follows the show: if the dubs start coming from another provider later in the season, that one moves up. What the server has already stored counts from the start.
+- A search for sources that takes longer than 20 seconds now answers with what it has found so far, instead of failing with "No sources found". It keeps searching in the background, and what it finds later is listed the next time you open the menu.
+- The audio menu lists Dual-Audio releases under each language they likely have (for an anime, Japanese and English), not under none.
 
 ### Samsung TV
 
 - Each release now includes the Samsung TV app (`miauwatch.wgt`). When installing it with Apps2Samsung, you can enter your server's address, or leave it empty and pick the server on the TV.
+- On a title's page, settings and the profile pages, the Back button on the left stays small when selected with the remote instead of widening over the page. Home's menu still opens.
 
 ## 2026-11-23 v0.4.0 Rename into Miauwatch
 

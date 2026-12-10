@@ -19,6 +19,8 @@ import { Episode } from './episode.entity';
 @Entity()
 @Unique(['episodeId', 'sourceId', 'videoFilePath'])
 @Index(['episodeId', 'sourceId'])
+// The episodes a source is linked to (a season pack's): provider stats count them per source.
+@Index(['sourceId'])
 export class EpisodeSource {
   @PrimaryGeneratedColumn()
   id: number;

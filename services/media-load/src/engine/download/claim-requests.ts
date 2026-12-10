@@ -136,12 +136,14 @@ export class ClaimRequests {
   /**
    * Download one file in the background for a claim owner while preserving the playback reserve.
    * Within a shared source the playing file keeps higher piece priority; another source waits
-   * only until active playback has fully buffered its file.
+   * only until active playback has fully buffered its file. False when the file is claimed but
+   * nothing downloads it: not stored, while the network is fenced off.
    */
   async predownload(target: PlaybackTarget, claim: ClaimRequest): Promise<boolean> {
     const { source } = target;
     const download = await this.startDownload(target, claim);
-    if (!download.torrent) return true;
+    // A stored file needs no torrent; a fenced one has none until a read attaches it.
+    if (!download.torrent) return !download.fenced;
     await this.storageService.withSourceLock(source.id, () =>
       this.bandwidth.yieldToBufferingPlayback(source.id)
     );

@@ -208,6 +208,11 @@ interface LiveSession {
   /** The viewer chose the source: it plays as chosen, converted when it needs it. */
   chosenSource?: boolean;
   /**
+   * Prepared ahead (the next episode) with its download deferred: nobody waits on its source
+   * until a stream opens, so a swarm that has not started yet is not starving anyone.
+   */
+  deferred?: boolean;
+  /**
    * Plays unprobed because its probe failed: what gives it its delivery once a background retry
    * probes the file (see AudioPlaybackService.onProbed).
    */
@@ -281,6 +286,11 @@ export class PlaybackSessionService {
   private readonly stageListeners = new Set<(event: PlaybackStreamStage) => void>();
   /** Sessions that may still be streaming, so a failed source can move them elsewhere. */
   private readonly liveSessions = new Map<string, LiveSession>();
+  /**
+   * The source each viewer's next episode is downloading on, by `userId` and playable key, so
+   * the session started when it plays opens on that download rather than ranking afresh.
+   */
+  private readonly prefetchedSources = new Map<string, { sourceId: number; expiresAt: number }>();
   /** Sessions whose viewer position is being compared with their remux's progress. */
   private readonly checkingRemux = new Set<string>();
   /** The latest remux status heard while a session was being checked, checked next. */
@@ -392,6 +402,9 @@ export class PlaybackSessionService {
       watchOnce?.avScanActive && playable.kind === 'movie'
         ? (source: ContentSource) => source.size <= MAX_CLAMAV_SCAN_BYTES
         : undefined;
+    const prefetched = options.deferDownload
+      ? undefined
+      : this.prefetchedSource(userId, playable, avoidSourceIds);
     // `sourceId` pins a source validated as a stand-in, which the plain ranking may not pick.
     const prepare = (
       allowHevc: boolean,
@@ -403,6 +416,9 @@ export class PlaybackSessionService {
         ...(resumeFraction ? { resumeFraction } : {}),
         ...(avoid.length ? { avoidSourceIds: avoid } : {}),
         ...(sourceId ? { sourceId } : {}),
+        ...(prefetched !== undefined && !avoid.includes(prefetched)
+          ? { preferSourceIds: [prefetched] }
+          : {}),
         ...(acceptSource ? { acceptSource } : {}),
         preferences: { ...preferences, allowHevc, decodesHevc },
         workClass: 'interactive',
@@ -699,6 +715,7 @@ export class PlaybackSessionService {
       preferences: { ...preferences, allowHevc, decodesHevc },
       filePath: prepared.target?.filePath,
       ...(options.sourceId ? { chosenSource: true } : {}),
+      ...(options.deferDownload ? { deferred: true } : {}),
       durationSeconds: delivery?.durationSeconds,
       samples: [],
       ...(awaitingRemux ? { awaitingRemux } : {}),
@@ -809,10 +826,14 @@ export class PlaybackSessionService {
           live.networkRestoredAt = now;
         }
         const startup = health.lastDeliveryAt === null || health.lastDeliveryAt < live.createdAt;
-        // Before the stream opens, only a missing file list can be what the viewer waits on.
+        // Before the stream opens, only a missing file list can be what the viewer waits on, and
+        // only when the viewer pressed play: a deferred session downloads nothing until then.
         const watched =
           health.streaming ||
-          (startup && !health.hasMetadata && now - live.createdAt < STARTUP_WINDOW_MS);
+          (!live.deferred &&
+            startup &&
+            !health.hasMetadata &&
+            now - live.createdAt < STARTUP_WINDOW_MS);
         if (!watched) {
           live.provenSince = undefined;
           continue;
@@ -1027,6 +1048,21 @@ export class PlaybackSessionService {
   onStreamStage(listener: (event: PlaybackStreamStage) => void): () => void {
     this.stageListeners.add(listener);
     return () => this.stageListeners.delete(listener);
+  }
+
+  /**
+   * A stream of the session was asked for (not its prefetch). A prepared next episode is watched
+   * from now on, before its file is resolved: the wait for its file list is the viewer's, and
+   * its startup counts from here.
+   */
+  noteStreamRequested(streamingKey: string): void {
+    const keyHash = this.hash(streamingKey);
+    for (const live of this.liveSessions.values()) {
+      if (live.keyHash !== keyHash || !live.deferred) continue;
+      live.deferred = false;
+      live.createdAt = Date.now();
+      return;
+    }
   }
 
   /** Tell the viewer of the playback a streaming key belongs to where its stream is. */
@@ -1445,6 +1481,47 @@ export class PlaybackSessionService {
     if (status.state === 'complete') return true;
     const fraction = await findResumeFraction(this.progress, live.userId, live.playable);
     return remuxPlayable(status, (fraction ?? 0) * status.durationSeconds);
+  }
+
+  /** Remember the source a viewer's next episode started downloading on (see `create`). */
+  notePrefetched(userId: string, playableKey: string, sourceId: number): void {
+    const now = Date.now();
+    for (const [key, entry] of this.prefetchedSources)
+      if (entry.expiresAt <= now) this.prefetchedSources.delete(key);
+    this.prefetchedSources.set(`${userId}:${playableKey}`, {
+      sourceId,
+      expiresAt: now + this.ttlMs,
+    });
+  }
+
+  private prefetchedSource(
+    userId: string,
+    playable: PlayableRef,
+    avoid: readonly number[]
+  ): number | undefined {
+    const entry = this.prefetchedSources.get(`${userId}:${this.playableKey(playable)}`);
+    if (!entry || entry.expiresAt <= Date.now() || avoid.includes(entry.sourceId)) return;
+    return entry.sourceId;
+  }
+
+  /** The prepared next episode a streaming key belongs to, with the preferences it was prepared with. */
+  preparedSession(streamingKey: string): {
+    userId: string;
+    sessionId?: string;
+    playable: PlayableRef;
+    preferences: AudioPlaybackPreferences & PlaybackPreferences;
+  } | null {
+    const keyHash = this.hash(streamingKey);
+    for (const live of this.liveSessions.values()) {
+      if (live.keyHash !== keyHash || !live.deferred || live.expiresAt <= Date.now()) continue;
+      return {
+        userId: live.userId,
+        ...(live.sessionId ? { sessionId: live.sessionId } : {}),
+        playable: live.playable,
+        preferences: live.preferences,
+      };
+    }
+    return null;
   }
 
   async verify(streamingKey: string): Promise<PlaybackGrant | null> {

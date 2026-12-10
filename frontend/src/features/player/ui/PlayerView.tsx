@@ -161,6 +161,7 @@ function PlayerScreen({
   const audio = useAudioDelivery({
     session,
     deliveryUpdate: source.deliveryUpdate,
+    audioLanguage: source.sessionAudioLanguage,
     avplay: !!avplay,
     videoRef,
     resume,
@@ -225,13 +226,56 @@ function PlayerScreen({
   // A switch from converted audio to AVPlay: the paused <video> keeps its last frame on top while
   // AVPlay prepares underneath from the same position. AVPlay's picture replaces it once it plays.
   const { pictureHeld, releasePicture } = source;
-  const holdingPicture = pictureHeld && source.replacementReady && !!avplay && playsInAvplay;
+  /**
+   * Whether the held playback was in the <video> (converted audio). Read as the hold starts,
+   * while the session on screen is still the one held; null while nothing is held.
+   */
+  const [heldFromVideo, setHeldFromVideo] = useState<boolean | null>(null);
+  if (pictureHeld && heldFromVideo === null) setHeldFromVideo(!(avplay && playsInAvplay));
+  if (!pictureHeld && heldFromVideo !== null) setHeldFromVideo(null);
+  const holdingPicture =
+    pictureHeld && heldFromVideo === true && source.replacementReady && !!avplay && playsInAvplay;
+  /**
+   * A switch from one AVPlay stream to another: there is no <video> frame to hold, so the new
+   * stream opens where the old one is, as the old one was (playing or paused), once per session.
+   */
+  const avplayHandoff = useRef<{ playbackId: string; start: number; autoplay: boolean } | null>(
+    null
+  );
+  if (
+    pictureHeld &&
+    heldFromVideo === false &&
+    source.replacementReady &&
+    avplay &&
+    playsInAvplay &&
+    session &&
+    avplayHandoff.current?.playbackId !== session.playbackId &&
+    videoRef.current
+  ) {
+    const held = videoRef.current;
+    avplayHandoff.current = {
+      playbackId: session.playbackId,
+      start: Number.isFinite(held.currentTime) ? Math.max(0, held.currentTime) : 0,
+      autoplay: !held.paused,
+    };
+    // The saved progress lags the viewer: it must not move the new stream.
+    resume.resumeApplied.current = true;
+  }
+  const handoff =
+    session && avplayHandoff.current?.playbackId === session.playbackId
+      ? avplayHandoff.current
+      : null;
   /** The player a held picture's position was handed to, once. */
   const handedOverTo = useRef<PlayerMedia | null>(null);
   useEffect(() => {
     if (!pictureHeld) return;
     // The new session plays in the <video> again: nothing to hand over.
     if (source.replacementReady && !(avplay && playsInAvplay)) {
+      releasePicture();
+      return;
+    }
+    // AVPlay to AVPlay: the new stream opens where the old one was; no picture to keep.
+    if (source.replacementReady && heldFromVideo === false) {
       releasePicture();
       return;
     }
@@ -253,6 +297,7 @@ function PlayerScreen({
     };
   }, [
     avplay,
+    heldFromVideo,
     holdingPicture,
     mediaElement,
     pictureHeld,
@@ -273,21 +318,26 @@ function PlayerScreen({
   } | null>(null);
   const avplayOpen = (() => {
     if (!session || session.delivery?.mode !== 'remux')
-      return { src: session?.streamUrl ?? '', start: undefined, autoplay: true };
+      return {
+        src: session?.streamUrl ?? '',
+        start: handoff?.start,
+        autoplay: handoff?.autoplay ?? true,
+      };
     if (avplayStart.current?.streamUrl === session.streamUrl) return avplayStart.current;
     const holding = pictureHeld && !!videoElement.current;
     if (!holding && !resume.progressSettled) return null;
     const saved = resume.resumeRef.current;
     const duration = session.delivery.durationSeconds;
-    const start =
-      holding && videoElement.current
+    const start = handoff
+      ? handoff.start
+      : holding && videoElement.current
         ? videoElement.current.currentTime
         : saved && saved.state !== 'completed' && saved.positionSeconds > 5 && duration > 0
           ? resumePosition(saved, duration)
           : 0;
     const src = `${session.streamUrl}?start=${Math.floor(start)}`;
     // A viewer who paused before the handoff finds it paused after.
-    const autoplay = !(holding && videoElement.current?.paused);
+    const autoplay = handoff ? handoff.autoplay : !(holding && videoElement.current?.paused);
     avplayStart.current = { streamUrl: session.streamUrl, src, start, autoplay };
     return avplayStart.current;
   })();

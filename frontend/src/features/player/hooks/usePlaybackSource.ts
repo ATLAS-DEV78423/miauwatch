@@ -494,6 +494,11 @@ export function usePlaybackSource({
       !!createdSession &&
       createdSession.playbackId !== heldPlaybackId,
     deliveryUpdate,
+    /** The audio language sessions are asked for: a chosen source's, else the viewer's. */
+    sessionAudioLanguage:
+      chosenSource.current?.key === playableKey
+        ? chosenSource.current.audioLanguage
+        : audioLanguage,
     /** Another source has audio in the viewer's language, which this session's lacks. */
     audioFound,
     downloadedRanges,

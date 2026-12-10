@@ -60,6 +60,21 @@ function setup() {
 }
 
 describe('AudioSourcesService', () => {
+  it("gives a release's estimated audio languages over its name's tags", async () => {
+    const { service, sources, probes } = setup();
+    // A Dual-Audio anime release: tagged MULTI, which names no language
+    sources.getSourcesForMovie.mockResolvedValue([
+      source(1, { languages: [Language.MULTI], audioLangEstimate: ['ja', 'en'] }),
+      source(2, { languages: [Language.FRENCH], audioLangEstimate: [] }),
+    ]);
+    probes.findBySourceIds.mockResolvedValue([]);
+
+    const { sources: listed } = await service.list({ kind: 'movie', mediaId: 10 });
+
+    expect(listed.find(item => item.id === 1)?.releaseLanguages).toEqual(['ja', 'en']);
+    expect(listed.find(item => item.id === 2)?.releaseLanguages).toEqual(['fr']);
+  });
+
   it("lists a movie's usable sources with their release and probed languages, best swarm first", async () => {
     const { service, sources, probes } = setup();
     sources.getSourcesForMovie.mockResolvedValue([

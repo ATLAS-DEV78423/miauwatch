@@ -13,6 +13,15 @@ import { containsPlayableVideo, mainVideoPath } from '@services/source/video-fil
 
 import type { PlaybackTarget } from './playback-target';
 
+/**
+ * A torrent always holds a file: a layout without any is not known yet (a media-load that read
+ * it off a torrent already removed), so the source is not judged a fake on it.
+ */
+const assertFilesKnown = (files: ReadonlyArray<unknown>) => {
+  if (!files.length)
+    throw new ErrorWithStatus('The file list of this source is not known yet', 'torrent_not_ready');
+};
+
 /** Resolves which file inside a content source a movie or episode plays. */
 export class PlaybackTargetService {
   private readonly episodeSources: EpisodeSourceRepository;
@@ -37,6 +46,7 @@ export class PlaybackTargetService {
     const known = await this.contentSources.findMovieVideoFilePath(movieId, source.id);
     if (known) return { source, filePath: known, matchKind: 'movie' };
     const layout = await this.downloads.resolveLayout(source);
+    assertFilesKnown(layout.files);
     const videoPath = containsPlayableVideo(layout.files) ? mainVideoPath(layout.files) : null;
     if (!videoPath) {
       // A fake or archive-only torrent: remember it so it is never picked again.
@@ -54,6 +64,7 @@ export class PlaybackTargetService {
   ): Promise<PlaybackTarget | null> {
     if (!match.videoFilePath) return null;
     const layout = await this.downloads.resolveLayout(match.source);
+    assertFilesKnown(layout.files);
     if (!containsPlayableVideo(layout.files)) {
       await this.rejectFake(match.source, layout.files);
       throw new ErrorWithStatus('Source does not contain a video file', 'source_file_unavailable');

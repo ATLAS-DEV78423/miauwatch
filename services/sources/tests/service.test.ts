@@ -403,6 +403,109 @@ it('spreads background searches across equally ranked providers by remaining bud
   db.close();
 });
 
+it('stops at a healthy release, unless the search is exhaustive', async () => {
+  const calls: string[] = [];
+  const { client, admin, db } = setup(url => {
+    calls.push(url.host);
+    if (url.host === 'a')
+      return Response.json({
+        results: [{ n: 'Example.Show.S01E01.1080p', h: 'a'.repeat(40), se: 50, i: 'tt1234567' }],
+      });
+    return Response.json({
+      results: [{ n: 'Example.Show.S01E01.1080p.DUAL', h: 'b'.repeat(40), se: 20, i: 'tt1234567' }],
+    });
+  });
+  useProviders(db, [
+    { id: 'a', yaml: idTitle('a', 'a'), priority: 10 },
+    { id: 'b', yaml: idTitle('b', 'b'), priority: 20 },
+  ]);
+  await ready(admin);
+  const hashes = (items: SourceSearchItem[]) =>
+    items.filter(i => i.type === 'candidate').map(i => i.candidate.hash);
+
+  expect(hashes(await collect(client.search(request)))).toEqual(['a'.repeat(40)]);
+  expect(calls).toEqual(['a']);
+
+  const exhaustive = await collect(client.search({ ...request, exhaustive: true }));
+  expect(new Set(hashes(exhaustive))).toEqual(new Set(['a'.repeat(40), 'b'.repeat(40)]));
+  expect(calls).toContain('b');
+  expect(exhaustive.at(-1)).toMatchObject({ type: 'summary', complete: true });
+  db.close();
+});
+
+it('asks preferred providers first, one at a time, and credits every provider of a release', async () => {
+  const calls: string[] = [];
+  const { client, admin, db } = setup(url => {
+    calls.push(url.host);
+    return Response.json({
+      results: [{ n: 'Example.Show.S01E01.1080p', h: 'a'.repeat(40), se: 50, i: 'tt1234567' }],
+    });
+  });
+  useProviders(db, [
+    { id: 'a', yaml: idTitle('a', 'a'), priority: 10 },
+    { id: 'b', yaml: idTitle('b', 'b'), priority: 20 },
+    { id: 'c', yaml: idTitle('c', 'c'), priority: 30 },
+  ]);
+  await ready(admin);
+
+  const preferred = await collect(
+    client.search({ ...request, purpose: 'interactive', preferProviders: ['test-c', 'nope'] })
+  );
+  // The first preferred provider was enough: nobody else was asked
+  expect(calls).toEqual(['c']);
+  expect(preferred.at(-1)).toMatchObject({ type: 'summary', category: 'tv' });
+
+  calls.length = 0;
+  const all = await collect(client.search({ ...request, exhaustive: true }));
+  const last = all.filter(i => i.type === 'candidate').at(-1);
+  expect(last?.type === 'candidate' && [...last.candidate.providers!].sort()).toEqual([
+    'test-a',
+    'test-b',
+    'test-c',
+  ]);
+  db.close();
+});
+
+it('waits for a slow preferred provider instead of hedging past it', async () => {
+  const log: string[] = [];
+  const { client, admin, db } = setup(async url => {
+    log.push(`${url.host}:start`);
+    // Far past the 10 ms hedge
+    if (url.host === 'slow') await new Promise(resolve => setTimeout(resolve, 80));
+    log.push(`${url.host}:end`);
+    return Response.json({ results: [] });
+  });
+  useProviders(db, [
+    { id: 'slow', yaml: idTitle('slow', 'slow'), priority: 30 },
+    { id: 'b', yaml: idTitle('b', 'b'), priority: 10 },
+  ]);
+  await ready(admin);
+
+  await collect(
+    client.search({ ...request, purpose: 'interactive', preferProviders: ['test-slow'] })
+  );
+
+  // Each provider asks once per title variant: none of B's before the slow one's last answer
+  expect(log.indexOf('b:start')).toBeGreaterThan(log.lastIndexOf('slow:end'));
+  expect(log.indexOf('slow:start')).toBe(0);
+  db.close();
+});
+
+it('accepts the longest provider IDs a definition source can make', async () => {
+  const { client, admin, db } = setup(() => Response.json({ results: [] }));
+  useProviders(db, [{ id: 'a', yaml: idTitle('a', 'a'), priority: 10 }]);
+  await ready(admin);
+  // A hostname slug (up to 253 characters), a dash, and a definition ID (up to 64)
+  const longest = `${'h'.repeat(253)}-${'d'.repeat(64)}`;
+
+  const items = await collect(
+    client.search({ ...request, preferProviders: [longest], skipProviders: [longest] })
+  );
+
+  expect(items.at(-1)).toMatchObject({ type: 'summary' });
+  db.close();
+});
+
 it('keeps the interactive budget reserve usable while the same background query is rejected', async () => {
   const { client, admin, db } = setup(() =>
     Response.json({

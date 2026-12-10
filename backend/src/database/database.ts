@@ -24,6 +24,7 @@ import { MediaListRepository } from '@repositories/mediaList.repository';
 import { MovieRepository } from '@repositories/movie.repository';
 import { PlaybackGrantRepository } from '@repositories/playback-grant.repository';
 import { ProgressRepository } from '@repositories/progress.repository';
+import { ProviderStatsRepository } from '@repositories/provider-stats.repository';
 import { QrLoginRequestRepository } from '@repositories/qr-login-request.repository';
 import { RefreshTokenRepository } from '@repositories/refresh-token.repository';
 import { StorageRepository } from '@repositories/storage.repository';
@@ -127,6 +128,7 @@ export class Database {
   private playbackGrantRepository: PlaybackGrantRepository;
   private mediaProbeRepository: MediaProbeRepository;
   private mediaVariantRepository: MediaVariantRepository;
+  private providerStatsRepository: ProviderStatsRepository;
 
   constructor(configurationService: ConfigurationService) {
     const encryptionService = new EncryptionService(
@@ -177,6 +179,7 @@ export class Database {
     this.playbackGrantRepository = new PlaybackGrantRepository(this);
     this.mediaProbeRepository = new MediaProbeRepository(this);
     this.mediaVariantRepository = new MediaVariantRepository(this);
+    this.providerStatsRepository = new ProviderStatsRepository(this);
   }
 
   public async close(): Promise<void> {
@@ -282,5 +285,9 @@ export class Database {
 
   public getMediaVariantRepository() {
     return this.mediaVariantRepository;
+  }
+
+  public getProviderStatsRepository() {
+    return this.providerStatsRepository;
   }
 }

@@ -73,6 +73,12 @@ function renderMenu(props: Partial<ComponentProps<typeof AudioMenu>> = {}) {
   };
 }
 
+/** Opens the menu again: choosing a language closes it. */
+const reopen = () => {
+  expect(screen.queryByRole('dialog', { name: 'Audio' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Audio' }));
+};
+
 const rowNames = (container: HTMLElement) =>
   within(container)
     .getAllByRole('radio')
@@ -100,6 +106,7 @@ describe('AudioMenu', () => {
 
     rerender({ selectedTrackIndex: 1 });
     rerender({ selectedTrackIndex: 2 });
+    reopen();
     fireEvent.click(screen.getByRole('radio', { name: 'English' }));
     expect(onSelectTrack).toHaveBeenLastCalledWith(1);
   });
@@ -110,7 +117,10 @@ describe('AudioMenu', () => {
     fireEvent.click(lithuanian);
     expect(onPlaySource).toHaveBeenCalledWith(2, 'lt');
     expect(onSelectTrack).not.toHaveBeenCalled();
-    expect(lithuanian).toHaveTextContent('Switching source…');
+    reopen();
+    expect(screen.getByRole('radio', { name: 'Lithuanian' })).toHaveTextContent(
+      'Switching source…'
+    );
   });
 
   it('switches a source again for another of its languages, not for the same one', () => {
@@ -120,8 +130,10 @@ describe('AudioMenu', () => {
       sources: [...sources, multi],
     });
     fireEvent.click(screen.getByRole('radio', { name: 'German' }));
+    reopen();
     fireEvent.click(screen.getByRole('radio', { name: 'German' }));
     expect(onPlaySource).toHaveBeenCalledTimes(1);
+    reopen();
     fireEvent.click(screen.getByRole('radio', { name: 'Spanish' }));
     expect(onPlaySource).toHaveBeenLastCalledWith(5, 'es');
     expect(onPlaySource).toHaveBeenCalledTimes(2);
@@ -175,7 +187,7 @@ describe('AudioMenu', () => {
     fireEvent.click(german);
     expect(onPlaySource).toHaveBeenCalledWith(5, 'de');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    reopen();
     expect(rowNames(screen.getByRole('radiogroup', { name: 'Audio language' }))).toContain(
       'German'
     );

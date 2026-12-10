@@ -370,6 +370,9 @@ export class DownloadLifecycle {
       }
       if (current.encryptedLayout) return current.encryptedLayout;
       const torrent = await this.torrents.addTorrentWithLock(source, current);
+      // A torrent removed under this call has no files left: an empty list would read as a fake.
+      if (torrent.destroyed || !torrent.files.length)
+        throw new ErrorWithStatus('Torrent metadata is unavailable', 'torrent_not_ready');
       const layout = createEncryptedLayout(torrent, source.hash);
       await this.storageService.updateEncryptedLayout(source.id, layout);
       await this.storageService.recordFiles(source.id, layout);

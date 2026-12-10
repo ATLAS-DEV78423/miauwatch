@@ -3,6 +3,7 @@ import type { PlayerMedia } from '@features/player/lib/avplay-media';
 import type { PlaybackStatus } from '@features/player/lib/playback-copy';
 import { reportPlayerEvent } from '@features/realtime/realtime.middleware';
 import type { CreatePlaybackSessionResponse, PlaybackDelivery } from '@miauwatch/backend';
+import { mediaLanguage } from '@shared/i18n';
 import { type RefObject, useCallback, useEffect, useRef, useState } from 'react';
 
 import { type ResumePoint, resumePosition } from './usePlaybackProgress';
@@ -13,6 +14,11 @@ type PlaybackSession = NonNullable<PlaybackSource['session']>;
 interface AudioDeliveryOptions {
   session: PlaybackSource['session'];
   deliveryUpdate: PlaybackSource['deliveryUpdate'];
+  /**
+   * The audio language the session was asked for: played from the player's own track list until
+   * the server's probe says which track has it.
+   */
+  audioLanguage?: string;
   /** The player decodes through Samsung's AVPlay, unless audio has to be converted. */
   avplay: boolean;
   videoRef: RefObject<PlayerMedia | null>;
@@ -34,6 +40,7 @@ interface AudioDeliveryOptions {
 export function useAudioDelivery({
   session,
   deliveryUpdate,
+  audioLanguage,
   avplay,
   videoRef,
   resume: { resumeRef, resumeApplied, hasProgress },
@@ -127,6 +134,42 @@ export function useAudioDelivery({
     video.addEventListener('loadedmetadata', select);
     return () => video.removeEventListener('loadedmetadata', select);
   }, [session, audioDelivery, audioTrackIndex, videoRef]);
+
+  // A source the server hasn't probed yet plays the file's default track, often the original
+  // language: until its delivery names the tracks, pick the asked-for language from the
+  // player's own list (AVPlay's tracks, or a browser's AudioTrackList).
+  useEffect(() => {
+    const video = videoRef.current as
+      | (PlayerMedia & {
+          audioTracks?: {
+            length: number;
+            [index: number]: { enabled: boolean; language?: string };
+          };
+        })
+      | null;
+    const wanted = mediaLanguage(audioLanguage);
+    if (
+      !video ||
+      !wanted ||
+      audioDelivery ||
+      audioTrackIndex !== undefined ||
+      session?.delivery?.audioTracks?.length
+    )
+      return;
+    const select = () => {
+      const tracks = video.audioTracks;
+      if (!tracks) return;
+      let position = -1;
+      for (let index = 0; index < tracks.length && position < 0; index++)
+        if (mediaLanguage(tracks[index].language) === wanted) position = index;
+      if (position < 0 || tracks[position].enabled) return;
+      for (let index = 0; index < tracks.length; index++)
+        tracks[index].enabled = index === position;
+    };
+    select();
+    video.addEventListener('loadedmetadata', select);
+    return () => video.removeEventListener('loadedmetadata', select);
+  }, [session, audioDelivery, audioTrackIndex, audioLanguage, videoRef]);
 
   useEffect(() => {
     if (!session || !audioDelivery) return;

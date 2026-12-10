@@ -182,7 +182,7 @@ function ProfileEditor({ profile, onDone, onCancel }: ProfileEditorPageProps) {
     <FocusScope id={NAV.scope} layout="horizontal" initialId={NAV.name}>
       <LogoBackdrop />
       <div className={styles.rail}>
-        <NavRail label={t('profiles.rail.editor')} navId={NAV.rail}>
+        <NavRail label={t('profiles.rail.editor')} navId={NAV.rail} expandOnFocus={false}>
           <NavItem
             navId={NAV.back}
             icon={<ArrowLeftIcon />}

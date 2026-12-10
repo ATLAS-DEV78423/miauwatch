@@ -23,8 +23,14 @@ export const ORIGINAL_LANGUAGE = 'original';
 /** The primary subtag of a language tag (`it-IT`, `ita`, `it_IT` → `it`); undefined if unreadable. */
 export function primaryLanguage(code: string | null | undefined): string | undefined {
   if (!code) return undefined;
+  const tag = code.replace(/_/g, '-');
+  // Samsung's Tizen 5.5 browser (Chromium 69) has no Intl.Locale: read the subtag by hand there.
+  if (typeof Intl.Locale !== 'function') {
+    const primary = tag.split('-')[0]!.toLowerCase();
+    return /^[a-z]{2,3}$/.test(primary) ? primary : undefined;
+  }
   try {
-    return new Intl.Locale(code.replace(/_/g, '-')).language;
+    return new Intl.Locale(tag).language;
   } catch {
     return undefined;
   }

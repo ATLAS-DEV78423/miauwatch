@@ -10,6 +10,7 @@ import type { MediaLoadClientService } from '@services/media-load/media-load-cli
 import type { NotificationService } from '@services/notifications/notification.service';
 import type { AudioPlaybackService } from '@services/playback/audio-playback.service';
 import type { AudioSourcesService } from '@services/playback/audio-sources.service';
+import type { NextEpisodePrefetchService } from '@services/playback/next-episode-prefetch.service';
 import type { PlaybackSessionService } from '@services/playback/playback-session.service';
 import type { SeekThumbnailService } from '@services/playback/seek-thumbnail.service';
 import type { StreamService } from '@services/playback/stream.service';
@@ -51,6 +52,7 @@ export interface Deps {
   qrLoginService: QrLoginService;
   preloadIntentService: PreloadIntentService;
   playbackSessionService: PlaybackSessionService;
+  nextEpisodePrefetchService: NextEpisodePrefetchService;
   audioSourcesService: AudioSourcesService;
   audioPlaybackService: AudioPlaybackService;
   seekThumbnailService: SeekThumbnailService;

@@ -355,7 +355,10 @@ export const mediaLoad = contract('media-load', '1.3', {
     MediaLoadError
   >({ dedupe: true }),
 
-  /** Start or keep downloading a target for a background claim. */
+  /**
+   * Start or keep downloading a target for a background claim. False when it is claimed but
+   * nothing downloads it: not stored, while the network is fenced off.
+   */
   predownload: call<{ target: TargetRef; claim: ClaimRequest }, boolean, MediaLoadError>(),
   isFileComplete: call<{ sourceId: number; filePath: string }, boolean>(),
   /** The source's file table, from storage, the torrent file, or the swarm. */

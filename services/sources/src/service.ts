@@ -23,6 +23,12 @@ import { Registry } from './providers/registry';
 import { RepositoryService } from './repositories/repository.service';
 import { TorrentFileService } from './torrent-file/torrent-file.service';
 import { createSeal } from './util/seal';
+
+/**
+ * The longest provider ID: a Cardigann provider is `<source slug>-<definition ID>`, and a slug made
+ * from a hostname can be as long as the hostname (253) before the definition ID (64).
+ */
+const MAX_PROVIDER_ID_LENGTH = 253 + 1 + 64;
 const searchSchema = z
   .object({
     media: z.object({
@@ -44,11 +50,13 @@ const searchSchema = z
     episode: z.number().int().positive().optional(),
     airDate: z.string().nullable().optional(),
     purpose: z.enum(['interactive', 'background']),
-    skipProviders: z.array(z.string().max(100)).max(1000).optional(),
+    skipProviders: z.array(z.string().max(MAX_PROVIDER_ID_LENGTH)).max(1000).optional(),
+    preferProviders: z.array(z.string().max(MAX_PROVIDER_ID_LENGTH)).max(100).optional(),
     language: z
       .string()
       .regex(/^[a-z]{2,3}$/)
       .optional(),
+    exhaustive: z.boolean().optional(),
   })
   .refine(r => r.media.kind === 'movie' || (r.season !== undefined && r.episode !== undefined));
 const fileSchema = z.object({

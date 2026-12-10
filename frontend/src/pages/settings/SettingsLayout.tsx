@@ -96,7 +96,7 @@ function SettingsScreen({
       {staticLogo && <StaticLogo placement="corner" />}
       {onBack && (
         <div className={styles.rail}>
-          <NavRail label={title} navId={SETTINGS_NAV.rail}>
+          <NavRail label={title} navId={SETTINGS_NAV.rail} expandOnFocus={false}>
             <NavItem
               navId={SETTINGS_NAV.back}
               icon={<ArrowLeftIcon />}

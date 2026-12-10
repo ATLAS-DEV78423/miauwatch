@@ -110,8 +110,10 @@ export function useActiveIdWithin(groupId: string | undefined): string | null {
   const store = useOptionalStore();
   return useSyncExternalStore(
     useCallback(
-      (listener: () => void) => (store ? store.subscribeAll(listener) : noSubscription()),
-      [store]
+      // Without a group nothing is read, so nothing is listened to
+      (listener: () => void) =>
+        store && groupId !== undefined ? store.subscribeAll(listener) : noSubscription(),
+      [store, groupId]
     ),
     () =>
       store && groupId !== undefined && store.activeWithin(groupId) ? store.getActiveId() : null,

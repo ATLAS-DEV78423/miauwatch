@@ -452,6 +452,61 @@ describe('PlaybackSessionService', () => {
       expect(sourceHealth.markFailed).not.toHaveBeenCalled();
     });
 
+    it('does not judge a deferred session nobody streams yet', async () => {
+      const { service, health, preparation, downloads, sourceHealth, tick } = setupMonitor();
+      health.streaming = false;
+      health.hasMetadata = false;
+      await service.create(
+        'user',
+        { kind: 'movie', mediaId: 1 },
+        { quality: 'auto', allowHevc: false },
+        { deferDownload: true }
+      );
+      await tick(2_000);
+      await tick(30_000);
+
+      expect(downloads.warmSource).not.toHaveBeenCalled();
+      expect(preparation.prepare).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ resolveOnly: true })
+      );
+      expect(sourceHealth.markFailed).not.toHaveBeenCalled();
+    });
+
+    it('judges a deferred session from the moment its stream is asked for', async () => {
+      const { service, health, downloads, tick } = setupMonitor();
+      health.streaming = false;
+      health.hasMetadata = false;
+      const session = await service.create(
+        'user',
+        { kind: 'movie', mediaId: 1 },
+        { quality: 'auto', allowHevc: false },
+        { deferDownload: true }
+      );
+      await tick(2_000);
+      expect(downloads.warmSource).not.toHaveBeenCalled();
+
+      // Its stream waits for the file list: the viewer is waiting on it now.
+      service.noteStreamRequested(session!.streamingKey);
+      await tick(2_000);
+
+      expect(downloads.warmSource).toHaveBeenCalled();
+    });
+
+    it('judges a deferred session once its stream opens', async () => {
+      const { service, health, downloads, tick } = setupMonitor();
+      health.hasMetadata = false;
+      await service.create(
+        'user',
+        { kind: 'movie', mediaId: 1 },
+        { quality: 'auto', allowHevc: false },
+        { deferDownload: true }
+      );
+      await tick(2_000);
+
+      expect(downloads.warmSource).toHaveBeenCalled();
+    });
+
     it('warms the backup where the viewer is reading', async () => {
       const { health, downloads, start, tick } = setupMonitor();
       health.readFraction = 0.4;
@@ -2238,5 +2293,79 @@ describe('PlaybackSessionService audio language hunt', () => {
     await having.service.create('user', episode, english, { deferDownload: true });
     await new Promise(resolve => setImmediate(resolve));
     expect(having.audioHunt.hunt).not.toHaveBeenCalled();
+  });
+});
+
+describe('PlaybackSessionService next-episode prefetch', () => {
+  const episode = {
+    kind: 'episode' as const,
+    showMediaId: 321518,
+    seasonNumber: 1,
+    episodeNumber: 7,
+  };
+  const target = <T extends { id: number }>(source: T) => ({
+    source,
+    filePath: 'Show.S01E07.mkv',
+    matchKind: 'single' as const,
+  });
+  const setupTest = (candidates: number[]) => {
+    const grants = { create: jest.fn(), findActiveByHash: jest.fn() };
+    const preparation = {
+      prepare: jest.fn(
+        async (
+          _playable: unknown,
+          options: { avoidSourceIds?: readonly number[]; preferSourceIds?: readonly number[] }
+        ) => {
+          const left = candidates.filter(id => !options.avoidSourceIds?.includes(id));
+          const id = left.find(item => options.preferSourceIds?.includes(item)) ?? left[0];
+          return id === undefined
+            ? { source: null, target: null, state: 'cold' }
+            : { source: { id }, target: target({ id }), state: 'cold' };
+        }
+      ),
+    };
+    const service = new PlaybackSessionService({
+      db: { getPlaybackGrantRepository: () => grants } as never,
+      preparation: preparation as never,
+      config: { getOrThrow: () => 60000 } as never,
+    });
+    return { service, preparation, grants };
+  };
+  const preferences = { quality: 'auto' as const, allowHevc: false, audioLanguage: 'en' };
+
+  it('describes the prepared next episode a streaming key belongs to', async () => {
+    const { service } = setupTest([2200579]);
+    const prepared = await service.create('viewer', episode, preferences, {
+      deferDownload: true,
+      sessionId: 'tv',
+    });
+    const playing = await service.create('viewer', episode, preferences);
+
+    expect(service.preparedSession(prepared!.streamingKey)).toEqual({
+      userId: 'viewer',
+      sessionId: 'tv',
+      playable: episode,
+      preferences: expect.objectContaining({ audioLanguage: 'en', allowHevc: false }),
+    });
+    // Only prepared sessions: one being watched is not prefetched.
+    expect(service.preparedSession(playing!.streamingKey)).toBeNull();
+    expect(service.preparedSession('unknown')).toBeNull();
+  });
+
+  it('opens the episode on the source its prefetch downloads', async () => {
+    const { service, preparation } = setupTest([1, 2]);
+    service.notePrefetched('viewer', 'e:321518:1:7', 2);
+
+    await service.create('viewer', episode, preferences);
+    expect(preparation.prepare).toHaveBeenLastCalledWith(
+      episode,
+      expect.objectContaining({ through: 'warm', preferSourceIds: [2] })
+    );
+
+    // Not for another viewer, nor once the viewer's player has failed that source.
+    await service.create('other', episode, preferences);
+    expect(preparation.prepare.mock.lastCall?.[1]).not.toHaveProperty('preferSourceIds');
+    await service.create('viewer', episode, preferences, { avoidSourceIds: [2] });
+    expect(preparation.prepare.mock.lastCall?.[1]).not.toHaveProperty('preferSourceIds');
   });
 });

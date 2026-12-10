@@ -120,6 +120,18 @@ describe('PlaybackTargetService', () => {
     expect(source.hasVideo).toBe(false);
   });
 
+  it('does not judge an episode source on a file list that is not known yet', async () => {
+    const { service, downloads, source, sourceHealth, availability } = setupTest();
+    downloads.resolveLayout.mockResolvedValue(layout([]));
+
+    await expect(
+      service.forEpisode({ source, videoFilePath: 'Show.S01E07.mkv', matchKind: 'single' })
+    ).rejects.toMatchObject({ status: 'torrent_not_ready' });
+    expect(availability.recordFiles).not.toHaveBeenCalled();
+    expect(sourceHealth.markFailed).not.toHaveBeenCalled();
+    expect(source.hasVideo).not.toBe(false);
+  });
+
   it('resolves a unique episode suffix and persists its canonical path', async () => {
     const { service, source, downloads, episodeRepository } = setupTest();
     downloads.resolveLayout.mockResolvedValue(layout([['Pack/Show.S01E02.mkv', 900]]));

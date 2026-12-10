@@ -768,6 +768,27 @@ describe('DownloadService', () => {
     });
   });
 
+  describe('metadata lookups joined', () => {
+    it('keeps the deadline of a caller that joins a lookup in flight', async () => {
+      const { service } = setupTest();
+      const hash = 'abcdef1234567890abcdef1234567890abcdef12';
+      const torrent = Object.assign(new EventEmitter(), { infoHash: hash });
+      (mockedTorrentInstance as unknown as { torrents: Torrent[] }).torrents = [];
+      mockedTorrentInstance.add.mockImplementation(() => torrent as unknown as Torrent);
+
+      const first = service.getSourceMetadataFile(`magnet:?xt=urn:btih:${hash}`, hash, 300);
+      first.catch(() => undefined);
+      const joined = service.getSourceMetadataFile(`magnet:?xt=urn:btih:${hash}`, hash, 50);
+
+      await expect(joined).rejects.toMatchObject({ status: 'timeout' });
+      // The first caller still waits: its torrent stays for it.
+      expect(mockedTorrentInstance.add).toHaveBeenCalledTimes(1);
+      expect(mockedTorrentInstance.remove).not.toHaveBeenCalled();
+      await expect(first).rejects.toMatchObject({ status: 'timeout' });
+      expect(mockedTorrentInstance.remove).toHaveBeenCalledWith(hash, { destroyStore: true });
+    });
+  });
+
   describe('addTorrent', () => {
     it('removes the torrent it added, keeping its store, when the start times out', async () => {
       const { service } = setupTest();
@@ -835,6 +856,93 @@ describe('DownloadService', () => {
       expect(metadataId).toBe(`magnet:?xt=urn:btih:${hash}`);
       expect(contentId).toEqual(torrentFile);
       expect(contentOptions.bitfield).toEqual(new Uint8Array(3));
+    });
+
+    it.each([
+      ['without a torrent file', undefined],
+      ['with a torrent file of its own', Buffer.from('own torrent file')],
+    ])(
+      'waits for a metadata lookup in flight instead of adopting its torrent, %s',
+      async (_, file) => {
+        const { service } = setupTest();
+        const hash = 'abcdef1234567890abcdef1234567890abcdef12';
+        const torrentFile = Buffer.from(
+          'd4:infod6:lengthi16e4:name9:movie.mkv12:piece lengthi16e6:pieces20:aaaaaaaaaaaaaaaaaaaaee'
+        );
+        const client = mockedTorrentInstance as unknown as { torrents: unknown[] };
+        client.torrents = [];
+        // The lookup's torrent: ready once its metadata arrives, then removed, its files emptied.
+        const metadataTorrent = Object.assign(new EventEmitter(), {
+          infoHash: hash,
+          torrentFile,
+          ready: true,
+          destroyed: false,
+          files: [{ path: 'movie.mkv', length: 16 }],
+        });
+        let metadataArrived = (_torrent: unknown) => {};
+        const added = Object.assign(new EventEmitter(), { infoHash: hash, destroyed: false });
+        mockedTorrentInstance.add
+          .mockImplementationOnce((_id: unknown, _opts: unknown, onReady: (t: unknown) => void) => {
+            client.torrents = [metadataTorrent];
+            metadataArrived = onReady;
+            return metadataTorrent as unknown as Torrent;
+          })
+          .mockImplementationOnce((_id: unknown, _opts: unknown, onReady: (t: unknown) => void) => {
+            setImmediate(() => onReady(added));
+            return added as unknown as Torrent;
+          });
+        mockedTorrentInstance.remove.mockImplementation(async () => {
+          client.torrents = [];
+          Object.assign(metadataTorrent, { destroyed: true, files: [] });
+        });
+
+        const lookup = service.getSourceMetadataFile(`magnet:?xt=urn:btih:${hash}`, hash, 5000);
+        const start = (
+          units(service).torrents as unknown as {
+            addTorrent: (source: object, storage: object) => Promise<Torrent>;
+          }
+        ).addTorrent(
+          { hash, magnetLink: `magnet:?xt=urn:btih:${hash}`, file },
+          { location: '/x', downloadedPieces: new Uint8Array(0), verifiedBytes: 0 }
+        );
+        metadataArrived(metadataTorrent);
+
+        await expect(lookup).resolves.toEqual(torrentFile);
+        await expect(start).resolves.toBe(added as unknown as Torrent);
+        // The content torrent is added from its own file, else the lookup's, not fetched again.
+        expect(mockedTorrentInstance.add).toHaveBeenCalledTimes(2);
+        expect(mockedTorrentInstance.add.mock.calls[1][0]).toEqual(file ?? torrentFile);
+      }
+    );
+    it('keeps its own deadline when it joins a slower metadata lookup', async () => {
+      const { service } = setupTest();
+      const hash = 'abcdef1234567890abcdef1234567890abcdef12';
+      const metadataTorrent = Object.assign(new EventEmitter(), { infoHash: hash });
+      (mockedTorrentInstance as unknown as { torrents: unknown[] }).torrents = [];
+      mockedTorrentInstance.add.mockImplementationOnce(() => metadataTorrent as unknown as Torrent);
+
+      const lookup = service.getSourceMetadataFile(`magnet:?xt=urn:btih:${hash}`, hash, 300);
+      lookup.catch(() => undefined);
+      const start = (
+        units(service).torrents as unknown as {
+          addTorrent: (
+            source: object,
+            storage: object,
+            priority: number,
+            timeout: number
+          ) => Promise<Torrent>;
+        }
+      ).addTorrent(
+        { hash, magnetLink: `magnet:?xt=urn:btih:${hash}`, file: Buffer.from('own') },
+        { location: '/x' },
+        1,
+        20
+      );
+
+      await expect(start).rejects.toMatchObject({ status: 'timeout' });
+      // The lookup goes on for its own caller.
+      expect(mockedTorrentInstance.remove).not.toHaveBeenCalled();
+      await expect(lookup).rejects.toMatchObject({ status: 'timeout' });
     });
   });
 

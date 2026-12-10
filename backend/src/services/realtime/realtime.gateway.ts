@@ -18,6 +18,10 @@ import type { ProgressRequest } from '@mytypes/progress.types';
 import type { AuthService } from '@services/auth/auth.service';
 import type { CatalogClientService } from '@services/catalog/catalog-client.service';
 import type {
+  NextEpisodePrefetchEvent,
+  NextEpisodePrefetchService,
+} from '@services/playback/next-episode-prefetch.service';
+import type {
   PlaybackPiecesService,
   PlaybackPiecesUpdate,
 } from '@services/playback/playback-pieces.service';
@@ -160,6 +164,8 @@ export interface RealtimeGatewayOptions {
     | (Partial<Pick<PlaybackSessionService, 'onSourceAttempt' | 'onStreamStage'>> &
         Pick<PlaybackSessionService, 'onDeliveryUpdate'>)
     | null;
+  /** Where the next episode's download landed, once the server chose its source. */
+  nextEpisode?: Pick<NextEpisodePrefetchService, 'onChange'> | null;
   search: RealtimeSearchChannel;
   availability: Pick<SourceAvailabilityService, 'onChange'>;
   pieces?: Pick<PlaybackPiecesService, 'latestFor' | 'onRanges'> | null;
@@ -203,6 +209,7 @@ export class RealtimeGateway {
     progress,
     catalog,
     playback,
+    nextEpisode = null,
     search,
     availability,
     pieces = null,
@@ -227,6 +234,8 @@ export class RealtimeGateway {
       playback?.onSourceAttempt?.(event => this.deliverSourceAttempt(event)) ?? null;
     this.removeStageListener =
       playback?.onStreamStage?.(event => this.deliverStreamStage(event)) ?? null;
+    this.removeNextEpisodeListener =
+      nextEpisode?.onChange(event => this.deliverNextEpisode(event)) ?? null;
     this.removeAvailabilityListener = availability.onChange(change =>
       this.deliverAvailability(change)
     );
@@ -301,6 +310,7 @@ export class RealtimeGateway {
     this.removePiecesListener?.();
     this.removeAttemptListener?.();
     this.removeStageListener?.();
+    this.removeNextEpisodeListener?.();
     this.removeAvailabilityListener?.();
     this.removeNetworkListener?.();
     this.removeRevocationListener();
@@ -332,6 +342,7 @@ export class RealtimeGateway {
   private readonly removePiecesListener: (() => void) | null;
   private readonly removeAttemptListener: (() => void) | null;
   private readonly removeStageListener: (() => void) | null;
+  private readonly removeNextEpisodeListener: (() => void) | null;
   private readonly removeAvailabilityListener: () => void;
   private readonly removeNetworkListener: (() => void) | null;
   private readonly network: RealtimeGatewayOptions['network'] | null;
@@ -624,6 +635,28 @@ export class RealtimeGateway {
           playable: event.playable,
           position: event.attempt.position,
           total: event.attempt.total,
+        });
+      }
+    }
+  }
+
+  /** The next episode's prefetch outcome goes to the session that prepared it. */
+  private deliverNextEpisode(event: NextEpisodePrefetchEvent): void {
+    for (const client of this.clients) {
+      if (
+        client.userId === event.userId &&
+        (!event.sessionId || client.sessionId === event.sessionId)
+      ) {
+        this.send(client, {
+          type: 'next-episode',
+          v: 1,
+          playable: event.playable,
+          state: event.state,
+          ...(event.sourceId !== undefined ? { sourceId: event.sourceId } : {}),
+          ...(event.audioLanguage ? { audioLanguage: event.audioLanguage } : {}),
+          ...(event.hasAudioLanguage !== undefined
+            ? { hasAudioLanguage: event.hasAudioLanguage }
+            : {}),
         });
       }
     }

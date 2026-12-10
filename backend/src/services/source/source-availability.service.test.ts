@@ -89,6 +89,15 @@ describe('SourceAvailabilityService', () => {
     expect(notifications.playableAvailable).not.toHaveBeenCalled();
   });
 
+  it('leaves a source unjudged on an empty file list, which only means it is not known yet', async () => {
+    const { service, contentSources, changes } = setupTest();
+
+    await expect(service.recordFiles(2200579, [])).resolves.toBeNull();
+
+    expect(contentSources.setHasVideo).not.toHaveBeenCalled();
+    expect(changes).not.toHaveBeenCalled();
+  });
+
   it('notifies the users waiting for a movie once a real source is found', async () => {
     const { service, contentSources, changes, notifications } = setupTest({
       linkedSources: [{ hasVideo: true }],

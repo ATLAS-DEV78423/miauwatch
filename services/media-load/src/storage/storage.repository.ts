@@ -98,14 +98,22 @@ export class StorageRepository {
       this.notifyBitfield({ sourceId, totalPieces: 0, bitfield: new Uint8Array(0) });
   }
 
+  /**
+   * A torrent always holds a file, so a layout without any was read off a torrent that was gone
+   * (a metadata lookup's, removed once its metadata arrived): it is unknown, not empty.
+   */
+  private decodeLayout(value: string | null): EncryptedStorageLayout | null {
+    if (!value) return null;
+    const layout = JSON.parse(this.encryption.decryptString(value)) as EncryptedStorageLayout;
+    return layout.files?.length ? layout : null;
+  }
+
   private toStorage(row: StorageRow, withSource = false): Storage {
     const storage: Storage = {
       ...row,
       downloadedPieces: new Uint8Array(row.downloadedPieces ?? []),
       localOnly: Boolean(row.localOnly),
-      encryptedLayout: row.encryptedLayout
-        ? (JSON.parse(this.encryption.decryptString(row.encryptedLayout)) as EncryptedStorageLayout)
-        : null,
+      encryptedLayout: this.decodeLayout(row.encryptedLayout),
       lastInterestAt: date(row.lastInterestAt),
       videoCompletedAt: date(row.videoCompletedAt),
       lastAccessAt: date(row.lastAccessAt),

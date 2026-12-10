@@ -1,5 +1,6 @@
 import { backfillMediaVariants } from './backfill-media-variants.migration';
 import { backfillProbedLanguages } from './backfill-probed-languages.migration';
+import { backfillProviderLanguageStats } from './backfill-provider-language-stats.migration';
 import { backfillSourceVideoVerdicts } from './backfill-source-video-verdicts.migration';
 import { backfillStreamingScores } from './backfill-streaming-scores.migration';
 import { clearBrokenTorrentFiles } from './clear-broken-torrent-files.migration';
@@ -11,6 +12,7 @@ import { generateMissingAvatars } from './generate-missing-avatars.migration';
 import type { Migration } from './migration.types';
 import { rescoreUnseededSources } from './rescore-unseeded-sources.migration';
 import { resetSourceServiceSearches } from './reset-source-service-searches.migration';
+import { restoreMisjudgedSources } from './restore-misjudged-sources.migration';
 import { vacuumPlaintext } from './vacuum-plaintext.migration';
 
 /**
@@ -31,4 +33,6 @@ export const migrations: readonly Migration[] = [
   clearBrokenTorrentFiles,
   dropOtherWorkLinks,
   backfillProbedLanguages,
+  backfillProviderLanguageStats,
+  restoreMisjudgedSources,
 ];

@@ -19,6 +19,11 @@ export interface NavRailProps {
    * accessible names. Expanding overlays the page, it never reflows it.
    */
   expanded?: boolean;
+  /**
+   * On TV, expand while the rail holds focus (default). Off for inner pages' Back-only rail, which
+   * stays compact: its one item needs no label to be found.
+   */
+  expandOnFocus?: boolean;
   /** NavItems from the top. */
   children: ReactNode;
   /** NavItems pinned to the bottom (Settings, or Back on inner pages). */
@@ -52,6 +57,7 @@ export interface NavRailProps {
 export function NavRail({
   label,
   expanded = false,
+  expandOnFocus = true,
   children,
   end,
   onMouseEnter,
@@ -60,7 +66,8 @@ export function NavRail({
   defaultNavId,
   flyout,
 }: NavRailProps) {
-  const holdsFocus = useActiveIdWithin(navId) !== null;
+  // Not subscribed when focus can't expand the rail: moving focus then never re-renders it
+  const holdsFocus = useActiveIdWithin(IS_TV && expandOnFocus ? navId : undefined) !== null;
   return (
     <FocusGroup
       id={navId}
@@ -72,7 +79,7 @@ export function NavRail({
         <nav
           aria-label={label}
           className={styles.rail}
-          data-expanded={expanded || (IS_TV && holdsFocus) || undefined}
+          data-expanded={expanded || holdsFocus || undefined}
           onMouseEnter={onMouseEnter}
           onMouseLeave={onMouseLeave}
         >

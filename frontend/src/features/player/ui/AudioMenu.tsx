@@ -260,8 +260,12 @@ export function AudioMenu({
     if (!open) returnTo.current = [];
   }, [open]);
 
-  /** Plays the language: its last used track, else its first, else its first other source. */
+  /**
+   * Plays the language: its last used track, else its first, else its first other source. The
+   * menu closes: the choice is made (a language's own screen picks a track or source instead).
+   */
   const chooseLanguage = (language: string) => {
+    setOpen(false);
     if (playing === language) return;
     const inFile = tracksIn.get(language);
     if (inFile?.length) {

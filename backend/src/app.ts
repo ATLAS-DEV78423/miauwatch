@@ -4,6 +4,7 @@ import { logger } from '@logger';
 
 import { Database } from '@database/database';
 import { MigrationService } from '@database/migrations/migration.service';
+import { ErrorWithStatus } from '@errors/error-with-status.error';
 import { handleError } from '@middleware/error-handler.middleware';
 import type { ServiceInstanceStatus } from '@mytypes/configuration';
 import { MediaRatingRepository } from '@repositories/media-rating.repository';
@@ -28,6 +29,7 @@ import { AudioHuntService } from '@services/playback/audio-hunt.service';
 import { AudioPlaybackService } from '@services/playback/audio-playback.service';
 import { AudioSourcesService } from '@services/playback/audio-sources.service';
 import { ClamAvService } from '@services/playback/clamav.service';
+import { NextEpisodePrefetchService } from '@services/playback/next-episode-prefetch.service';
 import { PlaybackPiecesService } from '@services/playback/playback-pieces.service';
 import { PlaybackSessionService } from '@services/playback/playback-session.service';
 import { PlaybackTargetService } from '@services/playback/playback-target.service';
@@ -49,6 +51,7 @@ import { SearchService } from '@services/search/search.service';
 import { AuditLogService } from '@services/security/audit-log.service';
 import { createSecurityCleanup } from '@services/security/security-cleanup';
 import { SourceMetadataFileService, SourceService } from '@services/source';
+import { ProviderLanguageStatsService } from '@services/source/provider-language-stats.service';
 import { ReleaseLanguageService } from '@services/source/release-language.service';
 import { SearchTitlesService } from '@services/source/search-titles.service';
 import { SourceAvailabilityService } from '@services/source/source-availability.service';
@@ -148,6 +151,7 @@ try {
     availability: sourceAvailabilityService,
     searchTitles,
     releaseLanguages: new ReleaseLanguageService(catalogClient, searchTitles),
+    providerStats: new ProviderLanguageStatsService(db),
   });
   const playbackTargetService = new PlaybackTargetService(
     db,
@@ -253,6 +257,25 @@ try {
     users: db.getUserRepository(),
     audioHunt: audioHuntService,
   });
+  const nextEpisodePrefetchService = new NextEpisodePrefetchService({
+    sessions: playbackSessionService,
+    resolveGrant: async grant => {
+      try {
+        return (await streamService.resolvePlaybackTarget(grant))?.target ?? null;
+      } catch (error) {
+        // A fake source, or the episode's file missing from it: another source is looked for.
+        if (error instanceof ErrorWithStatus && error.status === 'source_file_unavailable')
+          return null;
+        throw error;
+      }
+    },
+    preparation: playablePreparationService,
+    downloads: mediaLoadClient,
+    audioHunt: audioHuntService,
+    audio: audioPlaybackService,
+    remux: tvRemuxService,
+    ttlMs: configurationService.getOrThrow('STREAM_TOKEN_EXPIRATION'),
+  });
   const audioSourcesService = new AudioSourcesService(
     mediaService,
     sourceService,
@@ -271,6 +294,7 @@ try {
     progress: progressService,
     catalog: catalogClient,
     playback: playbackSessionService,
+    nextEpisode: nextEpisodePrefetchService,
     search: new RealtimeSearchChannel(
       new SearchService(catalogClient, new RecentSearchRepository(db))
     ),
@@ -425,6 +449,7 @@ try {
     statsService,
     preloadIntentService,
     playbackSessionService,
+    nextEpisodePrefetchService,
     audioSourcesService,
     audioPlaybackService,
     seekThumbnailService,

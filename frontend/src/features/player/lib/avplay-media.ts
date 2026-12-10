@@ -171,7 +171,14 @@ const EARLY_END_SHARE = 0.9;
 class AvplayAudioTrack {
   private selected = false;
 
-  constructor(private readonly select: () => boolean) {}
+  /**
+   * @param language What the file tags the track with (`jpn`, `eng`), as a `<video>` element's
+   * `AudioTrack.language`; empty when untagged.
+   */
+  constructor(
+    readonly language: string,
+    private readonly select: () => boolean
+  ) {}
 
   get enabled(): boolean {
     return this.selected;
@@ -180,11 +187,6 @@ class AvplayAudioTrack {
   set enabled(value: boolean) {
     if (!value) this.selected = false;
     else if (!this.selected) this.selected = this.select();
-  }
-
-  /** The selection did not happen after all: enabling the track tries it again. */
-  reset(): void {
-    this.selected = false;
   }
 }
 
@@ -211,7 +213,10 @@ export class AvplayMedia extends EventTarget implements PlayerMedia {
   private pendingSeek: number | null = null;
   /** Where the file was opened at, until it has prepared. */
   private startedAt: number | null = null;
-  /** An audio track chosen while paused, selected when playback starts. */
+  /**
+   * An audio track AVPlay could not switch to yet (paused, or stalled while buffering), selected
+   * when playback starts or buffering ends.
+   */
   private pendingAudioTrack: { index: number; track: AvplayAudioTrack } | null = null;
   /** Seeks asked for since opening, so a late failure of the opening seek cannot undo them. */
   private seekRequests = 0;
@@ -476,22 +481,29 @@ export class AvplayMedia extends EventTarget implements PlayerMedia {
 
   private start(): void {
     this.avplay.play();
-    const audioTrack = this.pendingAudioTrack;
-    this.pendingAudioTrack = null;
-    // Turned off again while paused: nothing is left to select.
-    if (audioTrack !== null && audioTrack.track.enabled) {
-      try {
-        this.avplay.setSelectTrack('AUDIO', audioTrack.index);
-      } catch {
-        // AVPlay kept its track: the one asked for is not selected, and can be asked for again
-        audioTrack.track.reset();
-      }
-    }
+    this.selectPendingAudioTrack();
     if (this.isPaused) {
       this.isPaused = false;
       this.emit('play');
     }
     this.emit('playing');
+  }
+
+  /** Switch to the audio track AVPlay refused earlier; kept for the next try if it refuses again. */
+  private selectPendingAudioTrack(): void {
+    const audioTrack = this.pendingAudioTrack;
+    if (audioTrack === null) return;
+    // Turned off again meanwhile: nothing is left to select.
+    if (!audioTrack.track.enabled) {
+      this.pendingAudioTrack = null;
+      return;
+    }
+    try {
+      this.avplay.setSelectTrack('AUDIO', audioTrack.index);
+      this.pendingAudioTrack = null;
+    } catch {
+      // Still refused: tried again when buffering ends or playback starts
+    }
   }
 
   private emit(type: string): void {
@@ -505,7 +517,9 @@ export class AvplayMedia extends EventTarget implements PlayerMedia {
         if (current()) this.emit('waiting');
       },
       onbufferingcomplete: () => {
-        if (current() && !this.isPaused) this.emit('playing');
+        if (!current()) return;
+        this.selectPendingAudioTrack();
+        if (!this.isPaused) this.emit('playing');
       },
       oncurrentplaytime: (milliseconds: number) => {
         // While seeking AVPlay still reports the old position
@@ -602,14 +616,14 @@ export class AvplayMedia extends EventTarget implements PlayerMedia {
         .getTotalTrackInfo()
         .filter((track: TrackInfo) => track.type === 'AUDIO')
         .map((track: TrackInfo) => {
-          const wrapper: AvplayAudioTrack = new AvplayAudioTrack(() => {
+          const wrapper: AvplayAudioTrack = new AvplayAudioTrack(trackLanguage(track), () => {
             try {
               this.avplay.setSelectTrack('AUDIO', track.index);
               this.pendingAudioTrack = null;
               return true;
             } catch {
-              // AVPlay switches audio only while playing: a paused player switches on play.
-              if (!this.isPaused) return false;
+              // AVPlay switches audio only while playing, and refuses while it buffers (a late
+              // probe's default track often comes then): it switches on play or once buffered.
               this.pendingAudioTrack = { index: track.index, track: wrapper };
               return true;
             }
@@ -619,5 +633,17 @@ export class AvplayMedia extends EventTarget implements PlayerMedia {
     } catch {
       return [];
     }
+  }
+}
+
+/** An AVPlay track's language tag, from its `extra_info` JSON (`{"language":"jpn",…}`). */
+function trackLanguage(track: TrackInfo): string {
+  try {
+    const info: unknown = JSON.parse(track.extra_info);
+    const language =
+      info && typeof info === 'object' && 'language' in info ? info.language : undefined;
+    return typeof language === 'string' ? language.trim() : '';
+  } catch {
+    return '';
   }
 }

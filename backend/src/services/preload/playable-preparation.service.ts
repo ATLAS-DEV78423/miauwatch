@@ -4,6 +4,7 @@ import parseTorrent from 'parse-torrent';
 
 import type { ContentSource } from '@entities/content-source.entity';
 import type { EpisodeSource } from '@entities/episode-source.entity';
+import { ErrorWithStatus } from '@errors/error-with-status.error';
 import type { PlayableRef } from '@mytypes/playable.types';
 import type { PreloadWarmupSnapshot, PreloadWarmupState } from '@mytypes/preload.types';
 import type { MediaService } from '@services/media/media.service';
@@ -76,6 +77,8 @@ export interface PreparedPlayable {
   exhausted?: boolean;
   /** Sources were found, but none fits in storage, even after freeing what can be freed. */
   noRoom?: boolean;
+  /** The source's file could not be checked now (an error, not a verdict): it is not ruled out. */
+  unresolved?: boolean;
 }
 
 /** Which candidate is being tried: `position` of `total` compatible sources. */
@@ -103,6 +106,11 @@ export interface PreparationOptions {
   acceptSource?: (source: ContentSource) => boolean;
   /** The source the viewer chose (one in another language): played while it is a candidate. */
   sourceId?: number;
+  /**
+   * Sources already downloading for this playable (the next episode's prefetch): picked after a
+   * stored one and before the ranking, so playback opens on the data fetched ahead.
+   */
+  preferSourceIds?: readonly number[];
   /** With `warm`: resolve the file to play but leave warming to the caller. */
   resolveOnly?: boolean;
   /** With `warm`: where playback will resume, as a fraction (0–1) of the playable's duration. */
@@ -139,7 +147,7 @@ export interface PlayablePreparationServiceOptions {
 }
 
 /** Stored copies, and whether a playback has room (an engine without the check skips it). */
-type PreparationStorage = Partial<Pick<MediaLoadClientService, 'playbackFits'>> &
+type PreparationStorage = Partial<Pick<MediaLoadClientService, 'isFileComplete' | 'playbackFits'>> &
   Pick<MediaLoadClientService, 'getStorageStates'>;
 
 /** Shared inline preparation seam for focus, details, and Watch. */
@@ -213,7 +221,8 @@ export class PlayablePreparationService {
           title: media.local.title,
           contentDirectoriesSearched: media.local.contentDirectoriesSearched,
         },
-        options.workClass === 'interactive' ? 3_000 : 500
+        options.workClass === 'interactive' ? 3_000 : 500,
+        options.preferences.audioLanguage
       )
       .then(avoid);
     this.throwIfAborted(options.signal);
@@ -243,14 +252,9 @@ export class PlayablePreparationService {
       this.sourceService.requestMovieVerification(media.local.id, 10);
     }
     const candidates = filterVideoCodecSources(sources, options.preferences);
-    // An unreachable engine has no local copy to offer: fall back to the swarm.
-    const stored = this.storage
-      ? await this.storage.getStorageStates(candidates.map(source => source.id)).catch(() => [])
-      : [];
-    const complete = new Set(
-      stored
-        .filter(state => state.videoComplete || state.localOnly || state.downloaded >= 10000)
-        .map(state => state.sourceId)
+    // Every eligible source, not only the chosen one: a stored fallback is not judged by its swarm.
+    const complete = await this.storedSourceIds(
+      filterVideoCodecSources(eligible, options.preferences).map(source => source.id)
     );
     const completedSources = candidates.filter(source => complete.has(source.id));
     this.throwIfAborted(options.signal);
@@ -258,18 +262,26 @@ export class PlayablePreparationService {
     const bitrate = runtimeSeconds ? { runtimeSeconds } : undefined;
     const { maxBitrateKbps } = options.preferences;
     // A finished download over the client's bitrate cap would stall it; fetch a leaner one.
-    const localSource = this.select(
-      completedSources.filter(
+    const storedWithinCap = (list: ContentSource[]) =>
+      list.filter(
         source =>
-          !maxBitrateKbps || !runtimeSeconds || fitsBitrate(source, maxBitrateKbps, runtimeSeconds)
-      ),
+          complete.has(source.id) &&
+          (!maxBitrateKbps ||
+            !runtimeSeconds ||
+            fitsBitrate(source, maxBitrateKbps, runtimeSeconds))
+      );
+    const localSource = this.select(
+      storedWithinCap(completedSources),
       options.preferences,
       false,
-      bitrate
+      bitrate,
+      complete
     );
-    const usableSource = localSource ?? this.select(sources, options.preferences, true, bitrate);
+    const usableSource =
+      localSource ?? this.select(sources, options.preferences, true, bitrate, complete);
     if (options.through === 'sources') {
-      const source = usableSource ?? this.select(sources, options.preferences, false, bitrate);
+      const source =
+        usableSource ?? this.select(sources, options.preferences, false, bitrate, complete);
       if (source) options.onSourceSelected?.(source);
       return {
         playable,
@@ -286,21 +298,20 @@ export class PlayablePreparationService {
       let source = first;
       for (;;) {
         tried.add(source.id);
-        this.reportAttempt(sources, source, options);
+        this.reportAttempt(sources, source, options, complete);
         const result = await this.finish(playable, source, options, movieTarget);
-        const rejected = source.hasVideo === false || this.sourceHealth?.hasFailed(source.id);
+        const rejected = source.hasVideo === false || this.hasFailed(source.id, complete);
         if (result.target || !rejected) return result;
         if (!eligible.some(isUsableSource)) return exhausted(playable);
         if (tried.size >= MAX_SOURCE_ATTEMPTS) return result;
         const untried = (list: ContentSource[]) => list.filter(item => !tried.has(item.id));
         const remaining = untried(sources);
-        const next = this.select(
-          remaining.length ? remaining : untried(eligible),
-          options.preferences,
-          false,
-          bitrate
-        );
-        if (!next || this.sourceHealth?.hasFailed(next.id)) return result;
+        const pool = remaining.length ? remaining : untried(eligible);
+        // A stored copy within the cap goes first, as it would have without the failed choice.
+        const next =
+          this.select(storedWithinCap(pool), options.preferences, false, bitrate, complete) ??
+          this.select(pool, options.preferences, false, bitrate, complete);
+        if (!next || this.hasFailed(next.id, complete)) return result;
         source = next;
       }
     };
@@ -308,8 +319,14 @@ export class PlayablePreparationService {
       return finishMovie(usableSource);
     }
 
-    let fallbackSource = this.select(sources, options.preferences, false, bitrate);
-    const metadataCandidates = this.sortCandidates(sources, options.preferences, false, bitrate)
+    let fallbackSource = this.select(sources, options.preferences, false, bitrate, complete);
+    const metadataCandidates = this.sortCandidates(
+      sources,
+      options.preferences,
+      false,
+      bitrate,
+      complete
+    )
       .filter(source => !source.file)
       .slice(0, 2);
     for (const source of metadataCandidates) {
@@ -326,11 +343,11 @@ export class PlayablePreparationService {
       }
       eligible = avoid(await this.sourceService.getSourcesForMovie(media.local.id));
       sources = chosen(eligible, options.sourceId, undefined, pickable);
-      const selected = this.select(sources, options.preferences, true, bitrate);
+      const selected = this.select(sources, options.preferences, true, bitrate, complete);
       if (selected) {
         return finishMovie(selected);
       }
-      fallbackSource = this.select(sources, options.preferences, false, bitrate);
+      fallbackSource = this.select(sources, options.preferences, false, bitrate, complete);
     }
 
     if (fallbackSource && options.through === 'warm') {
@@ -375,6 +392,9 @@ export class PlayablePreparationService {
       providerSeasonNumber: episode.providerSeasonNumber,
       providerEpisodeNumber: episode.providerEpisodeNumber,
       airDate: episode.airDate,
+      ...(options.preferences.audioLanguage
+        ? { audioLanguage: options.preferences.audioLanguage }
+        : {}),
       ...(options.acceptSource ? { acceptSource: options.acceptSource } : {}),
     });
     this.throwIfAborted(options.signal);
@@ -412,13 +432,34 @@ export class PlayablePreparationService {
       match => match.source.id,
       match => isUsableSource(match.source)
     );
+    // A downloaded episode plays first, even if its swarm was judged failed: the file is here.
+    const storedMatches = await this.storedEpisodeMatches(
+      eligible.filter(match => match.matchKind === 'single' && isUsableSource(match.source))
+    );
+    const stored = new Set(storedMatches.keys());
     const runtimeMinutes = show.local.episodeRuntime;
+    // Each source is measured by the file it would play: its stored one, else its first single
+    // match (as the pick below takes it), else its first.
     const bitrate: BitrateBudget | undefined =
       options.preferences.maxBitrateKbps && runtimeMinutes
-        ? { runtimeSeconds: runtimeMinutes * 60, sizeOf: await this.episodeFileSizes(eligible) }
+        ? {
+            runtimeSeconds: runtimeMinutes * 60,
+            sizeOf: await this.episodeFileSizes([
+              ...storedMatches.values(),
+              ...eligible.filter(match => match.matchKind === 'single'),
+              ...eligible,
+            ]),
+          }
         : undefined;
     this.throwIfAborted(options.signal);
     const tried = new Set<number>();
+    // The stored and prefetched tiers go first only within the client's bitrate cap: an over-cap
+    // file would stall playback, so the full ranking (which tries those last) decides then.
+    const maxBitrateKbps = options.preferences.maxBitrateKbps;
+    const withinCap = (source: ContentSource) =>
+      !maxBitrateKbps ||
+      !bitrate ||
+      fitsBitrate(source, maxBitrateKbps, bitrate.runtimeSeconds, bitrate.sizeOf);
     // The last attempt's result, so running out of candidates still reports the source tried.
     let lastResult: PreparedPlayable | null = null;
     for (;;) {
@@ -428,13 +469,43 @@ export class PlayablePreparationService {
       const candidates = preferred.length ? preferred : untried(eligible);
       const exactCandidates = candidates.filter(match => match.matchKind === 'single');
       const usableCandidates = exactCandidates.length ? exactCandidates : candidates;
-      const selected = this.select(
-        usableCandidates.map(match => match.source),
-        options.preferences,
-        false,
-        bitrate
-      );
-      const match = usableCandidates.find(candidate => candidate.source.id === selected?.id);
+      const selected =
+        this.select(
+          usableCandidates
+            .filter(item => stored.has(item.source.id) && withinCap(item.source))
+            .map(item => item.source),
+          options.preferences,
+          false,
+          bitrate,
+          stored
+        ) ??
+        // A prefetch whose swarm has since failed is not preferred: the ranking skips it too.
+        this.select(
+          usableCandidates
+            .filter(
+              item =>
+                options.preferSourceIds?.includes(item.source.id) &&
+                withinCap(item.source) &&
+                !this.hasFailed(item.source.id, stored)
+            )
+            .map(item => item.source),
+          options.preferences,
+          false,
+          bitrate,
+          stored
+        ) ??
+        this.select(
+          usableCandidates.map(item => item.source),
+          options.preferences,
+          false,
+          bitrate,
+          stored
+        );
+      // A stored source plays the file whose completion was recorded.
+      const storedMatch = selected ? storedMatches.get(selected.id) : undefined;
+      const match =
+        usableCandidates.find(candidate => candidate === storedMatch) ??
+        usableCandidates.find(candidate => candidate.source.id === selected?.id);
       if (!selected || !match) {
         if (tried.size && !eligible.some(item => isUsableSource(item.source)))
           return exhausted(playable);
@@ -460,13 +531,14 @@ export class PlayablePreparationService {
       this.reportAttempt(
         compatible.map(item => item.source),
         selected,
-        options
+        options,
+        stored
       );
       const result = await this.finish(playable, selected, options, async () =>
         this.targets ? this.targets.forEpisode(match) : target
       );
       lastResult = result;
-      const rejected = selected.hasVideo === false || this.sourceHealth?.hasFailed(selected.id);
+      const rejected = selected.hasVideo === false || this.hasFailed(selected.id, stored);
       if (result.target || !rejected || tried.size >= MAX_SOURCE_ATTEMPTS) {
         if (!result.target && !eligible.some(item => isUsableSource(item.source)))
           return exhausted(playable);
@@ -496,18 +568,82 @@ export class PlayablePreparationService {
     return tooLarge;
   }
 
+  /**
+   * The sources whose video is already stored here, as media-load recorded it (`downloaded` is
+   * rounded, so it doesn't count). An unreachable engine has no local copy to offer: playback
+   * falls back to the swarm.
+   */
+  private async storedSourceIds(sourceIds: number[]): Promise<Set<number>> {
+    if (!this.storage || !sourceIds.length) return new Set();
+    const states = await this.storage.getStorageStates(sourceIds).catch(() => []);
+    return new Set(
+      states.filter(state => state.videoComplete || state.localOnly).map(state => state.sourceId)
+    );
+  }
+
+  /**
+   * The matches whose file of the episode is stored here, by source (a source linked by two files
+   * keeps the complete one). The file must be known from the torrent: a torrent whose only video
+   * it is counts by its recorded completion; in a season pack, whose completion covers the files
+   * claimed so far, the file itself must be complete.
+   */
+  private async storedEpisodeMatches(
+    matches: EpisodeSource[]
+  ): Promise<Map<number, EpisodeSource>> {
+    if (!this.storage || !matches.length) return new Map();
+    // Each match's own file: a source linked by two files has one per link.
+    const known = (
+      await Promise.all(
+        matches.map(async match => {
+          const file = (await this.episodeFiles([match]))(match.source);
+          return file ? [{ match, file }] : [];
+        })
+      )
+    ).flat();
+    if (!known.length) return new Map();
+    const states = await this.storage
+      .getStorageStates([...new Set(known.map(item => item.match.source.id))])
+      .catch(() => []);
+    const stateOf = new Map(states.map(state => [state.sourceId, state]));
+    const complete = await Promise.all(
+      known.map(async ({ match, file }) => {
+        const sourceId = match.source.id;
+        const state = stateOf.get(sourceId);
+        if (!state) return false;
+        if (file.onlyVideo && (state.videoComplete || state.localOnly)) return true;
+        return (
+          (await this.storage?.isFileComplete?.(sourceId, file.path).catch(() => false)) ?? false
+        );
+      })
+    );
+    const stored = new Map<number, EpisodeSource>();
+    known.forEach(({ match }, index) => {
+      if (complete[index] && !stored.has(match.source.id)) stored.set(match.source.id, match);
+    });
+    return stored;
+  }
+
+  /**
+   * A failure judges the swarm (it stopped delivering), so it does not count against a source
+   * whose video is already stored. Fakes are ruled out by `hasVideo` instead.
+   */
+  private hasFailed(sourceId: number, stored?: ReadonlySet<number>): boolean {
+    return !stored?.has(sourceId) && (this.sourceHealth?.hasFailed(sourceId) ?? false);
+  }
+
   /** Tell the caller which candidate is tried, counting the ones already ruled out. */
   private reportAttempt(
     sources: ContentSource[],
     source: ContentSource,
-    options: PreparationOptions
+    options: PreparationOptions,
+    stored?: ReadonlySet<number>
   ): void {
     if (!options.onSourceAttempt) return;
     const compatible = filterVideoCodecSources([...sources], options.preferences);
     const ruledOut = compatible.filter(
       candidate =>
         candidate.id !== source.id &&
-        (!isUsableSource(candidate) || this.sourceHealth?.hasFailed(candidate.id))
+        (!isUsableSource(candidate) || this.hasFailed(candidate.id, stored))
     ).length;
     const total = Math.max(compatible.length, ruledOut + 1);
     options.onSourceAttempt({ sourceId: source.id, position: ruledOut + 1, total });
@@ -548,7 +684,16 @@ export class PlayablePreparationService {
         error
       );
       // Without the source's file list nothing can be warmed or played yet.
-      return { playable, source, target: null, state: 'cold', warmup: emptyWarmup('failed') };
+      const ruledOut =
+        error instanceof ErrorWithStatus && error.status === 'source_file_unavailable';
+      return {
+        playable,
+        source,
+        target: null,
+        state: 'cold',
+        warmup: emptyWarmup('failed'),
+        ...(ruledOut ? {} : { unresolved: true }),
+      };
     }
     this.throwIfAborted(options.signal);
     if (!this.warmup || !target || options.resolveOnly) {
@@ -642,9 +787,10 @@ export class PlayablePreparationService {
     sources: ContentSource[],
     preferences: PlaybackPreferences,
     requireFile = true,
-    bitrate?: BitrateBudget
+    bitrate?: BitrateBudget,
+    stored?: ReadonlySet<number>
   ): ContentSource | null {
-    const compatible = this.sortCandidates(sources, preferences, requireFile, bitrate);
+    const compatible = this.sortCandidates(sources, preferences, requireFile, bitrate, stored);
     if (!compatible.length) return null;
     if (preferences.quality === 'auto') return compatible[0];
     // As `sortCandidates` ranks them: the chosen audio language first of all, even in a release
@@ -676,15 +822,16 @@ export class PlayablePreparationService {
     sources: ContentSource[],
     preferences: PlaybackPreferences,
     requireFile: boolean,
-    bitrate?: BitrateBudget
+    bitrate?: BitrateBudget,
+    stored?: ReadonlySet<number>
   ): ContentSource[] {
     const compatible = requireFile
       ? filterSources([...sources], preferences)
       : filterVideoCodecSources([...sources], preferences).sort(byPlaybackRank());
     // Known fakes are never picked. A source that failed during playback is skipped while any
-    // other candidate remains.
+    // other candidate remains, unless its video is already stored here.
     const real = compatible.filter(isUsableSource);
-    const healthy = real.filter(source => !this.sourceHealth?.hasFailed(source.id));
+    const healthy = real.filter(source => !this.hasFailed(source.id, stored));
     const ranked = healthy.length ? healthy : real;
     // Releases named as needing video conversion (Hi10P, H.265 the client does not decode) go
     // after the rest. A release made for another language's market (a French dub) plays last,
@@ -739,12 +886,17 @@ export class PlayablePreparationService {
     return source => fileOf(source)?.length ?? null;
   }
 
-  /** Each candidate's episode file in its torrent; null while the torrent is unknown. */
+  /**
+   * Each candidate's episode file in its torrent (a source's first match), null while the torrent
+   * is unknown.
+   */
   private async episodeFiles(
     matches: EpisodeSource[]
   ): Promise<(source: ContentSource) => PlayedFile | null> {
     const played = new Map<number, PlayedFile | null>();
     for (const match of matches) {
+      // A source linked by two files: its first match stands for it.
+      if (played.has(match.source.id)) continue;
       const key = `${match.source.id}:${match.videoFilePath ?? ''}`;
       let entry = this.episodeFileSizeCache.get(key);
       if (entry === undefined && match.source.file) {
@@ -763,7 +915,7 @@ export class PlayablePreparationService {
             : videos.length === 1
               ? videos[0]
               : undefined;
-          entry = playedFile(file);
+          entry = file ? { ...playedFile(file)!, onlyVideo: videos.length === 1 } : null;
         } catch {
           entry = null;
         }
@@ -785,6 +937,8 @@ export class PlayablePreparationService {
 interface PlayedFile {
   path: string;
   length: number;
+  /** The torrent holds no other video: its completion is this file's. */
+  onlyVideo?: boolean;
 }
 
 const playedFile = (file?: { path: string; length: number }): PlayedFile | null =>

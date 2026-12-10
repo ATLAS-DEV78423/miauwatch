@@ -26,6 +26,18 @@ export interface TorrentAttacherOptions {
   onFenceFailure: () => void;
 }
 
+/** `promise`, or a `timeout` error once `ms` have passed (the work itself goes on). */
+function withinTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new ErrorWithStatus(`Timeout after ${ms} ms while adding file`, 'timeout')),
+      ms
+    );
+  });
+  return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
+}
+
 /**
  * The WebTorrent client and how torrents get onto it: trackers, the network kill switch, adding
  * a torrent with an encrypted store (one add per info hash at a time), and metadata lookups.
@@ -36,6 +48,12 @@ export class TorrentAttacher {
   private readonly torrentStartPromises = new Map<string, Promise<Torrent>>();
   /** The highest priority asked of each start in flight, raised by callers that join it. */
   private readonly torrentStartPriorities = new Map<string, number>();
+  /**
+   * Metadata lookups in flight, by lower-case info hash. Their torrent sits on the client with
+   * an in-memory store until the metadata arrives, then is removed (its file list emptied), so
+   * an add for the same hash waits for the lookup instead of adopting that torrent.
+   */
+  private readonly metadataLookups = new Map<string, Promise<Buffer>>();
   private bestTrackers: string[] = [];
   private readonly staticTrackers: string[];
   private readonly bestTrackersDownloadUrl: string;
@@ -182,6 +200,26 @@ export class TorrentAttacher {
     priority?: number
   ): Promise<Buffer> {
     this.assertNetworkAllowed();
+    const key = hash.toLowerCase();
+    const inFlight = this.metadataLookups.get(key);
+    // A caller joining keeps its own deadline; giving up leaves the lookup to the others.
+    if (inFlight) return withinTimeout(inFlight, timeout);
+    const lookup = this.lookUpSourceMetadataFile(sourceLink, hash, timeout, priority);
+    this.metadataLookups.set(key, lookup);
+    // Settles once the lookup's torrent is off the client (see `remove` below).
+    const forget = () => {
+      if (this.metadataLookups.get(key) === lookup) this.metadataLookups.delete(key);
+    };
+    lookup.then(forget, forget);
+    return lookup;
+  }
+
+  private lookUpSourceMetadataFile(
+    sourceLink: string,
+    hash: string,
+    timeout: number,
+    priority?: number
+  ): Promise<Buffer> {
     return new Promise((resolve, rejectRaw) => {
       let settled = false;
       let temporaryTorrent: Torrent | null = null;
@@ -287,6 +325,18 @@ export class TorrentAttacher {
     timeout: number = 30000
   ): Promise<Torrent> {
     const { location } = storage;
+    // A metadata lookup's torrent is on the client only until its metadata arrives: reused, it
+    // would be removed under this start, its file list gone. Wait for it and use what it found.
+    const lookup = this.metadataLookups.get(hash.toLowerCase());
+    if (lookup) {
+      // Awaited even with a file in hand: until it settles its torrent is still on the client.
+      // Within this add's own timeout (the shared lookup goes on); its failure only means no file.
+      const found = await withinTimeout(
+        lookup.catch(() => undefined),
+        timeout
+      );
+      file ??= found;
+    }
     // A caller may join at a higher priority while this start is under way.
     const startPriority = () =>
       Math.max(priority, this.torrentStartPriorities.get(hash.toLowerCase()) ?? 0);
@@ -436,6 +486,11 @@ export class TorrentAttacher {
   }
 
   private waitForTorrentReady(torrent: Torrent, timeout: number): Promise<Torrent> {
+    // A removed torrent keeps `ready` but has lost its files and store.
+    if (torrent.destroyed)
+      return Promise.reject(
+        new ErrorWithStatus('Torrent closed before metadata was ready', 'torrent_closed')
+      );
     if (torrent.ready) return Promise.resolve(torrent);
 
     return new Promise((resolve, reject) => {

@@ -90,6 +90,14 @@ describe('upgradeSchema', () => {
         if (!kept.has(column)) await legacy.query(`ALTER TABLE "${name}" DROP COLUMN "${column}"`);
       }
     }
+    // Nor did the indexes they add.
+    const indexes = `SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL`;
+    const baselineIndexes = new Set(
+      ((await baseline.query(indexes)) as { name: string }[]).map(index => index.name)
+    );
+    for (const { name } of (await legacy.query(indexes)) as { name: string }[]) {
+      if (!baselineIndexes.has(name)) await legacy.query(`DROP INDEX "${name}"`);
+    }
     return legacy;
   };
 

@@ -748,7 +748,7 @@ function DetailsScreen({ media, onBack, onWatch, preparation = null }: MediaDeta
         initialId={media._type === 'movie' ? NAV.watch : NAV.info}
       >
         <div className={styles.rail}>
-          <NavRail label={t('details.rail')} navId={NAV.rail}>
+          <NavRail label={t('details.rail')} navId={NAV.rail} expandOnFocus={false}>
             <NavItem
               navId={NAV.back}
               icon={<ArrowLeftIcon />}

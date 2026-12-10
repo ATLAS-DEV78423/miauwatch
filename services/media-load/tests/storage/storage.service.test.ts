@@ -124,6 +124,27 @@ describe('StorageService', () => {
     });
   });
 
+  it('reads a stored layout without files as unknown', async () => {
+    const { storageService } = setupTest();
+    const source = await testDataFactory.createTestContentSource(0);
+    await storageService.createStorage({
+      sourceId: source.id,
+      location: '/tmp/test/empty-layout',
+      size: 8,
+      totalPieces: 0,
+      downloadedPieces: new Uint8Array(0),
+    });
+    // What a metadata lookup's torrent left once removed: its name, but no files.
+    await storageService.updateEncryptedLayout(source.id, {
+      storeName: 'Show.S01E07.mkv - d6bfb7a6',
+      filenameSalt: 'download-d6bfb7a6',
+      pieceLength: 1048576,
+      files: [],
+    });
+
+    expect((await storageService.getStorageBySource(source.id))?.encryptedLayout).toBeNull();
+  });
+
   describe('claims', () => {
     const createClaimed = async (storageService: StorageService, location: string) => {
       const movie = await testDataFactory.createTestMovie();

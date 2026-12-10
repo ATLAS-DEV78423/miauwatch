@@ -1,12 +1,9 @@
 import type { CreatePlaybackSessionResponse } from '@miauwatch/backend';
+import { mediaLanguage } from '@shared/i18n';
 
+/** A track's or locale's language (`eng`, `en-GB` → `en`), also where Intl.Locale is missing. */
 export function audioLanguage(code: string | null): string | undefined {
-  if (!code) return undefined;
-  try {
-    return new Intl.Locale(code.replace(/_/g, '-')).language;
-  } catch {
-    return undefined;
-  }
+  return mediaLanguage(code);
 }
 
 export function preferredAudioTrack(

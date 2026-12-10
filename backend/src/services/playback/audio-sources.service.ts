@@ -26,7 +26,11 @@ export interface AudioSourceDto {
   videoCodec: ContentSource['videoCodec'];
   size: number;
   broadcasters: number | null;
-  /** The languages its release name gives (ISO 639-1); empty when it names none. */
+  /**
+   * The audio languages its release likely has (ISO 639-1): the estimate from its name and the
+   * title (a Dual-Audio anime release: Japanese and English), else the languages its name
+   * gives; empty when neither says.
+   */
   releaseLanguages: string[];
   /** Its file's audio tracks, once the file was probed; null before. */
   audioTracks: AudioSourceTrack[] | null;
@@ -130,7 +134,9 @@ export class AudioSourcesService {
           broadcasters: source.broadcasters ?? null,
           releaseLanguages: [
             ...new Set(
-              (source.languages ?? []).flatMap(language => releaseLanguageCode(language) ?? [])
+              source.audioLangEstimate?.length
+                ? source.audioLangEstimate
+                : (source.languages ?? []).flatMap(language => releaseLanguageCode(language) ?? [])
             ),
           ],
           audioTracks: probe ? audioTracksOf(probe.result) : null,

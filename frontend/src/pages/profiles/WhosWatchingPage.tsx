@@ -121,7 +121,7 @@ function WhosWatchingScreen({
       <LogoBackdrop />
       {onBack && (
         <div className={styles.rail}>
-          <NavRail label={t('profiles.rail')} navId={NAV.rail}>
+          <NavRail label={t('profiles.rail')} navId={NAV.rail} expandOnFocus={false}>
             <NavItem
               navId={NAV.back}
               icon={<ArrowLeftIcon />}

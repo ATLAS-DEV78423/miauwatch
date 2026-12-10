@@ -60,11 +60,15 @@ export class SourceAvailabilityService {
     >
   ) {}
 
-  /** Record the verdict for a source's file list; returns whether it holds a real video. */
+  /**
+   * Record the verdict for a source's file list; returns whether it holds a real video. A torrent
+   * always holds a file, so an empty list is one that is not known yet: it is left unjudged.
+   */
   async recordFiles(
     sourceId: number,
     files: ReadonlyArray<{ path: string; length: number }>
-  ): Promise<boolean> {
+  ): Promise<boolean | null> {
+    if (!files.length) return null;
     const hasVideo = containsPlayableVideo(files);
     if (!hasVideo) logger.warn('SourceAvailability', `Source ${sourceId} holds no playable video`);
     if (await this.db.getContentSourceRepository().setHasVideo(sourceId, hasVideo)) {

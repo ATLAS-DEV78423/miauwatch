@@ -43,6 +43,20 @@ export interface SourceSearchRequest {
    * provider is asked, whatever it already returned for the title.
    */
   language?: string;
+  /**
+   * Ask every provider and take every release (since 1.6), instead of stopping once a healthy
+   * release is found: the title's own search when the caller wants every audio track there is
+   * (English, the titles' own language, has no `language` search). A search in a `language` is
+   * always exhaustive.
+   */
+  exhaustive?: boolean;
+  /**
+   * Providers to ask first, in this order, each on its own before the next (since 1.6): those
+   * that brought the most releases in the viewer's audio language for this title or its kind.
+   * The others follow in their usual tiers. Ids of providers that can't serve the search are
+   * ignored.
+   */
+  preferProviders?: string[];
 }
 export type MatchedBy = 'imdb' | 'tmdb' | 'tvdb' | 'anidb' | 'anilist' | 'kitsu' | 'title';
 export type Accuracy = 'high' | 'medium' | 'low';
@@ -55,6 +69,11 @@ export interface SourceCandidate {
   watchers: number; // leechers
   uploadDate: string; // ISO
   provider: string; // provider id, persisted into content_source.source
+  /**
+   * Every provider that returned this release in the search (since 1.6), `provider` among them:
+   * the same release found by several is merged into one candidate.
+   */
+  providers?: string[];
   providerKind: 'cardigann' | 'torznab' | 'stremio' | 'http';
   matchedBy: MatchedBy;
   accuracy: Accuracy;
@@ -118,6 +137,8 @@ export type SourceSearchItem =
       providersSkipped: string[]; // budget/cooldown/capability
       complete: boolean; // every eligible enabled provider answered (successfully or empty)
       retryAfter: string | null; // ISO; when a background re-search is worthwhile
+      /** What the title was searched as (since 1.6): anime is recognised by the service too. */
+      category?: 'anime' | 'tv' | 'movie';
     };
 
 export interface ProviderView {
@@ -231,7 +252,7 @@ export interface CardigannCatalog {
   sync: CardigannSyncStatus;
 }
 
-export const sources = contract('sources', '1.5', {
+export const sources = contract('sources', '1.6', {
   search: stream<SourceSearchRequest, SourceSearchItem, 'vpn_required'>(),
   /** Bytes of the .torrent (base64), or null. Tries fileRef → itorrents → torrage. */
   torrentFile: call<{ hash: string; fileRef?: string }, string | null, 'vpn_required'>(),

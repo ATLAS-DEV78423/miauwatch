@@ -193,6 +193,7 @@ export function toCandidate(
     watchers: Math.max(0, Number(raw.leechers) || 0),
     uploadDate: Number.isFinite(date.getTime()) ? date.toISOString() : new Date(0).toISOString(),
     provider: provider.id,
+    providers: [provider.id],
     providerKind: provider.kind,
     matchedBy,
     accuracy:
@@ -256,6 +257,12 @@ export function mergeCandidate(first: SourceCandidate, next: SourceCandidate): S
     watchers: Math.max(first.watchers, next.watchers),
     accuracy: ranks[next.accuracy] > ranks[first.accuracy] ? next.accuracy : first.accuracy,
     fileRef: first.fileRef ?? next.fileRef,
+    providers: [
+      ...new Set([
+        ...(first.providers ?? [first.provider]),
+        ...(next.providers ?? [next.provider]),
+      ]),
+    ],
     ...((first.streamFile ?? next.streamFile)
       ? { streamFile: first.streamFile ?? next.streamFile }
       : {}),

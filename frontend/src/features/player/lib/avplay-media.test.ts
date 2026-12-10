@@ -432,6 +432,19 @@ describe('AvplayMedia', () => {
     expect(media.audioTracks[1].enabled).toBe(true);
   });
 
+  it("names each audio track's language from AVPlay's track info", () => {
+    const { avplay, media, element, prepare } = setupTest();
+    avplay.getTotalTrackInfo.mockReturnValue([
+      { type: 'VIDEO', index: 0, extra_info: '{"fourCC":"h264"}' },
+      { type: 'AUDIO', index: 1, extra_info: '{"language":"jpn","channels":"2"}' },
+      { type: 'AUDIO', index: 2, extra_info: '{"language":"eng ","channels":"2"}' },
+      { type: 'AUDIO', index: 3, extra_info: 'not json' },
+    ]);
+    media.open('https://miauwatch.example/stream', element);
+    prepare();
+    expect(media.audioTracks.map(track => track.language)).toEqual(['jpn', 'eng', '']);
+  });
+
   it('switches audio chosen while paused once playback starts', async () => {
     const { avplay, media, element, prepare } = setupTest();
     media.open('https://miauwatch.example/stream', element);
@@ -461,8 +474,28 @@ describe('AvplayMedia', () => {
     expect(avplay.setSelectTrack).toHaveBeenCalledTimes(1);
   });
 
-  it('lets an audio track be asked for again when switching to it on play fails', async () => {
-    const { avplay, media, element, prepare } = setupTest();
+  it('switches audio refused while playing once buffering ends', async () => {
+    const { avplay, media, element, prepare, listener } = setupTest();
+    media.open('https://miauwatch.example/stream', element);
+    prepare();
+    await media.play();
+    // A late probe's default track arrives while AVPlay buffers a weak source
+    avplay.setSelectTrack.mockImplementationOnce(() => {
+      throw new Error('InvalidStateError');
+    });
+    listener()?.onbufferingstart?.();
+    media.audioTracks[1].enabled = true;
+    expect(media.audioTracks[1].enabled).toBe(true);
+    listener()?.onbufferingcomplete?.();
+    expect(avplay.setSelectTrack).toHaveBeenCalledTimes(2);
+    expect(avplay.setSelectTrack).toHaveBeenLastCalledWith('AUDIO', 2);
+    // Selected: the next buffering leaves it alone
+    listener()?.onbufferingcomplete?.();
+    expect(avplay.setSelectTrack).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps trying audio AVPlay refuses on play until it switches', async () => {
+    const { avplay, media, element, prepare, listener } = setupTest();
     media.open('https://miauwatch.example/stream', element);
     prepare();
     avplay.setSelectTrack
@@ -474,9 +507,10 @@ describe('AvplayMedia', () => {
       });
     media.audioTracks[1].enabled = true;
     await media.play();
-    expect(media.audioTracks[1].enabled).toBe(false);
-    media.audioTracks[1].enabled = true;
+    expect(avplay.setSelectTrack).toHaveBeenCalledTimes(2);
+    listener()?.onbufferingcomplete?.();
     expect(avplay.setSelectTrack).toHaveBeenCalledTimes(3);
+    expect(avplay.setSelectTrack).toHaveBeenLastCalledWith('AUDIO', 2);
     expect(media.audioTracks[1].enabled).toBe(true);
   });
 
