@@ -2,6 +2,7 @@ import {
   audioConversionArgs,
   AudioPlaybackError,
   AudioPlaybackService,
+  avcCodecBytes,
   deliveryFromProbe,
   explicitCredits,
   explicitIntro,
@@ -58,6 +59,37 @@ describe('audio playback delivery', () => {
     ]);
     expect(delivery.mode).toBe('direct');
     expect(audioConversionArgs('http://localhost/input', 45, 1)).toContain('0:a:1');
+  });
+
+  it('reads the avc1 codec bytes from an avcC header or an Annex B sequence parameter set', () => {
+    expect(avcCodecBytes('\n00000000: 0164 0028 ffe1 00ab')).toBe('640028');
+    // MPEG-TS: a start code, then the SPS (NAL type 7) with profile 100, level 4.0.
+    expect(
+      avcCodecBytes("\n00000000: 0000 0001 6764 0028 acd9 4078 0227 e5c0  ....gd.(..@x.'..\n")
+    ).toBe('640028');
+    expect(avcCodecBytes('\n00000000: 0000 0168 ee3c 80\n00000010: 0000 0167 4d40 1f\n')).toBe(
+      '4d401f'
+    );
+    expect(avcCodecBytes('\n00000000: 0000 0001 68ee 3c80')).toBeUndefined();
+    expect(avcCodecBytes(undefined)).toBeUndefined();
+  });
+
+  it('plays MPEG-TS as it is only on clients that say so, and copies its video otherwise', () => {
+    const probe = {
+      format: { duration: '1440', format_name: 'mpegts' },
+      streams: [
+        {
+          codec_type: 'video',
+          codec_name: 'h264',
+          extradata: '\n00000000: 0000 0001 6764 0028 acd9 4078',
+        },
+        { codec_type: 'audio', codec_name: 'aac' },
+      ],
+    };
+    const browser = deliveryFromProbe(probe);
+    expect(browser.mode).not.toBe('direct');
+    expect(browser.mimeType).toBe('video/mp4; codecs="avc1.640028, mp4a.40.2"');
+    expect(deliveryFromProbe(probe, { nativeMpegTs: true }).mode).toBe('direct');
   });
 
   it('evens out repeated PPS only in copied H.264, which Blu-ray streams vary', () => {

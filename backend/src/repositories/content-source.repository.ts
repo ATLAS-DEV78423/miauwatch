@@ -24,6 +24,8 @@ interface SourceToProcessMetadata {
 const PROVIDER_FIELDS = [
   'magnetLink',
   'url',
+  'transport',
+  'filename',
   'quality',
   'size',
   'videoCodec',
@@ -316,6 +318,8 @@ export class ContentSourceRepository {
     return this.repository.find({
       where: {
         nextStatsCheckAt: LessThan(new Date(Date.now())),
+        // Swarm counts mean nothing for an http source.
+        transport: 'torrent',
       },
       order: {
         nextStatsCheckAt: 'ASC',
@@ -346,7 +350,7 @@ movie_progress AS (
   SELECT
     ms.movieId,
     COUNT(*)                     AS total_src,
-    SUM(cs.file IS NOT NULL)     AS done_src
+    SUM(cs.file IS NOT NULL OR cs.transport = 'http') AS done_src
   FROM movie_source ms
   JOIN content_source cs ON cs.id = ms.sourceId
   GROUP BY ms.movieId
@@ -389,6 +393,8 @@ ranked AS (
   JOIN movie_source ms ON ms.sourceId = cs.id
   JOIN movie_progress mp ON mp.movieId = ms.movieId
   WHERE cs.file IS NULL
+    -- An http source has no torrent file to fetch: it would hold its place in every batch.
+    AND cs.transport = 'torrent'
     AND cs.quality != ${THREED_QUALITY_INDEX}
 ),
 -- A source shared by several movies keeps only its most urgent ranking.

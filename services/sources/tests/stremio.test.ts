@@ -211,7 +211,7 @@ it('offers movie and series search only for addons that stream by IMDb id', () =
   expect(() => parseManifest({ streams: [] })).toThrow('not a Stremio addon manifest');
 });
 
-it('turns torrent streams into results and skips the rest', () => {
+it('turns torrent and http streams into results and skips the rest', () => {
   const [first, second, debrid, trailer] = STREAMS.streams.map(stream =>
     streamToResult(stream, 'tt0000001', 'movie')
   );
@@ -233,7 +233,15 @@ it('turns torrent streams into results and skips the rest', () => {
     seeders: 7,
     size: 900 * 1024 ** 2,
   });
-  expect(debrid).toBeNull();
+  expect(debrid).toEqual({
+    title: 'Example.Movie.2020.2160p',
+    link: { url: 'https://debrid.example/x', headers: {} },
+    size: undefined,
+    imdbid: 'tt0000001',
+    category: 'Movies',
+    // `/x` names no file: the release names it.
+    files: ['Example.Movie.2020.2160p'],
+  });
   expect(trailer).toBeNull();
   // Without a size in the text, the file's size stands in.
   expect(
@@ -507,7 +515,7 @@ it('asks an addon serving some IMDb ids only about those', async () => {
     hasMore: false,
   });
   const found = await provider.search({ kind: 'movie', imdbid: 'tt1234567' }, ctx(client));
-  expect(found.results).toHaveLength(2);
+  expect(found.results).toHaveLength(3);
   expect(requests).toEqual(['/manifest.json', '/stream/movie/tt1234567.json']);
 });
 

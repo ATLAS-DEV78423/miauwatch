@@ -101,6 +101,8 @@ try {
   const sourcesClientService = new SourcesClientService(configurationService);
   await sourcesClientService.initialize();
   const mediaLoadClient = new MediaLoadClientService(configurationService);
+  // Http sources are fetched from links only the sources service can open, and they expire.
+  mediaLoadClient.setLinkResolver(source => sourcesClientService.resolveHttp(source.url ?? ''));
   await mediaLoadClient.initialize();
 
   // Initialize DB

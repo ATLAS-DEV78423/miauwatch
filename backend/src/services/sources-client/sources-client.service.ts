@@ -2,6 +2,7 @@ import {
   type CardigannCatalog,
   type CardigannCatalogQuery,
   type CardigannSyncStatus,
+  type HttpLink,
   type ProviderView,
   type RepositoryView,
   sources,
@@ -23,8 +24,14 @@ export class SourcesClientService extends RemoteService<typeof sources> {
     });
   }
 
+  /** Every search accepts http sources: the backend resolves their links and stores no URL. */
   search(request: SourceSearchRequest, signal?: AbortSignal): AsyncIterable<SourceSearchItem> {
-    return this.client.search(request, { signal });
+    return this.client.search({ ...request, acceptHttp: true }, { signal });
+  }
+
+  /** The current link of an http source, from its sealed reference (`ContentSource.url`). */
+  resolveHttp(ref: string): Promise<HttpLink> {
+    return this.client.resolveHttp({ ref });
   }
 
   async torrentFile(hash: string, fileRef?: string): Promise<Buffer | null> {

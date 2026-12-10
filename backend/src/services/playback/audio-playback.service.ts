@@ -68,6 +68,8 @@ export interface AudioPlaybackPreferences {
   avoidAudioConversion?: boolean;
   /** Plays a TV remux (HLS) instead of converted audio, once one is ready (see TvRemuxService). */
   playsRemux?: boolean;
+  /** Plays an MPEG-TS file as it is (the TV's AVPlay); browsers can't. */
+  nativeMpegTs?: boolean;
 }
 
 /**
@@ -253,6 +255,33 @@ function chapterFields(
   };
 }
 
+function isMpegTs(formatName: string | undefined): boolean {
+  return (formatName ?? '').split(',').some(format => format.trim().toLowerCase() === 'mpegts');
+}
+
+/**
+ * The profile, constraint and level bytes (hex) of an H.264 stream's \`avc1.\` codec string: from
+ * its \`avcC\` header (MP4, Matroska), or from the sequence parameter set at the head of Annex B
+ * extradata (MPEG-TS).
+ */
+export function avcCodecBytes(extradata: string | undefined): string | undefined {
+  const hex = extradata
+    ?.split('\n')
+    .map(line => line.match(/^[\da-f]{8}:\s+((?:[\da-f]{2,4} ?)+)/i)?.[1] ?? '')
+    .join('')
+    .replace(/\s/g, '')
+    .toLowerCase();
+  if (!hex) return undefined;
+  if (hex.startsWith('01')) return hex.length >= 8 ? hex.slice(2, 8) : undefined;
+  // Annex B: a start code, then a NAL unit of type 7 (SPS): its next three bytes.
+  for (let index = hex.indexOf('000001'); index >= 0; index = hex.indexOf('000001', index + 2)) {
+    if (index % 2) continue;
+    const header = Number.parseInt(hex.slice(index + 6, index + 8), 16);
+    if ((header & 0x1f) === 7 && hex.length >= index + 14) return hex.slice(index + 8, index + 14);
+  }
+  return undefined;
+}
+
 function nativeHevcContainer(formatName: string | undefined): 'matroska' | 'mp4' | undefined {
   const formats = new Set((formatName ?? '').split(',').map(format => format.trim().toLowerCase()));
   if (['mov', 'mp4', 'm4a', '3gp', '3g2', 'mj2'].some(format => formats.has(format))) {
@@ -353,12 +382,14 @@ export function deliveryFromProbe(
     video.codec_name === 'h264' &&
     (/1[0-6](?:le|be)$/.test(video.pix_fmt ?? '') ||
       /^High (?:10|4:2:2|4:4:4)/i.test(video.profile ?? ''));
-  const avc = video.extradata?.match(/00000000:\s+([\da-f ]+)/i)?.[1].replace(/\s/g, '');
-  const usableAvc =
-    video.codec_name === 'h264' && !highBitDepthAvc && !!avc?.startsWith('01') && avc.length >= 8;
+  const avc = avcCodecBytes(video.extradata);
+  const usableAvc = video.codec_name === 'h264' && !highBitDepthAvc && !!avc;
   const hevc = video.codec_name === 'hevc' ? hevcCodec(video.extradata) : undefined;
   const copyHevc = !!hevc && preferences.supportedMseVideoCodecs?.includes('hevc');
   const nativeContainer = nativeHevcContainer(probe.format?.format_name);
+  // MPEG-TS (an HLS source's segments): only clients saying so play it as a file; browsers get
+  // the video copied into fragmented MP4.
+  const playableContainer = !isMpegTs(probe.format?.format_name) || !!preferences.nativeMpegTs;
   const nativeVideo =
     !highBitDepthAvc &&
     (preferences.supportedVideoCodecs === undefined ||
@@ -368,13 +399,14 @@ export function deliveryFromProbe(
         ? preferences.allowHevc !== false
         : nativeContainer !== undefined &&
           preferences.nativeHevcContainers.includes(nativeContainer)));
-  let videoCodec = usableAvc ? `avc1.${avc!.slice(2, 8)}` : copyHevc ? hevc : undefined;
+  let videoCodec = usableAvc ? `avc1.${avc}` : copyHevc ? hevc : undefined;
   const wantsTranscode =
     (highBitDepthAvc && convertHevc) ||
     (video.codec_name === 'hevc' &&
       convertHevc &&
       !copyHevc &&
       (!nativeVideo ||
+        !playableContainer ||
         !compatible ||
         (defaultAudioTrackIndex !== (audioTracks.find(track => track.isDefault)?.index ?? 0) &&
           !preferences.nativeAudioTracks)));
@@ -400,7 +432,11 @@ export function deliveryFromProbe(
     compatible = !audio || supported.includes(audioCodec ?? '');
   }
   const direct =
-    nativeVideo && !transcodeVideo && compatible && (!selectionRequiresConversion || !videoCodec);
+    playableContainer &&
+    nativeVideo &&
+    !transcodeVideo &&
+    compatible &&
+    (!selectionRequiresConversion || !videoCodec);
   const audioCodecs: Record<string, string> = {
     aac: 'mp4a.40.2',
     mp3: 'mp4a.69',
@@ -429,7 +465,7 @@ export function deliveryFromProbe(
       audioTracks,
       defaultAudioTrackIndex,
     };
-  if (!nativeVideo && !copyHevc && !transcodeVideo)
+  if ((!nativeVideo || (!playableContainer && !videoCodec)) && !copyHevc && !transcodeVideo)
     throw new AudioConversionRequiredError(
       video.codec_name === 'hevc'
         ? 'This client cannot decode H.265 and video conversion is disabled.'
@@ -480,7 +516,7 @@ export function audioConversionArgs(
     '-protocol_whitelist',
     'http,tcp',
     '-format_whitelist',
-    'matroska,webm,mov,avi,asf,flv,ogg,mp3',
+    'matroska,webm,mov,avi,asf,flv,ogg,mp3,mpegts',
     '-ss',
     String(startSeconds),
     '-noaccurate_seek',
@@ -805,7 +841,7 @@ export class AudioPlaybackService {
         '-protocol_whitelist',
         'http,tcp',
         '-format_whitelist',
-        'matroska,webm,mov,avi,asf,flv,ogg,mp3',
+        'matroska,webm,mov,avi,asf,flv,ogg,mp3,mpegts',
         // Container headers carry everything inspected; the 5 MB default waits on extra pieces.
         '-probesize',
         String(PROBE_SIZE_BYTES),

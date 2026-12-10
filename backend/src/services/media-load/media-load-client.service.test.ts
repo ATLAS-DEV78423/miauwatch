@@ -12,7 +12,11 @@ import { ErrorWithStatus } from '@errors/error-with-status.error';
 import type { ConfigurationService } from '@services/configuration/configuration.service';
 import type { PlaybackTarget } from '@services/playback/playback-target';
 
-import { MediaLoadClientService, type StorageHandoff } from './media-load-client.service';
+import {
+  type LinkResolver,
+  MediaLoadClientService,
+  type StorageHandoff,
+} from './media-load-client.service';
 
 const until = async (check: () => boolean) => {
   const started = Date.now();
@@ -35,6 +39,8 @@ const unused = () => {
 const startMediaLoad = async () => {
   const calls: string[] = [];
   const sources = new Map<number, SourceDescriptor>();
+  /** Http sources' links, by source id; `refuseLinks()` drops them as a host refusing would. */
+  const links = new Map<number, string>();
   const importState = { imported: false, batches: [] as number[][] };
   const playbackListeners = new Set<(payload: { activeSourceIds: number[] }) => void>();
   const configuration: ManagedConfiguration = {
@@ -67,8 +73,15 @@ const startMediaLoad = async () => {
       sources.set(source.id, source);
     },
     sourceMetadataFile: () => ({ file: Buffer.from('torrent').toString('base64') }),
+    putLink: ({ sourceId, link }, ctx) => {
+      known(sourceId, ctx.fail);
+      calls.push(`link:${sourceId}:${link.url}`);
+      links.set(sourceId, link.url);
+    },
     predownload: ({ target }, ctx) => {
       known(target.sourceId, ctx.fail);
+      if (sources.get(target.sourceId)?.transport === 'http' && !links.has(target.sourceId))
+        ctx.fail('source_link_expired', 'No link');
       calls.push(`predownload:${target.sourceId}`);
       return true;
     },
@@ -150,6 +163,7 @@ const startMediaLoad = async () => {
     calls,
     importState,
     forget: () => sources.clear(),
+    refuseLinks: () => links.clear(),
     emitPlayback: (activeSourceIds: number[]) =>
       playbackListeners.forEach(emit => emit({ activeSourceIds })),
   };
@@ -181,7 +195,7 @@ describe('MediaLoadClientService', () => {
     await Promise.all(servers.splice(0).map(server => server.stop()));
   });
 
-  const setupTest = async (handoff?: StorageHandoff) => {
+  const setupTest = async (handoff?: StorageHandoff, linkResolver?: LinkResolver) => {
     const fake = await startMediaLoad();
     servers.push(fake.server);
     const client = new MediaLoadClientService({
@@ -200,6 +214,7 @@ describe('MediaLoadClientService', () => {
     } as unknown as ConfigurationService);
     clients.push(client);
     if (handoff) client.setStorageHandoff(handoff);
+    if (linkResolver) client.setLinkResolver(linkResolver);
     await client.initialize();
     await until(() => client.isReady());
     return { client, ...fake };
@@ -249,6 +264,70 @@ describe('MediaLoadClientService', () => {
       'put:5:nofile',
       'predownload:5',
     ]);
+  });
+
+  it('describes an http source and sends it a fresh link when it has none or it was refused', async () => {
+    let resolved = 0;
+    const { client, calls, refuseLinks } = await setupTest(undefined, async source => ({
+      url: `https://cdn.invalid/${source.url}/${++resolved}`,
+      headers: { referer: 'https://site.invalid/' },
+    }));
+    const http = source({
+      id: 7,
+      hash: 'b'.repeat(40),
+      magnetLink: '',
+      transport: 'http',
+      filename: 'Episode 01.mp4',
+      url: 'sealed',
+    });
+    const claim = { kind: 'watched', ownerKey: 'user:1' } as const;
+    await client.predownload(target('Episode 01.mp4', http), claim);
+    await client.predownload(target('Episode 01.mp4', http), claim);
+    refuseLinks();
+    await client.predownload(target('Episode 01.mp4', http), claim);
+
+    expect(calls.filter(call => /^(put|link|predownload)/.test(call))).toEqual([
+      'put:7:nofile',
+      'link:7:https://cdn.invalid/sealed/1',
+      'predownload:7',
+      'predownload:7',
+      'link:7:https://cdn.invalid/sealed/2',
+      'predownload:7',
+    ]);
+  });
+
+  it('describes an http source again when the service forgets it while its link resolves', async () => {
+    let forgetNow = () => {};
+    const { client, calls, forget } = await setupTest(undefined, async () => {
+      forgetNow();
+      return { url: 'https://cdn.invalid/a.mp4', headers: {} };
+    });
+    forgetNow = forget;
+    const http = source({
+      id: 9,
+      magnetLink: '',
+      transport: 'http',
+      filename: 'a.mp4',
+      url: 'sealed',
+    });
+    await client.predownload(target('a.mp4', http), { kind: 'watched', ownerKey: 'user:1' });
+    expect(calls.filter(call => /^(put|link|predownload)/.test(call))).toEqual([
+      'put:9:nofile',
+      'put:9:nofile',
+      'link:9:https://cdn.invalid/a.mp4',
+      'predownload:9',
+    ]);
+  });
+
+  it('reports an http source whose link cannot be resolved', async () => {
+    const { client } = await setupTest(undefined, async () => {
+      throw new ErrorWithStatus('Provider is gone', 'source_link_expired');
+    });
+    const http = source({ id: 8, magnetLink: '', transport: 'http', filename: 'a.mp4' });
+    const error = await client
+      .predownload(target('a.mp4', http), { kind: 'watched', ownerKey: 'user:1' })
+      .catch((e: unknown) => e);
+    expect(error).toMatchObject({ status: 'source_link_expired' });
   });
 
   it('streams bytes with the viewer Range', async () => {

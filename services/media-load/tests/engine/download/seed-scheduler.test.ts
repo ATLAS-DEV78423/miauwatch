@@ -14,9 +14,11 @@ const setup = () => {
     getStoragesWithCompletion: jest.fn(async () => [] as Storage[]),
     detachCompletedStorage: jest.fn(async (_id: number, detach: () => Promise<void>) => detach()),
   };
-  const client = { remove: jest.fn(async () => undefined) };
+  const client = { remove: jest.fn(async (_torrent: unknown, _opts: unknown) => undefined) };
   const torrents = {
     client,
+    // Detaching goes through the attacher, which hands torrents to the client.
+    remove: jest.fn((item: unknown, opts: unknown) => client.remove(item, opts)),
     torrentAt: jest.fn((location?: string) => (location === torrent.path ? torrent : undefined)),
   };
   const scheduler = new SeedScheduler(

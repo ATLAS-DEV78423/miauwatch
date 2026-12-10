@@ -3790,12 +3790,15 @@ describe('DownloadService', () => {
     it('should remove torrent when storage is deleted with valid hash', async () => {
       const { service, mockStorageService } = setupTest();
 
-      // Mock a torrent in the client
+      // Mock a torrent in the client; the hook finds it among every attached download.
       const mockTorrent = {
         infoHash: 'testhash123',
         destroy: jest.fn(),
       };
-      service.client.get = jest.fn().mockReturnValue(mockTorrent);
+      Object.defineProperty(service.client, 'torrents', {
+        value: [mockTorrent],
+        configurable: true,
+      });
       service.client.remove = jest.fn();
 
       // Get the delete event handler that was registered
@@ -3815,7 +3818,6 @@ describe('DownloadService', () => {
       // Trigger the delete event
       await deleteHandler(mockStorage);
 
-      expect(service.client.get).toHaveBeenCalledWith('testhash123');
       expect(service.client.remove).toHaveBeenCalledWith(mockTorrent, { destroyStore: true });
       expect(logger.info).toHaveBeenCalledWith(
         'DownloadService',

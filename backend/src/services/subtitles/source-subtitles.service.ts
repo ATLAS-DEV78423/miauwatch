@@ -560,7 +560,7 @@ export class SourceSubtitlesService {
         '-protocol_whitelist',
         'http,tcp',
         '-format_whitelist',
-        'matroska,webm,mov,avi,asf,flv,ogg,srt,webvtt,ass',
+        'matroska,webm,mov,avi,asf,flv,ogg,mpegts,srt,webvtt,ass',
       ];
       child = spawn(
         program,

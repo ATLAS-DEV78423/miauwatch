@@ -2,6 +2,7 @@ import type { ProviderSetting } from '@miauwatch/service-contracts';
 import { z } from 'zod';
 
 import type { HttpClient } from '../../http/http-client';
+import { httpFilename, httpLink } from '../../normalize/http-link';
 import { magnetFromParams, normalizeHash } from '../../normalize/magnet';
 import { parseSize } from '../cardigann/filters';
 import type {
@@ -60,6 +61,7 @@ const streamSchema = z
     title: z.string().optional(),
     description: z.string().optional(),
     infoHash: z.string().optional(),
+    url: z.string().optional(),
     fileIdx: z.number().optional(),
     sources: z.array(z.string()).optional(),
     behaviorHints: z
@@ -213,13 +215,13 @@ export function streamToResult(
   if (!parsed.success) return null;
   const stream = parsed.data;
   const hash = normalizeHash(stream.infoHash ?? '');
-  if (!hash) return null;
   const text = stream.description ?? stream.title ?? '';
   const filename = stream.behaviorHints?.filename;
   const title = releaseName(text, filename, stream.name);
   if (!title) return null;
   const seeders = /👤\s*(\d+)/u.exec(text)?.[1];
   const size = /💾\s*([\d.,]+\s*[KMGTP]i?B)/iu.exec(text)?.[1];
+  if (!hash) return stream.url ? urlStreamToResult(stream, title, imdbid, kind, asked) : null;
   const trackers = (stream.sources ?? [])
     .filter(source => source.startsWith('tracker:'))
     .map(source => source.slice('tracker:'.length));
@@ -246,6 +248,52 @@ export function streamToResult(
       ? { streamFile: { season: asked.season, episode: asked.ep, index: stream.fileIdx } }
       : {}),
   };
+}
+
+/**
+ * A stream served over http (a debrid link, a file host): its file is the one the addon names, of
+ * the size it states, fetched with the headers it asks the player to send.
+ */
+function urlStreamToResult(
+  stream: z.infer<typeof streamSchema>,
+  title: string,
+  imdbid: string,
+  kind: 'movie' | 'tv',
+  asked?: StreamEpisode
+): RawResult | null {
+  const hints = stream.behaviorHints ?? {};
+  const { proxyHeaders, miauwatch } = hints as {
+    proxyHeaders?: { request?: unknown };
+    miauwatch?: unknown;
+  };
+  // `behaviorHints.miauwatch`: what only this server reads (other clients ignore it): `format`,
+  // `mirrors`, `stripPrefixUntilTsSync`.
+  const link = httpLink(stream.url, proxyHeaders?.request, miauwatch);
+  if (!link) return null;
+  // A playlist's own name (`index.m3u8`) says nothing: an HLS file is named for its release.
+  // The URL's last segment only when it names a file: `/resolve/<token>` or `/stream` don't.
+  const segment = link.format === 'hls' ? '' : lastSegment(link.url);
+  const name = hints.filename?.trim() || (/\.[a-z0-9]{2,4}$/i.test(segment) ? segment : title);
+  const files = [httpFilename(name, link)];
+  return {
+    title,
+    link,
+    size: hints.videoSize,
+    imdbid,
+    category: kind === 'movie' ? 'Movies' : 'TV',
+    files,
+    // One file, the episode asked for, unless its name says otherwise.
+    ...(kind === 'tv' && asked ? numbering(title, undefined, asked) : {}),
+  };
+}
+
+function lastSegment(url: string): string {
+  const segment = new URL(url).pathname.split('/').pop() ?? '';
+  try {
+    return decodeURIComponent(segment).trim();
+  } catch {
+    return segment;
+  }
 }
 
 function numbering(

@@ -168,7 +168,7 @@ export class PlaybackBandwidth {
       this.playback.streamCount > 0 && (await this.hasIncompleteActivePlayback());
     this.bufferingCapsApplied = streamBuffering;
     const downloadLimit = Number(this.config.getOrThrow('CONTENT_DOWNLOAD_LIMIT'));
-    for (const torrent of this.torrents.client.torrents) {
+    for (const torrent of this.torrents.all()) {
       if (torrent.destroyed) continue;
       const sourceIds = this.sourcesOf(torrent);
       // Until its files are known a torrent keeps the priority it was added with.

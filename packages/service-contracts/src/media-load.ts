@@ -1,5 +1,7 @@
 import { bytes, call, contract, event } from '@miauwatch/contract';
 
+import type { HttpLink } from './sources.js';
+
 /** Swarm size reported by trackers; each value is the highest any tracker gave. */
 export interface SwarmCounts {
   /** Seeders */
@@ -32,17 +34,27 @@ export type MediaLoadError =
   | 'torrent_closed'
   | 'torrent_not_ready'
   | 'unknown_source'
-  | 'vpn_required';
+  | 'vpn_required'
+  /** An http source has no link, or its host refused it (401, 403, 410): send a fresh one. */
+  | 'source_link_expired'
+  /** An http source's host now serves a file of another size: it is another file. */
+  | 'source_changed';
 
 /** What the engine needs to fetch a source. Encrypted at rest by the service. */
 export interface SourceDescriptor {
   id: number;
+  /** A torrent's info hash; an http source's key (see `SourceCandidate.hash`). */
   hash: string;
+  /** Empty for an http source. */
   magnetLink: string;
   /** Total bytes the provider reported; 0 when unknown. */
   size: number;
   /** The `.torrent` file, base64, when the backend has it. */
   file?: string;
+  /** How the source is fetched (since 1.4); absent means a torrent. */
+  transport?: 'torrent' | 'http';
+  /** Http sources: the name of the single file the source is. */
+  filename?: string;
 }
 
 /** How a target file was chosen inside its source. */
@@ -333,7 +345,7 @@ export interface RemuxStatus {
 /** A remux file name that is not part of the remux. */
 export type RemuxReadError = MediaLoadError | 'remux_not_found';
 
-export const mediaLoad = contract('media-load', '1.3', {
+export const mediaLoad = contract('media-load', '1.4', {
   /**
    * The key that encrypts media and the service's records (the backend's `SOURCE_SECURITY_KEY`).
    * The host sends it on every connection, before the configuration; engine calls wait for it.
@@ -348,6 +360,11 @@ export const mediaLoad = contract('media-load', '1.3', {
 
   /** Store or refresh a source descriptor; later calls name the source by id. */
   putSource: call<{ source: SourceDescriptor }, void>(),
+  /**
+   * The link an http source is fetched from (since 1.4). Kept in memory only, replacing the one
+   * before; a download waiting with `source_link_expired` resumes with it.
+   */
+  putLink: call<{ sourceId: number; link: HttpLink }, void, 'unknown_source'>({ since: 4 }),
   /** Fetch a source's `.torrent` file from the swarm (base64). */
   sourceMetadataFile: call<
     { link: string; hash: string; timeoutMs: number },

@@ -426,7 +426,7 @@ export class DownloadLifecycle {
             size: torrent.length,
           });
         }
-        await this.torrents.client.remove(torrent, { destroyStore: false });
+        await this.torrents.remove(torrent, { destroyStore: false });
         return true;
       });
       if (!detached) return;

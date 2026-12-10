@@ -104,12 +104,14 @@ export class ReleaseLanguageService {
 }
 
 /**
- * A stored source's release name: the magnet link's display name, else the torrent's own name.
- * Null when neither is known.
+ * A stored source's release name: the magnet link's display name, else the torrent's own name,
+ * or an http source's file name. Null when none is known.
  */
 export async function storedReleaseName(
-  source: Pick<ContentSource, 'file' | 'magnetLink'>
+  source: Partial<Pick<ContentSource, 'filename' | 'transport'>> &
+    Pick<ContentSource, 'file' | 'magnetLink'>
 ): Promise<string | null> {
+  if (source.transport === 'http') return source.filename?.trim() || null;
   try {
     const name = new URL(source.magnetLink).searchParams.get('dn')?.trim();
     if (name) return name;

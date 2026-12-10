@@ -2,6 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { checkServerIdentity } from 'node:tls';
 
 import { SingleFlight, withAbort } from '../util/single-flight';
+import { type Clearance, ClearanceJar, isChallenge, type SolverCookie } from './clearance';
 import { isInternalHost, publicAddress, type ResolveHost, resolveHost } from './destination';
 
 export type Fetch = typeof globalThis.fetch;
@@ -38,6 +39,19 @@ const USER_AGENTS = [
   'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36',
 ];
 const isRedirect = (status: number) => [301, 302, 303, 307, 308].includes(status);
+interface SolverSolution {
+  status: number;
+  response: string;
+  headers?: Record<string, string>;
+  cookies?: SolverCookie[];
+  userAgent?: string;
+}
+/** Sends the clearance's agent and cookies, after any cookies the caller set itself. */
+function withClearance(headers: Headers, own: HeadersInit | undefined, clearance: Clearance) {
+  headers.set('user-agent', clearance.userAgent);
+  const cookie = new Headers(own).get('cookie');
+  headers.set('cookie', cookie ? `${cookie}; ${clearance.cookie}` : clearance.cookie);
+}
 interface HostState {
   timestamps: number[];
   next: number;
@@ -49,6 +63,7 @@ export class HttpClient {
   private hosts = new Map<string, HostState>();
   private userAgent = 0;
   private readonly gets = new SingleFlight();
+  private readonly clearance = new ClearanceJar(() => this.now());
   constructor(
     private readonly config: { timeout: () => number; flareSolverr: () => string },
     private readonly fetchImpl: Fetch = globalThis.fetch,
@@ -146,7 +161,10 @@ export class HttpClient {
     const address = guarded ? await publicAddress(url, this.resolve, signal) : undefined;
     await this.gate(url, options, signal);
     const headers = new Headers(options.headers);
-    if (!headers.has('user-agent'))
+    // A clearance is bound to the user agent it was issued to, so a caller's own agent skips it.
+    const clearance = headers.has('user-agent') ? null : this.clearance.get(url);
+    if (clearance) withClearance(headers, options.headers, clearance);
+    else if (!headers.has('user-agent'))
       headers.set('user-agent', USER_AGENTS[this.userAgent++ % USER_AGENTS.length]);
     const init: BunFetchRequestInit = {
       method: options.method,
@@ -175,53 +193,44 @@ export class HttpClient {
       cap,
       signal
     );
-    if (
-      options.requiresFlareSolverr ||
-      ([403, 503].includes(response.status) &&
-        /cf-chl|just a moment/i.test(await response.clone().text()))
-    ) {
+    const challenged = await isChallenge(response);
+    const method = (options.method ?? 'GET').toUpperCase();
+    // A stored clearance lets even a site marked as always needing the solver skip it. Other
+    // methods than GET go to the solver only when challenged: an answered POST has done its work,
+    // and a challenge page means the server did not, so only then is replaying it safe.
+    if (challenged || (method === 'GET' && options.requiresFlareSolverr && !clearance)) {
+      if (challenged && clearance) this.clearance.invalidate(url);
       const endpoint = this.config.flareSolverr();
       if (endpoint) {
         // The external solver follows redirects and resolves DNS outside our pinned connection.
         if (guarded) throw new Error('FlareSolverr is unavailable for guarded provider URLs');
-        const solverUrl = new URL(`${endpoint.replace(/\/$/, '')}/v1`);
-        this.validUrl(solverUrl);
-        await this.gate(solverUrl, options, signal);
-        const solver = await withAbort(
-          this.fetchImpl(solverUrl, {
-            method: 'POST',
-            signal,
-            headers: {
-              'content-type': 'application/json',
-              'user-agent': headers.get('user-agent')!,
-            },
-            body: JSON.stringify({
-              cmd: 'request.get',
-              url: url.href,
-              maxTimeout: Math.min(options.timeoutMs ?? this.config.timeout(), 60_000),
-            }),
-          }),
-          signal
-        );
-        // JSON escaping can expand every source byte sixfold; cap both the envelope and solution.
-        const payload = (await (
-          await this.bounded(solver, cap * 6 + 64 * 1024, signal)
-        ).json()) as {
-          status: string;
-          solution?: { status: number; response: string; headers?: Record<string, string> };
-        };
-        if (
-          payload.status !== 'ok' ||
-          !payload.solution ||
-          typeof payload.solution.response !== 'string'
-        )
-          throw new Error('FlareSolverr failed');
-        if (Buffer.byteLength(payload.solution.response) > cap)
-          throw new Error('Response exceeds byte limit');
-        response = new Response(payload.solution.response, {
-          status: payload.solution.status,
-          headers: payload.solution.headers,
-        });
+        // Checked before paying for a solve: the first request used the stream up.
+        if (method !== 'GET' && options.body instanceof ReadableStream)
+          throw new Error('A streamed request body cannot be replayed after a challenge');
+        const solution = await this.solve(endpoint, url, headers, cap, options, signal);
+        if (solution.userAgent && Array.isArray(solution.cookies))
+          this.clearance.store(url, solution.userAgent, solution.cookies);
+        if (method === 'GET')
+          response = new Response(solution.response, {
+            status: solution.status,
+            headers: solution.headers,
+          });
+        else {
+          // The solver only browses with GET; replay the request itself with the clearance it won.
+          const replay = this.clearance.get(url);
+          if (!replay) throw new Error('FlareSolverr returned no clearance to replay the request');
+          withClearance(headers, options.headers, replay);
+          await this.gate(url, options, signal);
+          response = await this.bounded(
+            await withAbort(this.fetchImpl(destination, init), signal),
+            cap,
+            signal
+          );
+          if (await isChallenge(response)) {
+            this.clearance.invalidate(url);
+            throw new Error('Challenge not cleared by FlareSolverr');
+          }
+        }
       }
     }
     if (isRedirect(response.status) && response.headers.has('location')) {
@@ -248,6 +257,58 @@ export class HttpClient {
       );
     }
     return response;
+  }
+
+  /** Has FlareSolverr open `url` in its browser; the result carries the page and its clearance. */
+  private async solve(
+    endpoint: string,
+    url: URL,
+    headers: Headers,
+    cap: number,
+    options: HttpOptions,
+    signal: AbortSignal
+  ): Promise<SolverSolution> {
+    const solverUrl = new URL(`${endpoint.replace(/\/$/, '')}/v1`);
+    this.validUrl(solverUrl);
+    await this.gate(solverUrl, options, signal);
+    const solver = await withAbort(
+      this.fetchImpl(solverUrl, {
+        method: 'POST',
+        signal,
+        headers: {
+          'content-type': 'application/json',
+          'user-agent': headers.get('user-agent')!,
+        },
+        body: JSON.stringify({
+          cmd: 'request.get',
+          url: url.href,
+          maxTimeout: Math.min(options.timeoutMs ?? this.config.timeout(), 60_000),
+        }),
+      }),
+      signal
+    );
+    // JSON escaping can expand every source byte sixfold; cap both the envelope and solution.
+    const payload = (await (await this.bounded(solver, cap * 6 + 64 * 1024, signal)).json()) as {
+      status: string;
+      solution?: SolverSolution;
+    };
+    if (
+      payload.status !== 'ok' ||
+      !payload.solution ||
+      typeof payload.solution.response !== 'string'
+    )
+      throw new Error('FlareSolverr failed');
+    if (Buffer.byteLength(payload.solution.response) > cap)
+      throw new Error('Response exceeds byte limit');
+    return payload.solution;
+  }
+
+  /**
+   * The cookie and user agent that pass `url`'s bot challenge, from an earlier solve. Requests for
+   * the same site made outside this client (playlists, media) need both, from the same egress IP.
+   */
+  clearanceFor(url: string): Clearance | null {
+    return this.clearance.get(new URL(url));
   }
 
   private async bounded(response: Response, cap: number, signal: AbortSignal): Promise<Response> {

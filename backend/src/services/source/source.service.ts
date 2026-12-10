@@ -38,6 +38,7 @@ import { type ReleaseLanguageService, storedReleaseName } from './release-langua
 import type { SearchTitlesService } from './search-titles.service';
 import type { SourceAvailabilityService } from './source-availability.service';
 import type { SourceMetadataFileService } from './source-metadata-file.service';
+import { isHttpSource, knowsFiles } from './source-transport';
 
 /** How long a source whose file list could not be fetched waits before another try. */
 const UNRESOLVED_RETRY_MS = 60 * 60_000;
@@ -643,6 +644,13 @@ export class SourceService {
         try {
           const source =
             (await this.contentSourceRepository.findById(candidate.source.id)) ?? candidate.source;
+          // An http source is its one file: there is no .torrent to read the list from.
+          if (source.transport === 'http') {
+            const files = source.filename ? [source.filename] : [];
+            candidate.metadata.files = files;
+            this.torrentFileLists.set(candidate.metadata, files);
+            return;
+          }
           let torrentFile: Buffer | undefined =
             source.file ??
             (await this.sourcesClient
@@ -1063,17 +1071,17 @@ export class SourceService {
 
   public async processSourceMetadata(sourceId: number): Promise<void> {
     const source = await this.contentSourceRepository.findById(sourceId);
-    if (!source?.file) {
-      if (!source) return;
-      await this.downloadSourceFileForSource(source as unknown as SourceProcessingResult);
-      const updated = await this.contentSourceRepository.findById(sourceId);
-      if (!updated?.file) throw new Error('Source metadata could not be resolved');
-    }
+    // An http source has no .torrent to fetch, whatever it knows.
+    if (!source || isHttpSource(source) || knowsFiles(source)) return;
+    await this.downloadSourceFileForSource(source as unknown as SourceProcessingResult);
+    const updated = await this.contentSourceRepository.findById(sourceId);
+    if (!updated?.file) throw new Error('Source metadata could not be resolved');
   }
 
   public async processSourceStats(sourceId: number): Promise<Date> {
     const source = await this.contentSourceRepository.findById(sourceId);
-    if (!source) return new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    // An http source has no swarm; its next check never comes (see `providerSourceToEntity`).
+    if (!source || isHttpSource(source)) return new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
     const { broadcasters, watchers } = await this.magnetService.getStats(source.hash);
     const nextCheckTime = scheduleNextCheck(
       source.lastStatsCheck && source.nextStatsCheckAt
@@ -1218,6 +1226,13 @@ export class SourceService {
     const source = await this.contentSourceRepository.findById(sourceId);
     if (!source) return null;
     if (source.hasVideo !== null) return source.hasVideo;
+    // An http source is its one file: its name says whether it is video (an HLS stream's `.ts`).
+    if (isHttpSource(source))
+      return source.filename && source.url
+        ? await this.availability.recordFiles(sourceId, [
+            { path: source.filename, length: Math.max(1, Number(source.size) || 0) },
+          ])
+        : null;
     let file = source.file ?? null;
     if (!file && source.magnetLink) {
       file = await this.magnetService
@@ -1266,7 +1281,7 @@ export class SourceService {
   @traced('SourceService')
   public async getSourcesWithFilesForMovie(movieId: number): Promise<ContentSource[]> {
     const sources = await this.contentSourceRepository.findByMovieId(movieId);
-    return sources.filter(source => source.file !== null);
+    return sources.filter(knowsFiles);
   }
 
   @traced('SourceService')

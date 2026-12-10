@@ -1,3 +1,5 @@
+import type { HttpLink } from '@miauwatch/service-contracts';
+import { resolveHost } from '@miauwatch/vpn-guard';
 import MemoryChunkStore from 'memory-chunk-store';
 import parseTorrent from 'parse-torrent';
 import type { Torrent, TorrentOptions, WebTorrentOptions } from 'webtorrent';
@@ -8,12 +10,14 @@ import EncryptedChunkStore, {
 } from '../../chunk-stores/encrypted-chunk-store/encrypted-chunk-store';
 import { ErrorWithStatus } from '../../lib/errors';
 import { logger } from '../../lib/logger';
-import type { ContentSource, Storage } from '../../storage/types';
+import { type ContentSource, isHttpSource, type Storage } from '../../storage/types';
 import { getIpSet, getTrackers, normalizeMagnetLink } from '../download.utils';
 import type { EngineConfig } from '../engine-config';
 import { fenceTorrent, unfenceTorrent } from '../network-fence';
 import { TorrentDiagnostics } from '../torrent-diagnostics';
 import { TORRENT_STORE_CACHE_SLOTS, VPN_REQUIRED_MESSAGE } from './constants';
+import { HlsReader } from './hls-source';
+import { HttpTorrent, type HttpTorrentOptions } from './http-torrent';
 import { storeEncryptionOptions } from './layout';
 
 export interface TorrentAttacherOptions {
@@ -24,6 +28,8 @@ export interface TorrentAttacherOptions {
   streamStats: () => { activeStreams: number; activeSources: number };
   /** A torrent could not be fenced and was removed; seeding must be restored later. */
   onFenceFailure: () => void;
+  /** Http requests, for tests: fetch, DNS and whether private addresses are allowed. */
+  http?: Pick<HttpTorrentOptions, 'allowInternal' | 'fetch' | 'resolve'>;
 }
 
 /** `promise`, or a `timeout` error once `ms` have passed (the work itself goes on). */
@@ -37,6 +43,10 @@ function withinTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   });
   return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
 }
+
+/** What an attach needs of a source; http sources also need their id, transport, name and size. */
+export type AttachSource = Pick<ContentSource, 'file' | 'hash' | 'magnetLink'> &
+  Partial<Pick<ContentSource, 'filename' | 'id' | 'size' | 'transport'>>;
 
 /**
  * The WebTorrent client and how torrents get onto it: trackers, the network kill switch, adding
@@ -61,13 +71,26 @@ export class TorrentAttacher {
   /** Whether torrents may reach trackers and peers; see `setNetworkAllowed`. */
   private networkAllowed: boolean;
   private readonly onFenceFailure: () => void;
+  /** Attached http sources, by key; they stand in for torrents everywhere but the client. */
+  private readonly httpTorrents = new Map<string, HttpTorrent>();
+  /** The current link of each http source, by source id; memory only, never stored. */
+  private readonly links = new Map<number, HttpLink>();
+  private readonly httpOptions: TorrentAttacherOptions['http'];
+  /** Reads HLS links for every http source, keeping the layouts it learned. */
+  private readonly hlsReader: HlsReader;
 
   constructor(
     private readonly config: EngineConfig,
-    { dhtBootstrap, networkAllowed, streamStats, onFenceFailure }: TorrentAttacherOptions
+    { dhtBootstrap, networkAllowed, streamStats, onFenceFailure, http }: TorrentAttacherOptions
   ) {
     this.networkAllowed = networkAllowed;
     this.onFenceFailure = onFenceFailure;
+    this.httpOptions = http;
+    this.hlsReader = new HlsReader({
+      fetch: http?.fetch ?? ((url, init) => fetch(url, init as RequestInit)),
+      resolve: http?.resolve ?? resolveHost,
+      allowInternal: http?.allowInternal,
+    });
     this.staticTrackers = config.getOrThrow('STATIC_TRACKERS');
     this.bestTrackers = [...new Set([...this.staticTrackers])];
     this.bestTrackersDownloadUrl = config.getOrThrow('BEST_TRACKERS_DOWNLOAD_URL');
@@ -105,9 +128,41 @@ export class TorrentAttacher {
     return this.networkAllowed;
   }
 
-  /** The attached torrent stored at `location`, if any. */
+  /** The attached torrent (or http source) stored at `location`, if any. */
   torrentAt(location: string | undefined): Torrent | undefined {
-    return this.client.torrents.find(item => item.path === location);
+    return this.all().find(item => item.path === location);
+  }
+
+  /**
+   * Every attached download: WebTorrent's torrents and the http sources. An http source offers
+   * the part of `Torrent` the engine uses (see `HttpTorrent`), so it is handed out as one.
+   */
+  all(): Torrent[] {
+    return [
+      ...this.client.torrents,
+      ...(this.httpTorrents.values() as Iterable<unknown> as Iterable<Torrent>),
+    ];
+  }
+
+  /** The attached download with this hash (info hash or http key), if any. */
+  get(hash: string): Torrent | undefined {
+    const key = hash.toLowerCase();
+    return this.all().find(item => item.infoHash?.toLowerCase() === key);
+  }
+
+  /** Detaches a download; `destroyStore` also deletes its stored data. */
+  async remove(torrent: Torrent, opts: { destroyStore: boolean }): Promise<void> {
+    const download: unknown = torrent;
+    if (download instanceof HttpTorrent) {
+      await new Promise<void>(resolve => download.destroy(opts, () => resolve()));
+      return;
+    }
+    await Promise.resolve(this.client.remove(torrent, opts));
+  }
+
+  /** Records an http source's current link, and lets a download waiting on it go on. */
+  putLink(sourceId: number, link: HttpLink): void {
+    this.links.set(sourceId, link);
   }
 
   /** Whether a torrent add for this info hash is still in flight. */
@@ -122,6 +177,10 @@ export class TorrentAttacher {
   setNetworkAllowed(allowed: boolean): void {
     this.networkAllowed = allowed;
     for (const torrent of this.client.torrents) this.safeFence(torrent, !allowed);
+    // Http requests leave through the same egress: they stop and start with the torrents.
+    for (const torrent of this.httpTorrents.values())
+      if (allowed) torrent.resume();
+      else torrent.pause();
     if (allowed)
       logger.info('DownloadService', 'Connection is protected: torrents are reconnected');
     else logger.warn('DownloadService', 'Connection is not protected: torrents are disconnected');
@@ -319,11 +378,14 @@ export class TorrentAttacher {
    * Add torrent with priority-specific configuration and encrypted chunk store
    */
   async addTorrent(
-    { magnetLink, hash, file }: Pick<ContentSource, 'file' | 'hash' | 'magnetLink'>,
+    source: AttachSource,
     storage: AttachedStorage,
     priority = 1,
     timeout: number = 30000
   ): Promise<Torrent> {
+    if (isHttpSource(source)) return this.addHttpSource(source, storage, priority, timeout);
+    let { file } = source;
+    const { magnetLink, hash } = source;
     const { location } = storage;
     // A metadata lookup's torrent is on the client only until its metadata arrives: reused, it
     // would be removed under this start, its file list gone. Wait for it and use what it found.
@@ -454,9 +516,67 @@ export class TorrentAttacher {
     });
   }
 
+  /**
+   * Attaches an http source: checks its link and size, then opens its store at `location`.
+   * @throws ErrorWithStatus `source_link_expired` when the host has not sent a working link.
+   */
+  private async addHttpSource(
+    source: AttachSource,
+    storage: AttachedStorage,
+    priority: number,
+    timeout: number
+  ): Promise<Torrent> {
+    this.assertNetworkAllowed();
+    const key = source.hash.toLowerCase();
+    const existing = this.httpTorrents.get(key);
+    if (existing && !existing.destroyed) return existing as unknown as Torrent;
+    const sourceId = source.id;
+    if (sourceId === undefined) throw new Error('An http source is attached by its id');
+    const encryption = {
+      encryptionKey: this.config.getOrThrow('SOURCE_SECURITY_KEY'),
+      ...storeEncryptionOptions(storage, source.hash),
+      padFiles: this.config.getOrThrow('STORAGE_PAD_FILE_SIZES'),
+    };
+    const filename = source.filename || 'video';
+    const torrent = new HttpTorrent({
+      hash: key,
+      filename,
+      size: Number(source.size) || 0,
+      path: storage.location,
+      priority,
+      bitfield: storage.downloadedPieces?.length ? storage.downloadedPieces : undefined,
+      link: () => this.links.get(sourceId),
+      onLinkRefused: () => this.links.delete(sourceId),
+      openStore: (pieceLength, length) =>
+        new EncryptedChunkStore(pieceLength, {
+          path: storage.location,
+          files: [{ path: filename, length, offset: 0 }],
+          length,
+          ...encryption,
+        }),
+      hls: this.hlsReader,
+      ...this.httpOptions,
+    });
+    torrent.once('close', () => {
+      if (this.httpTorrents.get(key) === torrent) this.httpTorrents.delete(key);
+    });
+    this.httpTorrents.set(key, torrent);
+    try {
+      await torrent.attach(AbortSignal.timeout(timeout));
+    } catch (error) {
+      torrent.destroy({ destroyStore: false });
+      // The same code as a torrent that takes too long to add.
+      if (error instanceof DOMException && error.name === 'TimeoutError')
+        throw new ErrorWithStatus('Timeout adding download', 'add_torrent_timeout');
+      throw error;
+    }
+    if (!this.networkAllowed) torrent.pause();
+    return torrent as unknown as Torrent;
+  }
+
   /** Add a torrent, or join the add already in flight for its info hash. */
   async addTorrentWithLock(
-    source: Pick<ContentSource, 'file' | 'hash' | 'magnetLink'>,
+    source: AttachSource,
     storage: AttachedStorage,
     priority = 1
   ): Promise<Torrent> {
@@ -469,7 +589,7 @@ export class TorrentAttacher {
         key,
         Math.max(this.torrentStartPriorities.get(key) ?? priority, priority)
       );
-      const pending = this.client.torrents.find(item => item.infoHash?.toLowerCase() === key);
+      const pending = this.get(key);
       if (pending && (pending.priority ?? 1) < priority) pending.setPriority?.(priority);
       return inFlight;
     }

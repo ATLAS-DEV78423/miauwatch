@@ -27,6 +27,31 @@ describe('providerSourcesToEntities', () => {
     expect(row).not.toHaveProperty('movieId');
   });
 
+  it('maps a torrent with its .torrent reference and a stats check due now', () => {
+    const metadata = createMockSourceMetadata({ fileRef: 'sealed-torrent' });
+    const [row] = providerSourcesToEntities([metadata], 'indexer-a');
+    expect(row).toMatchObject({ transport: 'torrent', url: 'sealed-torrent', filename: null });
+    expect(row.nextStatsCheckAt.getTime()).toBeLessThanOrEqual(Date.now());
+  });
+
+  it('maps an http source with its link reference and file name, and no stats check', () => {
+    const metadata = createMockSourceMetadata({
+      transport: 'http',
+      httpRef: 'sealed-link',
+      filename: 'Episode 01.mp4',
+      magnetLink: 'magnet:?ignored',
+      fileRef: 'ignored',
+    });
+    const [row] = providerSourcesToEntities([metadata], 'addon');
+    expect(row).toMatchObject({
+      transport: 'http',
+      url: 'sealed-link',
+      filename: 'Episode 01.mp4',
+      magnetLink: '',
+    });
+    expect(row.nextStatsCheckAt.getFullYear()).toBe(9999);
+  });
+
   it('estimates the release languages when the title context is known', () => {
     const metadata = {
       ...createMockSourceMetadata(),

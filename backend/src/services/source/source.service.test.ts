@@ -610,6 +610,38 @@ describe('SourceService', () => {
     });
   });
 
+  it('judges an http source by its file name, and leaves one without it unjudged', async () => {
+    const mocks = setupTest();
+    const availability = { recordFiles: jest.fn().mockResolvedValue(true) };
+    const service = new SourceService({
+      db: mocks.mockDatabase,
+      peers: mocks.mockPeers,
+      sourcesClient: mocks.mockSourcesClient as never,
+      magnetService: mocks.mockSourceMetadataFileService,
+      config: mocks.mockConfigService,
+      ...sourceServiceDependencies(),
+      availability: availability as never,
+    });
+    const http = createMockContentSource({
+      id: 31,
+      transport: 'http',
+      filename: 'Show S01E02.ts',
+      url: 'sealed',
+      size: 0,
+      hasVideo: null,
+      file: undefined,
+    });
+    mocks.mockContentSourceRepository.findById.mockResolvedValue(http);
+    expect(await service.verifySource(31)).toBe(true);
+    expect(availability.recordFiles).toHaveBeenCalledWith(31, [
+      { path: 'Show S01E02.ts', length: 1 },
+    ]);
+
+    mocks.mockContentSourceRepository.findById.mockResolvedValue({ ...http, filename: undefined });
+    expect(await service.verifySource(31)).toBeNull();
+    expect(availability.recordFiles).toHaveBeenCalledTimes(1);
+  });
+
   describe('episode availability', () => {
     const now = Date.parse('2026-10-19T12:00:00Z');
 

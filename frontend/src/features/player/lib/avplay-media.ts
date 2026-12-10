@@ -35,7 +35,7 @@ const TV_MAX_BITRATE_KBPS = 8_000;
 
 /**
  * What AVPlay decodes itself on 2020 and newer TVs, so the backend sends those files as they are
- * (Matroska and MP4, H.264 and H.265, every audio track) instead of converting them. Files with
+ * (Matroska, MP4 and MPEG-TS, H.264 and H.265, every audio track) instead of converting them. Files with
  * other audio (DTS, TrueHD) still get converted audio, played in a `<video>` element, unless the
  * TV reports the codec (see `reportedCodecs`). Converted audio is a last resort: the backend first
  * plays the file's TV remux (HLS with audio the TV decodes) when one is ready, then looks for
@@ -48,6 +48,7 @@ export const AVPLAY_CAPABILITIES = {
   nativeAudioTracks: true,
   avoidAudioConversion: true,
   playsRemux: true,
+  nativeMpegTs: true,
   maxBitrateKbps: TV_MAX_BITRATE_KBPS,
 } satisfies Partial<PlaybackPreferences>;
 

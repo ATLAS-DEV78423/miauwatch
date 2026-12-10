@@ -1,0 +1,562 @@
+import { EventEmitter } from 'node:events';
+
+import type { HttpLink } from '@miauwatch/service-contracts';
+import { type ResolveHost, resolveHost } from '@miauwatch/vpn-guard';
+
+import type EncryptedChunkStore from '../../chunk-stores/encrypted-chunk-store/encrypted-chunk-store';
+import { ErrorWithStatus } from '../../lib/errors';
+import { logger } from '../../lib/logger';
+import { VPN_REQUIRED_MESSAGE } from './constants';
+import { type HlsLayout, HlsReader } from './hls-source';
+import {
+  bodyChunks,
+  contentLength,
+  contentRangeStart,
+  contentRangeTotal,
+  guardedRequest,
+  type HttpFetch,
+  LinkRefusedError,
+  type RequestOptions,
+} from './http-request';
+
+export type { HttpFetch } from './http-request';
+
+/**
+ * An http source driven like a torrent. The rest of the engine (claims, readahead, the file
+ * streamer, completion, storage) works on WebTorrent's `Torrent`: its selections, critical
+ * ranges, bitfield, `verified` events and chunk store. This class offers that same surface for
+ * one file fetched with HTTP range requests, written piece by piece into the same encrypted
+ * store, so an http source needs no other code path once it is attached.
+ *
+ * An HLS link (`format: 'hls'`) is the same: its MPEG-TS segments, concatenated, are the file.
+ *
+ * A piece counts as verified once it is fully written: there is no hash to check it against.
+ * A refused link (401, 403, 410) ends the download with `source_link_expired`; the host attaches
+ * it again once it has sent a fresh link.
+ */
+
+/** Byte length of each piece: small enough for seeks, large enough to keep requests few. */
+export const HTTP_PIECE_LENGTH = 2 * 1024 * 1024;
+/** Pieces asked for in one range request. */
+const RUN_PIECES = 8;
+/** Range requests running at once. */
+const CONNECTIONS = 3;
+/** Failed requests of a run retried before the download fails. */
+const MAX_RETRIES = 5;
+const SPEED_WINDOW_MS = 5000;
+/** A request that sends nothing for this long is dropped and asked again. */
+const STALL_MS = 30_000;
+
+/** Why a run was aborted when its host stopped sending: retried, unlike a pause or a destroy. */
+class StallError extends Error {}
+
+export interface HttpTorrentOptions {
+  /** The source's key, as `infoHash` is a torrent's. */
+  hash: string;
+  filename: string;
+  /** Bytes the provider reported; 0 when unknown (the host's answer decides). */
+  size: number;
+  /** Where the store is; `torrentAt` finds the torrent by it. */
+  path: string;
+  /** Opens the encrypted store for the file's layout. */
+  openStore: (pieceLength: number, length: number) => EncryptedChunkStore;
+  /** The current link; undefined once refused or never sent. */
+  link: () => HttpLink | undefined;
+  /** The link was refused: forget it, so the next attach asks the host for another. */
+  onLinkRefused: () => void;
+  /** Pieces already in the store (WebTorrent's bitfield bytes). */
+  bitfield?: Uint8Array;
+  priority?: number;
+  fetch?: HttpFetch;
+  resolve?: ResolveHost;
+  /** Allow private addresses (tests, a LAN host the admin trusts). */
+  allowInternal?: boolean;
+  /** How long a request may send nothing before it is retried (default 30 s). */
+  stallMs?: number;
+  /** Reads HLS links; shared, so layouts learned once are reused. */
+  hls?: HlsReader;
+  now?: () => number;
+}
+
+/** WebTorrent's `bitfield` layout: bit `i` is `0x80 >> (i % 8)` of byte `i >> 3`. */
+export class PieceBitfield {
+  readonly buffer: Uint8Array;
+  constructor(pieces: number, initial?: Uint8Array) {
+    this.buffer = new Uint8Array(Math.ceil(pieces / 8));
+    if (initial?.length === this.buffer.length) this.buffer.set(initial);
+  }
+  get length(): number {
+    return this.buffer.length << 3;
+  }
+  get(index: number): boolean {
+    const byte = index >> 3;
+    return byte < this.buffer.length && (this.buffer[byte]! & (0x80 >> index % 8)) !== 0;
+  }
+  set(index: number, value = true): void {
+    const byte = index >> 3;
+    if (byte >= this.buffer.length) return;
+    if (value) this.buffer[byte]! |= 0x80 >> index % 8;
+    else this.buffer[byte]! &= ~(0x80 >> index % 8);
+  }
+}
+
+interface Selection {
+  from: number;
+  to: number;
+  priority: number;
+  isStreamSelection: boolean;
+}
+
+/** The single file of an http source, as a torrent's `files` entry. */
+export interface HttpTorrentFile {
+  path: string;
+  name: string;
+  length: number;
+  offset: number;
+  select(priority?: number): void;
+  deselect(): void;
+}
+
+export class HttpTorrent extends EventEmitter {
+  readonly infoHash: string;
+  readonly name: string;
+  readonly path: string;
+  readonly pieceLength = HTTP_PIECE_LENGTH;
+  length: number;
+  files: HttpTorrentFile[] = [];
+  /** A placeholder per piece, null once verified, as WebTorrent keeps them. */
+  pieces: Array<object | null> = [];
+  bitfield: PieceBitfield = new PieceBitfield(0);
+  store: EncryptedChunkStore | null = null;
+  ready = false;
+  destroyed = false;
+  paused = false;
+  done = false;
+  priority: number;
+  downloaded = 0;
+  received = 0;
+  readonly uploaded = 0;
+  readonly uploadSpeed = 0;
+  readonly numPeers = 0;
+  readonly wires: never[] = [];
+  readonly torrentFile = undefined;
+  readonly magnetURI = '';
+  /** Whether the host honours range requests; without them pieces come in order from the start. */
+  rangeSupport = true;
+
+  private readonly selections: Selection[] = [];
+  private readonly criticalRanges: Array<[number, number]> = [];
+  private readonly inFlight = new Set<number>();
+  private readonly requests = new Set<AbortController>();
+  private readonly samples: Array<[number, number]> = [];
+  private readonly requestOptions: RequestOptions;
+  private readonly hlsReader: HlsReader;
+  /** The HLS stream's layout; null for a plain file. */
+  private hls: HlsLayout | null = null;
+  private readonly now: () => number;
+  private retries = 0;
+  private downloadCap = 0;
+  private scheduled = false;
+
+  constructor(private readonly options: HttpTorrentOptions) {
+    super();
+    this.infoHash = options.hash.toLowerCase();
+    this.name = options.filename;
+    this.path = options.path;
+    this.length = options.size;
+    this.priority = options.priority ?? 1;
+    this.requestOptions = {
+      fetch: options.fetch ?? ((url, init) => fetch(url, init as RequestInit)),
+      resolve: options.resolve ?? resolveHost,
+      allowInternal: options.allowInternal,
+    };
+    this.hlsReader = options.hls ?? new HlsReader(this.requestOptions);
+    this.now = options.now ?? Date.now;
+  }
+
+  /**
+   * Checks the link and the file's size with a one-byte range request (an HLS stream: reads its
+   * playlist and every segment's size), then opens the store.
+   * @throws ErrorWithStatus `source_link_expired` without a working link, `source_changed` when
+   * the host's file is not the size the provider reported.
+   */
+  async start(signal?: AbortSignal): Promise<this> {
+    const link = this.currentLink();
+    // Registered with the runs, so a fence (`pause`) stops the probe too.
+    const controller = new AbortController();
+    this.requests.add(controller);
+    const probe = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    let total: number;
+    try {
+      if (link.format === 'hls') {
+        this.hls = await this.hlsReader.layout(link, probe);
+        total = this.hls.length;
+        this.rangeSupport = true;
+      } else {
+        const response = await this.request(0, 0, probe);
+        void response.body?.cancel().catch(() => undefined);
+        total = response.status === 206 ? contentRangeTotal(response) : contentLength(response);
+        this.rangeSupport = response.status === 206;
+      }
+    } catch (error) {
+      if (this.paused && controller.signal.aborted) throw fenced();
+      throw error;
+    } finally {
+      this.requests.delete(controller);
+    }
+    if (!total) throw new ErrorWithStatus('The http source did not report its size', 'add_error');
+    if (this.length && total !== this.length)
+      throw new ErrorWithStatus(
+        `The http source is ${total} bytes, not the ${this.length} reported`,
+        'source_changed'
+      );
+    this.length = total;
+    const pieceCount = Math.ceil(total / this.pieceLength);
+    this.bitfield = new PieceBitfield(pieceCount, this.options.bitfield);
+    this.pieces = Array.from({ length: pieceCount }, (_, index) =>
+      this.bitfield.get(index) ? null : {}
+    );
+    this.store = this.options.openStore(this.pieceLength, total);
+    const file: HttpTorrentFile = {
+      path: this.name,
+      name: this.name,
+      length: total,
+      offset: 0,
+      select: (priority = 0) => this.select(0, pieceCount - 1, priority),
+      deselect: () => this.deselect(0, pieceCount - 1),
+    };
+    this.files = [file];
+    this.ready = true;
+    this.done = this.missing() === 0;
+    this.emit('metadata');
+    this.emit('ready');
+    return this;
+  }
+
+  get downloadSpeed(): number {
+    const since = this.now() - SPEED_WINDOW_MS;
+    while (this.samples.length && this.samples[0]![0] < since) this.samples.shift();
+    return this.samples.reduce((total, [, bytes]) => total + bytes, 0) / (SPEED_WINDOW_MS / 1000);
+  }
+
+  get progress(): number {
+    return this.pieces.length ? 1 - this.missing() / this.pieces.length : 0;
+  }
+
+  // ---- WebTorrent's selection API ----
+
+  select(from: number, to: number, priority = 0, _notify?: unknown, isStreamSelection = false) {
+    if (from > to || to < 0) return;
+    this.selections.push({ from: Math.max(0, from), to, priority, isStreamSelection });
+    this.selections.sort((a, b) => b.priority - a.priority);
+    this.schedule();
+  }
+
+  _select(from: number, to: number, priority = 0, notify?: unknown, isStreamSelection = false) {
+    this.select(from, to, priority, notify, isStreamSelection);
+  }
+
+  /** Removes `[from, to]` from every selection of the same kind, splitting ones it cuts. */
+  deselect(from: number, to: number, isStreamSelection = false) {
+    for (let index = this.selections.length - 1; index >= 0; index--) {
+      const selection = this.selections[index]!;
+      if (selection.isStreamSelection !== isStreamSelection) continue;
+      if (selection.to < from || selection.from > to) continue;
+      this.selections.splice(index, 1);
+      if (selection.from < from) this.selections.push({ ...selection, to: from - 1 });
+      if (selection.to > to) this.selections.push({ ...selection, from: to + 1 });
+    }
+    this.selections.sort((a, b) => b.priority - a.priority);
+  }
+
+  _deselect(from: number, to: number, isStreamSelection = false) {
+    this.deselect(from, to, isStreamSelection);
+  }
+
+  /** Fetch these pieces before anything else, until they are verified. */
+  critical(from: number, to: number) {
+    if (from > to) return;
+    this.criticalRanges.push([from, to]);
+    this.schedule();
+  }
+
+  setPriority(priority: number) {
+    this.priority = priority;
+  }
+
+  /** Bytes per second; 0 or less lifts the cap. */
+  throttleDownloadSpeed(bytesPerSecond: number) {
+    this.downloadCap = bytesPerSecond > 0 ? bytesPerSecond : 0;
+  }
+
+  /** Fenced: requests stop and nothing new starts until `resume`. */
+  pause() {
+    this.paused = true;
+    for (const controller of this.requests) controller.abort(new Error('paused'));
+  }
+
+  resume() {
+    this.paused = false;
+    this.schedule();
+  }
+
+  destroy(opts?: unknown, cb?: (error?: Error | null) => void): void {
+    const callback = typeof opts === 'function' ? (opts as typeof cb) : cb;
+    if (this.destroyed) {
+      callback?.(null);
+      return;
+    }
+    this.destroyed = true;
+    for (const controller of this.requests) controller.abort(new Error('destroyed'));
+    const destroyStore =
+      typeof opts === 'object' && opts !== null && 'destroyStore' in opts && opts.destroyStore;
+    const store = this.store;
+    const finish = (error?: Error | null) => {
+      this.emit('close');
+      this.removeAllListeners();
+      callback?.(error ?? null);
+    };
+    if (!store) return finish();
+    if (destroyStore) store.destroy(error => finish(error));
+    else store.close(error => finish(error));
+  }
+
+  // ---- download loop ----
+
+  private missing(): number {
+    return this.pieces.reduce<number>((count, piece) => count + (piece === null ? 0 : 1), 0);
+  }
+
+  private wanted(index: number): boolean {
+    if (this.pieces[index] === null || this.inFlight.has(index)) return false;
+    return (
+      this.criticalRanges.some(([from, to]) => index >= from && index <= to) ||
+      this.selections.some(s => index >= s.from && index <= s.to)
+    );
+  }
+
+  /** The first piece to fetch next: critical ranges first, then selections by priority. */
+  private nextPiece(): number | undefined {
+    for (const [from, to] of this.criticalRanges)
+      for (let index = from; index <= to && index < this.pieces.length; index++)
+        if (this.wanted(index)) return index;
+    for (const selection of this.selections)
+      for (let index = selection.from; index <= selection.to && index < this.pieces.length; index++)
+        if (this.wanted(index)) return index;
+    return undefined;
+  }
+
+  private schedule(): void {
+    if (this.scheduled) return;
+    this.scheduled = true;
+    queueMicrotask(() => {
+      this.scheduled = false;
+      this.fill();
+    });
+  }
+
+  private fill(): void {
+    if (!this.ready || this.destroyed || this.paused) return;
+    // Pieces verified meanwhile leave the critical list.
+    for (let index = this.criticalRanges.length - 1; index >= 0; index--) {
+      const [from, to] = this.criticalRanges[index]!;
+      let complete = true;
+      for (let piece = from; piece <= to && piece < this.pieces.length; piece++)
+        if (this.pieces[piece] !== null) complete = false;
+      if (complete) this.criticalRanges.splice(index, 1);
+    }
+    const limit = this.rangeSupport ? CONNECTIONS : 1;
+    while (this.requests.size < limit) {
+      const first = this.rangeSupport ? this.nextPiece() : this.firstMissingFromStart();
+      if (first === undefined) return;
+      let last = first;
+      if (this.rangeSupport)
+        while (
+          last + 1 < this.pieces.length &&
+          last - first + 1 < RUN_PIECES &&
+          this.wanted(last + 1)
+        )
+          last++;
+      else last = this.pieces.length - 1;
+      void this.fetchRun(first, last);
+    }
+  }
+
+  /** Without range support the file is read from its start; stored pieces are skipped over. */
+  private firstMissingFromStart(): number | undefined {
+    return this.nextPiece() === undefined ? undefined : 0;
+  }
+
+  private async fetchRun(first: number, last: number): Promise<void> {
+    const controller = new AbortController();
+    this.requests.add(controller);
+    for (let index = first; index <= last; index++) this.inFlight.add(index);
+    let piece = first;
+    // A host that keeps the connection open but sends nothing would hold this run's slot forever.
+    let stall: ReturnType<typeof setTimeout> | undefined;
+    const watch = () => {
+      clearTimeout(stall);
+      stall = setTimeout(
+        () => controller.abort(new StallError('The http source stalled')),
+        this.options.stallMs ?? STALL_MS
+      );
+    };
+    watch();
+    try {
+      const start = first * this.pieceLength;
+      const end = Math.min(this.length, (last + 1) * this.pieceLength) - 1;
+      const chunks = this.hls
+        ? this.hlsReader.read(this.hls, this.currentLink(), start, end, controller.signal)
+        : await this.fileChunks(first, start, end, controller.signal);
+      let buffer: Uint8Array = new Uint8Array(0);
+      for await (const value of chunks) {
+        watch();
+        this.received += value.length;
+        this.samples.push([this.now(), value.length]);
+        buffer = concat(buffer, value);
+        while (piece <= last && buffer.length >= this.pieceSize(piece)) {
+          const size = this.pieceSize(piece);
+          await this.storePiece(piece, buffer.subarray(0, size));
+          buffer = buffer.slice(size);
+          piece++;
+        }
+        if (this.downloadCap) await this.throttle(value.length);
+        if (piece > last || controller.signal.aborted) break;
+      }
+      const stalled = controller.signal.reason instanceof StallError;
+      if (piece <= last && (stalled || !controller.signal.aborted))
+        throw stalled ? controller.signal.reason : new Error('Response ended early');
+      this.retries = 0;
+    } catch (error) {
+      if (this.destroyed) return;
+      // Paused or destroyed: not a failure. A stall is, and is retried.
+      if (controller.signal.aborted && !(controller.signal.reason instanceof StallError)) return;
+      if (error instanceof LinkRefusedError) return this.fail(error, 'source_link_expired');
+      if (error instanceof ErrorWithStatus) return this.fail(error);
+      if (++this.retries > MAX_RETRIES) return this.fail(error, 'add_error');
+      logger.debug('HttpSource', `Request for pieces ${piece}-${last} failed, retrying`, error);
+      await new Promise(resolve => setTimeout(resolve, 250 * 2 ** this.retries));
+    } finally {
+      clearTimeout(stall);
+      this.requests.delete(controller);
+      for (let index = first; index <= last; index++) this.inFlight.delete(index);
+      if (!this.destroyed) this.schedule();
+    }
+  }
+
+  private pieceSize(index: number): number {
+    return Math.min(this.pieceLength, this.length - index * this.pieceLength);
+  }
+
+  private async storePiece(index: number, data: Uint8Array): Promise<void> {
+    if (this.pieces[index] === null) return;
+    const store = this.store;
+    if (!store) throw new Error('Store is not open');
+    await new Promise<void>((resolve, reject) =>
+      store.put(index, Buffer.from(data), error => (error ? reject(error) : resolve()))
+    );
+    if (this.destroyed) return;
+    this.pieces[index] = null;
+    this.bitfield.set(index);
+    this.downloaded += data.length;
+    this.emit('download', data.length);
+    this.emit('verified', index);
+    if (!this.done && this.missing() === 0) {
+      this.done = true;
+      this.emit('done');
+    }
+  }
+
+  /** The cap is the download's: each of the runs in flight gets its share. */
+  private async throttle(bytes: number): Promise<void> {
+    const share = this.downloadCap / Math.max(1, this.requests.size);
+    await new Promise(resolve => setTimeout(resolve, (bytes / share) * 1000));
+  }
+
+  private fail(error: unknown, status?: ErrorWithStatus['status']): void {
+    if (status === 'source_link_expired') this.options.onLinkRefused();
+    const failure =
+      error instanceof ErrorWithStatus
+        ? error
+        : new ErrorWithStatus(error instanceof Error ? error.message : String(error), status!);
+    logger.warn('HttpSource', `Download of ${this.name} stopped: ${failure.message}`);
+    // Emitted only to listeners: an unheard 'error' would throw out of the download loop. The
+    // listeners stay until the store has closed, after this.
+    const heard = this.listenerCount('error') > 0;
+    this.destroy({ destroyStore: false });
+    if (heard) this.emit('error', failure);
+  }
+
+  /** A plain file's bytes from `start` (from its first byte without range support). */
+  private async fileChunks(
+    first: number,
+    start: number,
+    end: number,
+    signal: AbortSignal
+  ): Promise<AsyncIterable<Uint8Array>> {
+    const response = await this.request(this.rangeSupport ? start : undefined, end, signal);
+    const offset = response.status === 206 ? contentRangeStart(response) : 0;
+    if (response.status === 206 && offset !== start)
+      throw new Error(`Range answered from byte ${offset}, not ${start}`);
+    if (response.status === 206 && contentRangeTotal(response) !== this.length)
+      throw new ErrorWithStatus('The http source changed size', 'source_changed');
+    if (response.status === 200 && this.rangeSupport) {
+      // A host that stops honouring ranges: read in order from here on.
+      this.rangeSupport = false;
+      if (first !== 0) {
+        void response.body?.cancel().catch(() => undefined);
+        throw new Error('Range request answered with the whole file');
+      }
+    }
+    return bodyChunks(response, 0, signal);
+  }
+
+  private currentLink(): HttpLink {
+    if (this.paused) throw fenced();
+    const link = this.options.link();
+    if (!link)
+      throw new ErrorWithStatus('The http source has no current link', 'source_link_expired');
+    return link;
+  }
+
+  /** One request for bytes `start`-`end` of a plain file (`start` undefined: no Range header). */
+  private async request(
+    start: number | undefined,
+    end: number,
+    signal?: AbortSignal
+  ): Promise<Response> {
+    const link = this.currentLink();
+    const headers = new Headers(link.headers);
+    if (start !== undefined) headers.set('range', `bytes=${start}-${end}`);
+    const { response } = await guardedRequest(
+      new URL(link.url),
+      headers,
+      this.requestOptions,
+      signal
+    );
+    return response;
+  }
+
+  /** Starts, turning a refused link into the code the host refreshes links on. */
+  async attach(signal?: AbortSignal): Promise<this> {
+    try {
+      return await this.start(signal);
+    } catch (error) {
+      if (error instanceof LinkRefusedError) {
+        this.options.onLinkRefused();
+        throw new ErrorWithStatus(error.message, 'source_link_expired');
+      }
+      throw error;
+    }
+  }
+}
+
+const concat = (a: Uint8Array, b: Uint8Array): Uint8Array => {
+  if (!a.length) return b;
+  const out = new Uint8Array(a.length + b.length);
+  out.set(a);
+  out.set(b, a.length);
+  return out;
+};
+
+const fenced = () => new ErrorWithStatus(VPN_REQUIRED_MESSAGE, 'vpn_required');

@@ -16,6 +16,9 @@ type ProviderSourceRow = Omit<
   'createdAt' | 'episodes' | 'hasVideo' | 'id' | 'movies' | 'updatedAt'
 >;
 
+/** A date no stats check reaches (year 9999). */
+const NEVER = new Date(253402214400000);
+
 /** Info hashes are case-insensitive hex; the `ih` column stores this canonical form. */
 export const normalizeInfoHash = (hash: string): string => hash.trim().toLowerCase();
 
@@ -33,9 +36,12 @@ export const providerSourceToEntity = (
     languageContext && providerSource.releaseName
       ? estimateReleaseLanguages(providerSource.releaseName, languageContext)
       : null;
+  const http = providerSource.transport === 'http';
   const row = {
     hash: providerSource.hash,
-    magnetLink: providerSource.magnetLink,
+    magnetLink: http ? '' : providerSource.magnetLink,
+    transport: http ? ('http' as const) : ('torrent' as const),
+    filename: http ? (providerSource.filename ?? null) : null,
     quality: providerSource.quality,
     size: providerSource.size,
     videoCodec: providerSource.videoCodec,
@@ -47,10 +53,12 @@ export const providerSourceToEntity = (
     // missing date as unknown, not as 56 years old.
     sourceUploadedAt:
       providerSource.uploadDate.getTime() > 0 ? providerSource.uploadDate : undefined,
-    url: providerSource.fileRef ?? null,
+    // A torrent's sealed .torrent reference, or an http source's sealed link reference.
+    url: (http ? providerSource.httpRef : providerSource.fileRef) ?? null,
     source: providerSource.provider ?? providerName ?? 'unknown',
     sourceType: providerSource.source,
-    nextStatsCheckAt: new Date(),
+    // An http source has no swarm to count; its stats check never comes due.
+    nextStatsCheckAt: http ? NEVER : new Date(),
   };
   return { ...row, streamingScore: calculateStreamingScore(row) };
 };

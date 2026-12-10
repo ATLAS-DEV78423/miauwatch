@@ -13,6 +13,7 @@ import { TORRENTIO_ID, TORRENTIO_MANIFEST } from './db/migrations';
 import { Store } from './db/store';
 import type { ResolveHost } from './http/destination';
 import { type Fetch, HttpClient } from './http/http-client';
+import { httpLink } from './normalize/http-link';
 import { Planner } from './planner/planner';
 import { AdminError, ProviderAdmin } from './providers/admin';
 import { DefinitionIndex } from './providers/cardigann/definition-index';
@@ -57,8 +58,21 @@ const searchSchema = z
       .regex(/^[a-z]{2,3}$/)
       .optional(),
     exhaustive: z.boolean().optional(),
+    acceptHttp: z.boolean().optional(),
   })
   .refine(r => r.media.kind === 'movie' || (r.season !== undefined && r.episode !== undefined));
+const httpRefSchema = z.object({ ref: z.string().min(1).max(32000) });
+const sealedLinkSchema = z.object({
+  // Only a reference sealed for an http source: a torrent's `fileRef` holds a URL with the
+  // provider's key or passkey, which must never come back in plain text.
+  kind: z.literal('http'),
+  provider: z.string(),
+  url: z.string(),
+  headers: z.record(z.string(), z.unknown()).optional(),
+  format: z.unknown().optional(),
+  mirrors: z.unknown().optional(),
+  stripPrefixUntilTsSync: z.unknown().optional(),
+});
 const fileSchema = z.object({
   hash: z.string().regex(/^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$/),
   fileRef: z.string().max(16000).optional(),
@@ -310,6 +324,27 @@ export function createSourcesService(options: SourcesServiceOptions): {
         if (!(await vpn.isProtected(signal)))
           return ctx.fail('vpn_required', 'Sources require a protected connection');
         return files.resolve(hash, fileRef, signal);
+      });
+    },
+    // The link sealed into the candidate, while its provider is still configured. Links are not
+    // re-fetched from the provider yet: one whose link expires is searched for again.
+    resolveHttp: async (input, ctx) => {
+      const parsed = httpRefSchema.safeParse(input);
+      if (!parsed.success) return ctx.fail('not_found', 'Invalid http source reference');
+      return track(async () => {
+        const signal = AbortSignal.any([ctx.signal, stopping.signal]);
+        if (!(await vpn.isProtected(signal)))
+          return ctx.fail('vpn_required', 'Sources require a protected connection');
+        let sealed: z.infer<typeof sealedLinkSchema>;
+        try {
+          sealed = sealedLinkSchema.parse(JSON.parse(codec.open(parsed.data.ref)));
+        } catch {
+          return ctx.fail('not_found', 'Invalid http source reference');
+        }
+        const provider = (await registry.providers()).find(p => p.id === sealed.provider);
+        const link = provider ? httpLink(sealed.url, sealed.headers, sealed) : null;
+        if (!link) return ctx.fail('not_found', 'The http source is no longer available');
+        return link;
       });
     },
   });

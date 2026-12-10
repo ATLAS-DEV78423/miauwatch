@@ -67,11 +67,13 @@ export class DownloadStatus {
     }
   ): StorageActivitySnapshot {
     const sourceHash = storage.contentSource?.hash;
-    const torrent = this.torrents.client.torrents.find(item =>
-      sourceHash
-        ? item.infoHash?.toLowerCase() === sourceHash.toLowerCase()
-        : item.path === storage.location
-    );
+    const torrent = this.torrents
+      .all()
+      .find(item =>
+        sourceHash
+          ? item.infoHash?.toLowerCase() === sourceHash.toLowerCase()
+          : item.path === storage.location
+      );
     // videoCompletedAt is set as soon as every claimed file verifies (see recordCompletion).
     const videoComplete =
       Boolean(storage.videoCompletedAt) || storage.localOnly || Boolean(torrent?.done);

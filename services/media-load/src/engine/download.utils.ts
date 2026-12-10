@@ -141,6 +141,9 @@ export const getContentType = (filename: string): string => {
       return 'video/webm';
     case 'm4v':
       return 'video/x-m4v';
+    case 'ts':
+    case 'm2ts':
+      return 'video/mp2t';
     default:
       return 'video/mp4'; // Default to mp4
   }

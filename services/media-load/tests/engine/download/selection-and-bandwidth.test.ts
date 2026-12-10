@@ -112,7 +112,11 @@ describe('PlaybackBandwidth', () => {
     const bandwidth = new PlaybackBandwidth(
       storageService as unknown as StorageService,
       testConfig(),
-      { client: { torrents: [torrent] }, torrentAt: () => torrent } as unknown as TorrentAttacher,
+      {
+        client: { torrents: [torrent] },
+        all: () => [torrent],
+        torrentAt: () => torrent,
+      } as unknown as TorrentAttacher,
       playback,
       selection as unknown as ClaimSelection,
       () => new Set([1])

@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import {
   detectGluetun,
   type GluetunState,
+  publicAddress,
   vpnConfigVariables,
   VpnGuard,
   type VpnGuardSettings,
@@ -279,5 +280,42 @@ test('detectGluetun is absent outside a container, whatever answers', async () =
     );
   } finally {
     await server.close();
+  }
+});
+
+test('publicAddress looks nothing up once cancelled, and handles a lookup failing after cancellation', async () => {
+  let lookups = 0;
+  const cancelled = new AbortController();
+  cancelled.abort(new Error('stopped'));
+  await assert.rejects(
+    publicAddress(
+      new URL('https://cdn.example/a'),
+      async () => {
+        lookups++;
+        throw new Error('ENOTFOUND');
+      },
+      cancelled.signal
+    ),
+    /stopped/
+  );
+  assert.equal(lookups, 0);
+
+  // Cancelled while the lookup runs: its later failure is handled, not left unhandled.
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const running = new AbortController();
+    const pending = publicAddress(
+      new URL('https://cdn.example/a'),
+      () => new Promise((_, reject) => setTimeout(() => reject(new Error('ENOTFOUND')), 10)),
+      running.signal
+    );
+    running.abort(new Error('stopped'));
+    await assert.rejects(pending, /stopped/);
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
   }
 });

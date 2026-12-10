@@ -169,6 +169,27 @@ describe('ContentSourceRepository', () => {
     expect(queued.map(source => source.id)).toEqual([shared.id]);
   });
 
+  it('never queues an http source for metadata: it has no .torrent to fetch', async () => {
+    const { repository, factory } = await setupTest();
+    const movie = await factory.createTestMovie();
+    const [http, torrent] = await repository.upsertForMovie(movie.id, [
+      sourceInput({
+        hash: '0000000000000000000000000000000000000002',
+        magnetLink: '',
+        transport: 'http',
+        filename: 'a.mp4',
+        url: 'sealed',
+        quality: Quality.FHD,
+      }),
+      sourceInput({ quality: Quality.HD }),
+    ]);
+
+    const queued = await repository.getNextSourcesToProcess(10);
+
+    expect(queued.map(source => source.id)).toEqual([torrent.id]);
+    expect(http.transport).toBe('http');
+  });
+
   it('shares one source between a movie and an episode', async () => {
     const { database, repository, factory, countSources } = await setupTest();
     const movie = await factory.createTestMovie();

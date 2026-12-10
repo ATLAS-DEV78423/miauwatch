@@ -2,6 +2,7 @@ import { access, constants, mkdir } from 'fs/promises';
 
 import { logger } from '../../lib/logger';
 import type { StorageService } from '../../storage/storage.service';
+import { isHttpSource } from '../../storage/types';
 import type { EngineConfig } from '../engine-config';
 import type { ClaimSelection } from './claim-selection';
 import type { CompletionTracker } from './completion-tracker';
@@ -178,6 +179,11 @@ export class EngineStartup {
       !current.contentSource ||
       this.seeding.seedDeadline(current.videoCompletedAt) <= Date.now()
     ) {
+      return;
+    }
+    // An http source has no swarm to seed to: nothing to attach, but its window still ends.
+    if (isHttpSource(current.contentSource)) {
+      this.seeding.scheduleSeedExpiry(current);
       return;
     }
     const torrent = await this.torrents.addTorrentWithLock(current.contentSource, current);

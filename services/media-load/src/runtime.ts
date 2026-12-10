@@ -2,6 +2,7 @@ import { join } from 'node:path';
 
 import type {
   EncryptedStorageLayout,
+  HttpLink,
   ImportedSource,
   PiecesUpdate,
   SourceDescriptor,
@@ -171,7 +172,14 @@ export class MediaLoadRuntime {
       const downloads = new DownloadService(storage, config, dhtBootstrap, {
         networkAllowed: this.networkAllowed(),
       });
-      const transfers = new TransferStats(downloads.client, database.getTransferRepository());
+      const transfers = new TransferStats(
+        {
+          get torrents() {
+            return downloads.allTorrents();
+          },
+        },
+        database.getTransferRepository()
+      );
       transfers.start();
       const remux = new RemuxService({
         repository: database.getRemuxRepository(),
@@ -221,7 +229,16 @@ export class MediaLoadRuntime {
       magnetLink: descriptor.magnetLink,
       size: descriptor.size || 0,
       ...(descriptor.file ? { file: Buffer.from(descriptor.file, 'base64') } : {}),
+      ...(descriptor.transport === 'http'
+        ? { transport: 'http' as const, filename: descriptor.filename || 'video' }
+        : {}),
     });
+  }
+
+  /** @throws ErrorWithStatus `unknown_source` when the host has not sent the descriptor. */
+  async putLink(sourceId: number, link: HttpLink): Promise<void> {
+    await this.source(sourceId);
+    this.running.downloads.putLink(sourceId, link);
   }
 
   /** @throws ErrorWithStatus `unknown_source` when the host has not sent the descriptor. */

@@ -56,10 +56,14 @@ const SOURCE_TYPES: Source[] = [
   Source.DCP,
 ];
 
+/** How a source's bytes are fetched. */
+export type SourceTransport = 'http' | 'torrent';
+
 /**
- * Where content can be fetched from, as reported by a content provider. Today every
- * source is a torrent identified by its (lowercase) info hash; other kinds of source
- * (for example a link to a streaming service) can be added here later.
+ * Where content can be fetched from, as reported by a content provider. A torrent is identified
+ * by its (lowercase) info hash. An http source is one file at a link the sources service
+ * resolves from `url` (a sealed reference, never the link itself, which expires); its `hash` is
+ * a key the sources service derives from the provider, file name and size.
  * Movies and episodes reference it through MovieSource and EpisodeSource.
  */
 @Entity('content_source')
@@ -109,7 +113,24 @@ export class ContentSource {
         value ? ContentSource.encryptionService.decryptString(value) : undefined,
     },
   })
-  url?: string | null; // Opaque sources-service file reference, if available
+  url?: string | null; // Opaque sources-service reference: a torrent's file, an http source's link
+
+  @Column({ type: 'varchar', default: 'torrent' })
+  transport: SourceTransport;
+
+  /** Http sources: the name of the file the source is (a torrent's come from its file list). */
+  @Column({
+    nullable: true,
+    name: 'fn',
+    type: 'text',
+    transformer: {
+      to: (value?: string | null) =>
+        value ? ContentSource.encryptionService.encryptString(value) : null,
+      from: (value?: string) =>
+        value ? ContentSource.encryptionService.decryptString(value) : undefined,
+    },
+  })
+  filename?: string | null;
 
   // URI link to the source, if available
   @Column({

@@ -1,3 +1,4 @@
+import type { HttpLink } from '@miauwatch/service-contracts';
 import type { TrackerMetadata } from '@miauwatch/source-metadata-extractor';
 
 import type { HttpClient } from '../http/http-client';
@@ -50,6 +51,11 @@ export interface RawResult {
   hash?: string;
   magnet?: string;
   torrentUrl?: string;
+  /**
+   * A direct link to the file, for http sources (no torrent): fetched with `headers`, which the
+   * host may require (a Referer, a cookie). A result with a link names its file in `files[0]`.
+   */
+  link?: HttpLink;
   /** A page to resolve a download link from, for providers whose rows lack one. */
   detailsUrl?: string;
   size?: number;

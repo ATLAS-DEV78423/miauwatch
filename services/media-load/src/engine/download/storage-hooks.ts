@@ -71,9 +71,9 @@ export class StorageHooks {
       return;
     }
 
-    const torrent = await this.torrents.client.get(hash);
+    const torrent = this.torrents.get(hash);
     if (torrent) {
-      await Promise.resolve(this.torrents.client.remove(torrent, { destroyStore: true }));
+      await this.torrents.remove(torrent, { destroyStore: true });
       logger.info('DownloadService', `Removed torrent for deleted storage: ${storage.location}`);
     }
     await rm(storage.location, { recursive: true, force: true });

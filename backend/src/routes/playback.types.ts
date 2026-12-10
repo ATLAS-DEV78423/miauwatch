@@ -45,6 +45,8 @@ export const playbackPreferencesSchema = z
     /** Prefer another source over converting this one's audio (a TV playing files natively). */
     avoidAudioConversion: z.boolean().optional(),
     playsRemux: z.boolean().optional(),
+    /** Plays an MPEG-TS file as it is (the TV); browsers get it converted to MP4. */
+    nativeMpegTs: z.boolean().optional(),
     /** Highest average bitrate (kbit/s) the client's connection sustains. */
     maxBitrateKbps: z.number().int().min(500).max(1_000_000).optional(),
   })

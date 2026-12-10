@@ -1,10 +1,12 @@
 import type {
   ClaimRequest,
+  HttpLink,
   PlaybackHealth,
   StorageActivity,
   WarmupRangeProgress,
   WarmupResult,
 } from '@miauwatch/service-contracts';
+import type { Torrent } from 'webtorrent';
 import type WebTorrent from 'webtorrent';
 
 import type { StorageService } from '../storage/storage.service';
@@ -27,7 +29,7 @@ import { PlaybackBandwidth } from './download/playback-bandwidth';
 import { PlaybackState } from './download/playback-state';
 import { SeedScheduler } from './download/seed-scheduler';
 import { StorageHooks } from './download/storage-hooks';
-import { TorrentAttacher } from './download/torrent-attacher';
+import { TorrentAttacher, type TorrentAttacherOptions } from './download/torrent-attacher';
 import type {
   DownloadProgress,
   EngineStatus,
@@ -79,11 +81,15 @@ export class DownloadService {
     config: EngineConfig,
     /** DHT bootstrap nodes (`ip:port`); see `resolveDhtBootstrap`. Default: the DHT's own. */
     dhtBootstrap?: string[],
-    { networkAllowed = true }: { networkAllowed?: boolean } = {}
+    {
+      networkAllowed = true,
+      http,
+    }: { networkAllowed?: boolean; http?: TorrentAttacherOptions['http'] } = {}
   ) {
     this.torrents = new TorrentAttacher(config, {
       dhtBootstrap,
       networkAllowed,
+      http,
       streamStats: () => ({
         activeStreams: this.playback.streamCount,
         activeSources: this.playback.activeSourceIds().length,
@@ -263,6 +269,16 @@ export class DownloadService {
   }
 
   // Sources and torrents
+
+  /** Every attached download, torrents and http sources (see `TorrentAttacher.all`). */
+  allTorrents(): Torrent[] {
+    return this.torrents.all();
+  }
+
+  /** An http source's current link (see `TorrentAttacher.putLink`). */
+  putLink(sourceId: number, link: HttpLink): void {
+    this.torrents.putLink(sourceId, link);
+  }
 
   generateLink(hash: string, trackers: string[], name = ''): string {
     return this.torrents.generateLink(hash, trackers, name);

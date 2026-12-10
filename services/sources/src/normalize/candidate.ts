@@ -14,6 +14,7 @@ import {
 import { type AnimeMatch, episodeAliases, matchAnimeRelease } from '../anime/release';
 import type { AnimeContext } from '../anime/resolver';
 import type { Provider, ProviderQuery, RawResult } from '../providers/types';
+import { httpSourceHash } from './http-link';
 import { buildMagnet, magnetHash, normalizeHash } from './magnet';
 const normalized = (s: string) =>
   s
@@ -33,7 +34,11 @@ export function toCandidate(
   seal: (value: string) => string,
   anime?: AnimeContext | null
 ): SourceCandidate | null {
-  const hash = normalizeHash(raw.hash ?? '') ?? magnetHash(raw.magnet);
+  // An http source is keyed by its file; it is offered only to callers that can play one.
+  if (raw.link && !request.acceptHttp) return null;
+  const filename = raw.link ? (raw.files?.[0] ?? raw.title) : undefined;
+  // An http source's key names its episode too, which is known further down.
+  let hash = raw.link ? 'http' : (normalizeHash(raw.hash ?? '') ?? magnetHash(raw.magnet));
   if (!hash) return null;
   // Mixed sites (Nyaa) also list music, books and software under the same names.
   if (raw.category && /^(?:audio|books|pc|console|xxx)\b/i.test(raw.category)) return null;
@@ -184,9 +189,23 @@ export function toCandidate(
       ? [...new Set([...anime.titles, ...(anime.seasonTitles ?? [])])]
       : [];
   const date = new Date(raw.date ?? 0);
+  if (raw.link)
+    hash = httpSourceHash(provider.id, filename!, Math.max(0, Number(raw.size) || 0), raw.link, {
+      tmdbId: request.media.tmdbId,
+      season: finalSeason,
+      episode: finalEpisode,
+    });
   return {
     hash,
-    magnetLink: buildMagnet(hash, raw.title, raw.magnet),
+    magnetLink: raw.link ? '' : buildMagnet(hash, raw.title, raw.magnet),
+    ...(raw.link
+      ? {
+          transport: 'http' as const,
+          filename,
+          // `kind` keeps it apart from a torrent's sealed `fileRef`, which `resolveHttp` refuses.
+          httpRef: seal(JSON.stringify({ kind: 'http', provider: provider.id, ...raw.link })),
+        }
+      : {}),
     releaseName: raw.title,
     size: Math.max(0, Number(raw.size) || 0),
     broadcasters: Math.max(0, Number(raw.seeders) || 0),
@@ -246,12 +265,17 @@ function namesOfSpecial(anime: AnimeContext | null | undefined): SpecialNames | 
 
 export function mergeCandidate(first: SourceCandidate, next: SourceCandidate): SourceCandidate {
   const ranks = { low: 0, medium: 1, high: 2 };
-  const magnet = new URL(first.magnetLink);
-  for (const tracker of new URL(next.magnetLink).searchParams.getAll('tr'))
-    magnet.searchParams.append('tr', tracker);
+  // Http sources have no magnet: the first one's link stands.
+  let magnetLink = first.magnetLink;
+  if (first.magnetLink && next.magnetLink) {
+    const magnet = new URL(first.magnetLink);
+    for (const tracker of new URL(next.magnetLink).searchParams.getAll('tr'))
+      magnet.searchParams.append('tr', tracker);
+    magnetLink = buildMagnet(first.hash, first.releaseName, magnet.href);
+  }
   return {
     ...first,
-    magnetLink: buildMagnet(first.hash, first.releaseName, magnet.href),
+    magnetLink,
     matchedBy: ranks[next.accuracy] > ranks[first.accuracy] ? next.matchedBy : first.matchedBy,
     broadcasters: Math.max(first.broadcasters, next.broadcasters),
     watchers: Math.max(first.watchers, next.watchers),

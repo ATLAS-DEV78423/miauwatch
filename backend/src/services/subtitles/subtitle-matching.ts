@@ -5,7 +5,7 @@ function releaseTokens(name: string): Set<string> {
       .split(/[\\/]/)
       .pop()!
       .toLowerCase()
-      .replace(/\.(?:mkv|mp4|avi|mov|wmv|flv|webm|m4v|srt|vtt|ass|ssa|sub)$/i, '')
+      .replace(/\.(?:mkv|mp4|avi|mov|wmv|flv|webm|m4v|ts|m2ts|srt|vtt|ass|ssa|sub)$/i, '')
       .replace(/web[ ._-]?dl/g, 'webdl')
       .replace(/blu[ ._-]?ray/g, 'bluray')
       .split(/[^\p{L}\p{N}]+/u)
