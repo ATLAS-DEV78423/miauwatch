@@ -29,6 +29,9 @@ const HEAD_BYTES = 4096;
 const LAYOUT_CONCURRENCY = 16;
 const TS_PACKET = 188;
 const TS_SYNC = 0x47;
+/** Subtitle renditions kept, and the backend sidecar cap on one rendition's length. */
+const MAX_RENDITIONS = 10;
+const MAX_RENDITION_LENGTH = 2 * 1024 * 1024;
 /** Layouts kept per playlist URL, so attaching the same link again does not ask every segment. */
 const LAYOUT_CACHE = 32;
 
@@ -44,9 +47,20 @@ export interface HlsSegment {
   offset: number;
 }
 
+/** One learned subtitle rendition: a WebVTT sidecar file of concatenated `segments`. */
+export interface HlsSubtitleFile {
+  /** `<videoStem>.<lang>[.sdh][.forced].vtt` — the backend's sidecar naming contract. */
+  name: string;
+  language?: string;
+  segments: HlsSegment[];
+  length: number;
+}
+
 export interface HlsLayout {
   segments: HlsSegment[];
   length: number;
+  /** Subtitle renditions learned from the master playlist; empty for a direct media playlist. */
+  subtitles: HlsSubtitleFile[];
 }
 
 interface PlaylistEntry {
@@ -184,37 +198,112 @@ export class HlsReader {
 
   /**
    * The stream's layout: its playlist (through a master playlist) and every segment's size.
+   * `videoStem` names any subtitle sidecars learned from the master playlist. A rendition that
+   * fails transiently is dropped for this call but left uncached, so the next attach retries it;
+   * a policy refusal (live, encrypted, MAP, over the size cap, no reported length) is cached.
    * @throws ErrorWithStatus `add_error` when the stream can't be one TS file.
+   * @throws LinkRefusedError when the host refuses the link, subtitle playlists included.
    */
-  async layout(link: HttpLink, signal?: AbortSignal): Promise<HlsLayout> {
+  async layout(link: HttpLink, videoStem: string, signal?: AbortSignal): Promise<HlsLayout> {
     const cached = this.layouts.get(link.url);
     if (cached) return cached;
     const linkUrl = new URL(link.url);
     let playlist = await this.playlist(linkUrl, link, signal);
-    if (playlist.parsed.kind === 'master')
+    let renditions: HlsSubtitleRendition[] = [];
+    if (playlist.parsed.kind === 'master') {
+      renditions = playlist.parsed.subtitles;
       playlist = await this.playlist(playlist.parsed.variant, link, signal);
+    }
     if (playlist.parsed.kind !== 'media')
       throw new ErrorWithStatus('The HLS variant is a master playlist', 'add_error');
     const entries = playlist.parsed.segments;
-    const sized: Array<{ skip: number; length: number }> = new Array(entries.length);
-    let next = 0;
-    const worker = async () => {
-      while (next < entries.length) {
-        const index = next++;
-        sized[index] = await this.size(entries[index]!, link, signal);
-      }
-    };
-    await Promise.all(Array.from({ length: Math.min(LAYOUT_CONCURRENCY, entries.length) }, worker));
+    const sized = await this.sizeAll(entries, link, signal);
     let offset = 0;
     const segments = entries.map((entry, index) => {
       const segment = { ...entry, ...sized[index]!, offset };
       offset += segment.length;
       return segment;
     });
-    const layout = { segments, length: offset };
-    this.layouts.set(link.url, layout);
-    if (this.layouts.size > LAYOUT_CACHE) this.layouts.delete(this.layouts.keys().next().value!);
+    const learned = await this.learnRenditions(renditions, link, videoStem, signal);
+    const layout: HlsLayout = { segments, length: offset, subtitles: learned.files };
+    if (!learned.transientFailure) {
+      this.layouts.set(link.url, layout);
+      if (this.layouts.size > LAYOUT_CACHE) this.layouts.delete(this.layouts.keys().next().value!);
+    }
     return layout;
+  }
+
+  /**
+   * The master's subtitle renditions, fail-soft per rendition: one rendition's failure drops
+   * only it. `LinkRefusedError` (expiry) and aborts propagate instead of dropping.
+   */
+  private async learnRenditions(
+    renditions: HlsSubtitleRendition[],
+    link: HttpLink,
+    videoStem: string,
+    signal?: AbortSignal
+  ): Promise<{ files: HlsSubtitleFile[]; transientFailure: boolean }> {
+    type Kept = { file: HlsSubtitleFile; isDefault: boolean };
+    const outcomes = await Promise.all(
+      renditions.map(async (rendition): Promise<Kept | 'policy' | 'transient'> => {
+        try {
+          const { parsed } = await this.playlist(new URL(rendition.uri), link, signal);
+          // ponytail: a rendition pointing at another master is dropped, like MAP renditions.
+          if (parsed.kind !== 'media') return 'policy';
+          const sized = await this.sizeAll(parsed.segments, link, signal, true);
+          let offset = 0;
+          const segments = parsed.segments.map((entry, index) => {
+            const segment = { ...entry, ...sized[index]!, offset };
+            offset += segment.length;
+            return segment;
+          });
+          if (!offset || offset > MAX_RENDITION_LENGTH) return 'policy';
+          const language = renditionLanguage(rendition);
+          return {
+            isDefault: rendition.default,
+            file: {
+              name: renditionName(videoStem, language, rendition),
+              ...(language ? { language } : {}),
+              segments,
+              length: offset,
+            },
+          };
+        } catch (error) {
+          if (error instanceof LinkRefusedError || signal?.aborted) throw error;
+          return isPolicyRefusal(error) ? 'policy' : 'transient';
+        }
+      })
+    );
+    const kept: Kept[] = [];
+    for (const outcome of outcomes) {
+      if (typeof outcome === 'string') continue;
+      const duplicate = kept.findIndex(candidate => candidate.file.name === outcome.file.name);
+      if (duplicate < 0) kept.push(outcome);
+      else if (!kept[duplicate]!.isDefault && outcome.isDefault) kept[duplicate] = outcome;
+    }
+    return {
+      files: kept.slice(0, MAX_RENDITIONS).map(candidate => candidate.file),
+      transientFailure: outcomes.some(outcome => outcome === 'transient'),
+    };
+  }
+
+  /** Segment sizes for a whole playlist, `LAYOUT_CONCURRENCY` requests at a time. */
+  private async sizeAll(
+    entries: PlaylistEntry[],
+    link: HttpLink,
+    signal?: AbortSignal,
+    vtt = false
+  ): Promise<Array<{ skip: number; length: number }>> {
+    const sized: Array<{ skip: number; length: number }> = new Array(entries.length);
+    let next = 0;
+    const worker = async () => {
+      while (next < entries.length) {
+        const index = next++;
+        sized[index] = await this.size(entries[index]!, link, signal, vtt);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(LAYOUT_CONCURRENCY, entries.length) }, worker));
+    return sized;
   }
 
   /** The bytes `start`-`end` (inclusive) of the file, segment after segment. */
@@ -280,13 +369,18 @@ export class HlsReader {
     return { parsed: parseHlsPlaylist(text + decoder.decode(), final), url: final };
   }
 
-  /** A segment's size and prefix, from its head. */
+  /**
+   * A segment's size and prefix, from its head. A VTT segment (`vtt`) is never prefix-stripped:
+   * its bytes are stored whole, so `skip` stays 0 and byte-range/length handling is shared.
+   */
   private async size(
     entry: PlaylistEntry,
     link: HttpLink,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    vtt = false
   ): Promise<{ skip: number; length: number }> {
-    if (entry.range && !link.stripPrefixUntilTsSync) return { skip: 0, length: entry.range.length };
+    const strip = !vtt && !!link.stripPrefixUntilTsSync;
+    if (entry.range && !strip) return { skip: 0, length: entry.range.length };
     const from = entry.range?.offset ?? 0;
     const headEnd = from + Math.min(HEAD_BYTES, entry.range?.length ?? HEAD_BYTES) - 1;
     const { response } = await this.segmentRequest(
@@ -301,7 +395,7 @@ export class HlsReader {
         ? contentRangeTotal(response)
         : contentLength(response);
     let skip = 0;
-    if (link.stripPrefixUntilTsSync) {
+    if (strip) {
       const head = await readHead(response, response.status === 206 ? 0 : from, signal);
       skip = tsSyncOffset(head);
       if (skip < 0) throw new ErrorWithStatus('An HLS segment holds no MPEG-TS data', 'add_error');
@@ -357,6 +451,42 @@ export function segmentAt(layout: HlsLayout, offset: number): number {
     else high = middle - 1;
   }
   return low;
+}
+
+/** The LANGUAGE token usable in a sidecar name: lowercased BCP-47-ish, else none (undetermined). */
+function renditionLanguage(rendition: HlsSubtitleRendition): string | undefined {
+  const token = rendition.language?.trim().toLowerCase().replace(/_/g, '-');
+  return token && /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/.test(token) ? token : undefined;
+}
+
+/** `<stem>.<lang>[.sdh][.forced].vtt`; SDH/CC as a NAME word marks the SDH rendition. */
+function renditionName(
+  videoStem: string,
+  language: string | undefined,
+  rendition: HlsSubtitleRendition
+): string {
+  const sdh = /\b(?:sdh|cc)\b/i.test(rendition.name ?? '');
+  const parts = [
+    videoStem.trim(),
+    language,
+    sdh ? 'sdh' : undefined,
+    rendition.forced ? 'forced' : undefined,
+  ].filter(Boolean);
+  return `${parts.join('.')}.vtt`;
+}
+
+/**
+ * A rendition refusal baked into its playlist or segment sizes (live, encrypted, MAP, no
+ * reported length, over the caps): permanent for this link, so the layout may be cached.
+ * Anything else (a dead host, a network error) is transient and must not be cached.
+ */
+function isPolicyRefusal(error: unknown): boolean {
+  return (
+    error instanceof ErrorWithStatus &&
+    /live|encrypted|fMP4|no segment|too many segments|invalid byte range|not an HLS playlist|too large|did not report its size/.test(
+      error.message
+    )
+  );
 }
 
 /** `url`'s path on a mirror origin; none when the mirror is not an http(s) origin. */
