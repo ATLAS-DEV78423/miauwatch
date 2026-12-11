@@ -412,6 +412,54 @@ it('bounds the sealed http ref against JSON escaping of headers and URL', () => 
   expect(payload.mirrors).toEqual(escaped.mirrors);
 });
 
+it('charges mirrors at their JSON-escaped size so the zero-header media term fits', () => {
+  const { seal: realSeal, open } = createSeal('unused', 'test');
+  // Bun's URL serializer preserves raw quotes in the host: 500 raw bytes seal as 984 JSON bytes.
+  const quoteMirrors = Array.from(
+    { length: 10 },
+    (_, i) => `https://${'"'.repeat(482)}m${i}.example/v`
+  );
+  const backslashHref = `https://cdn.example/?q=${'\\'.repeat(8168)}`;
+  const httpCandidate = (link: NonNullable<ReturnType<typeof httpLink>>) =>
+    toCandidate(
+      { title: 'Example Movie 2020 1080p', link, size: 1 },
+      provider,
+      'imdb',
+      { kind: 'movie' },
+      { ...movie, acceptHttp: true },
+      realSeal
+    )!;
+  const escapedMirrorBytes = (link: NonNullable<ReturnType<typeof httpLink>>) =>
+    (link.mirrors ?? []).reduce(
+      (sum, origin) => sum + Buffer.byteLength(JSON.stringify(origin)),
+      0
+    );
+  // Zero headers: href JSON-doubles to ~16k, so mirrors must fit in escaped bytes alone.
+  const bare = httpLink(backslashHref, {}, { format: 'hls', mirrors: quoteMirrors })!;
+  expect(escapedMirrorBytes(bare)).toBeLessThanOrEqual(4000);
+  expect(bare.mirrors!.length).toBeGreaterThan(0);
+  const bareCandidate = httpCandidate(bare);
+  expect(bareCandidate.httpRef!.length).toBeLessThanOrEqual(31000);
+  const barePayload = JSON.parse(open(bareCandidate.httpRef!));
+  expect(barePayload.mirrors).toEqual(bare.mirrors);
+  expect(barePayload.url).toBe(bare.url);
+  // Saturated headers on top: ingestion keeps them and the mirrors; the seal-site guard drops
+  // the headers and the escaped-media term still fits under the guard cap.
+  const saturated = httpLink(
+    backslashHref,
+    { 'x-h0': 'a'.repeat(4096), 'x-h1': 'a'.repeat(3888) },
+    { format: 'hls', mirrors: quoteMirrors }
+  )!;
+  expect(Object.keys(saturated.headers).sort()).toEqual(['x-h0', 'x-h1']);
+  expect(escapedMirrorBytes(saturated)).toBeLessThanOrEqual(4000);
+  const saturatedCandidate = httpCandidate(saturated);
+  expect(saturatedCandidate.httpRef!.length).toBeLessThanOrEqual(31000);
+  const saturatedPayload = JSON.parse(open(saturatedCandidate.httpRef!));
+  expect(saturatedPayload.headers).toEqual({});
+  expect(saturatedPayload.mirrors).toEqual(saturated.mirrors);
+  expect(saturatedPayload.url).toBe(saturated.url);
+});
+
 it('seals the torrent fileRef only when the measured sealed ref fits its cap', () => {
   const { seal: realSeal } = createSeal('unused', 'test');
   const candidate = (torrentUrl: string) =>

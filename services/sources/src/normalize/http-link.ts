@@ -69,8 +69,10 @@ export function httpLink(url: unknown, headers?: unknown, extras?: unknown): Htt
   let mirrorBytes = 0;
   for (const mirror of (Array.isArray(given.mirrors) ? given.mirrors : []).map(httpUrl)) {
     if (!mirror || mirror.origin === parsed.origin || mirrors.includes(mirror.origin)) continue;
-    const cost = Buffer.byteLength(mirror.origin);
-    if (cost > MAX_MIRROR_BYTES || mirrorBytes + cost > MAX_MIRRORS_BYTES) continue;
+    // Per-origin cap is raw; the cumulative budget is charged as sealed (JSON-escaped), like headers.
+    if (Buffer.byteLength(mirror.origin) > MAX_MIRROR_BYTES) continue;
+    const cost = Buffer.byteLength(JSON.stringify(mirror.origin));
+    if (mirrorBytes + cost > MAX_MIRRORS_BYTES) continue;
     mirrorBytes += cost;
     mirrors.push(mirror.origin);
     if (mirrors.length >= MAX_MIRRORS) break;

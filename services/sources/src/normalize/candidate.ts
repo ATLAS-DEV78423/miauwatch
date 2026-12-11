@@ -34,8 +34,8 @@ const MAX_FILE_REF = 15000;
  * Seal an http link, dropping the longest-valued header and re-sealing while the measured
  * sealed ref exceeds the guard cap. Ingestion budgets bound the normal path; this enforces the
  * invariant at the seal site regardless. Mirrors are never dropped here: with no headers left,
- * the media term alone (8192-byte href doubled by JSON escaping + 4000 mirror bytes + provider)
- * seals to ~27.5k worst case, under the guard cap.
+ * the media term at its ingestion-bounded worst (href escaped ≤16,384 + mirrors escaped ≤4,000
+ * + provider ≤318 + JSON structure) seals to ~27.8k, under the guard cap (measured 27,634).
  */
 function sealHttpRef(providerId: string, link: HttpLink, seal: (value: string) => string): string {
   const headers = { ...link.headers };
