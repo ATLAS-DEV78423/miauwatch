@@ -35,6 +35,13 @@ const embeddedCandidate = {
   provider: 'embedded',
 } as unknown as SubtitleCandidateDto;
 
+const httpCandidate = {
+  ...candidate,
+  id: 'http-1',
+  fileId: 'http-source:abc:track-1',
+  provider: 'http-source',
+} as unknown as SubtitleCandidateDto;
+
 function renderSubtitles(
   options: {
     preferredLanguage?: string;
@@ -127,6 +134,23 @@ describe('replaceLanguageCandidates', () => {
       'found-fr',
     ]);
   });
+
+  it('treats tracks from this source as non-local, like online ones', () => {
+    const fromSource = (id: string, language: string) =>
+      ({ ...httpCandidate, id, language }) as SubtitleCandidateDto;
+    const current = [fromSource('http-es', 'es'), fromSource('http-fr', 'fr')];
+    // A search of the tracks at hand keeps them; one that answered online replaces
+    // this source's tracks of its language only
+    expect(replaceLanguageCandidates(current, [local], 'es', false).map(item => item.id)).toEqual([
+      local.id,
+      'http-es',
+      'http-fr',
+    ]);
+    expect(replaceLanguageCandidates(current, [local], 'es').map(item => item.id)).toEqual([
+      local.id,
+      'http-fr',
+    ]);
+  });
 });
 
 describe('useSubtitles', () => {
@@ -190,6 +214,39 @@ describe('useSubtitles', () => {
     act(() => result.current.select(null));
     expect(result.current.selectedId).toBeNull();
     expect(readMediaSubtitles(storageKey)).toMatchObject({ selectedFileId: null, offset: 0 });
+  });
+
+  it('restores a remembered track from this source by its fileId, with its offset', async () => {
+    searchSubtitles.mockReturnValue({
+      unwrap: () =>
+        Promise.resolve({
+          configured: true,
+          available: true,
+          candidates: [embeddedCandidate, httpCandidate],
+        }),
+    });
+    saveMediaSubtitles(storageKey, {
+      language: 'it',
+      selectedFileId: httpCandidate.fileId,
+      offset: 1.5,
+    });
+    const { result } = renderSubtitles();
+    await waitFor(() => expect(result.current.selectedId).toBe('http-1'));
+    expect(result.current.offset).toBe(1.5);
+  });
+
+  it('prefers the embedded track over one from this source when auto-selecting', async () => {
+    searchSubtitles.mockReturnValue({
+      unwrap: () =>
+        Promise.resolve({
+          configured: true,
+          available: true,
+          candidates: [embeddedCandidate, httpCandidate],
+        }),
+    });
+    const { result } = renderSubtitles({ preferredLanguage: 'it', autoEnable: true });
+    await waitFor(() => expect(result.current.selectedId).toBe('embedded-1'));
+    expect(readMediaSubtitles(storageKey)).toBeNull();
   });
 
   it('starts an auto-selected track that is not the remembered one at no offset', async () => {
