@@ -78,8 +78,8 @@ const SUBTITLED_LINK: HttpLink = {
   ],
   skip: { intro: { start: 10, end: 100 }, credits: { start: 5000, end: 5400 } },
 };
-// Per-track headers are not counted in http-link's 8192-char subtitle URL budget, so ten
-// header-heavy tracks seal far past the 32000-char httpRef cap.
+// Ten header-heavy tracks (per-track headers are outside the per-track URL cap) seal far past
+// the 32000-char httpRef cap, so the seal site must trim tracks from the end.
 const OVERSIZED_STREAM = {
   name: 'Example [HTTP]',
   title: 'Example.Movie.2020.2160p.WEB-DL\n💾 2.5 GB',
@@ -406,7 +406,7 @@ it('drops bad subtitle tracks individually and never the link', () => {
   });
 });
 
-it('caps subtitle tracks at 10, dedupes by language/label/pathname, and enforces a cumulative URL budget', () => {
+it('caps subtitle tracks at 10 and dedupes by language/label/pathname, with no cumulative URL budget', () => {
   const many = Array.from({ length: 12 }, (_, i) => ({
     language: 'en',
     label: `Track ${i}`,
@@ -429,12 +429,13 @@ it('caps subtitle tracks at 10, dedupes by language/label/pathname, and enforces
   )!;
   expect(dup.subtitles).toHaveLength(2);
 
-  // Each URL is 2027 chars; the 8192-char cumulative budget admits four.
+  // Each URL is 2027 chars, so six tracks total >8192 chars; per-track cap (8192) is the only
+  // URL budget at ingestion — the seal site trims to the sealed ref's actual fit.
   const big = Array.from({ length: 6 }, (_, i) => ({
     url: `https://subs.example/${'a'.repeat(2000)}-${i}.vtt`,
   }));
   const budgeted = httpLink('https://cdn.example/movie.mkv', {}, { subtitles: big })!;
-  expect(budgeted.subtitles).toHaveLength(4);
+  expect(budgeted.subtitles).toHaveLength(6);
   expect(budgeted.subtitles!.every(t => t.url.includes('subs.example'))).toBe(true);
 });
 
@@ -722,10 +723,10 @@ it('seals subtitle tracks and skip into the httpRef, unreadable and within the c
   });
 });
 
-it('drops subtitles, never the media link, when the sealed ref would exceed the cap', () => {
+it('drops trailing subtitles, never the media link, until the sealed ref fits the cap', () => {
   const { seal: realSeal, open } = createSeal('unused', 'test');
   const raw = streamToResult(OVERSIZED_STREAM, 'tt0000001', 'movie')!;
-  // Ingestion kept all ten tracks: their headers are outside the subtitle URL budget.
+  // Ingestion kept all ten tracks: their headers are outside the per-track URL cap.
   expect(raw.link!.subtitles).toHaveLength(10);
   const candidate = toCandidate(
     raw,
@@ -736,18 +737,23 @@ it('drops subtitles, never the media link, when the sealed ref would exceed the 
     realSeal
   )!;
   expect(candidate).not.toBeNull();
-  expect(candidate.httpRef!.length).toBeLessThanOrEqual(32000);
+  expect(candidate.httpRef!.length).toBeLessThanOrEqual(31000);
   expect(candidate.httpRef).not.toContain('subs.example');
-  expect(JSON.parse(open(candidate.httpRef!))).toEqual({
-    kind: 'http',
-    provider: 'stremio-files',
-    url: OVERSIZED_STREAM.url,
-    headers: {},
-    skip: { intro: { start: 0, end: 90 } },
-  });
+  const sealed = JSON.parse(open(candidate.httpRef!));
+  expect(sealed.kind).toBe('http');
+  expect(sealed.provider).toBe('stremio-files');
+  expect(sealed.url).toBe(OVERSIZED_STREAM.url);
+  expect(sealed.headers).toEqual({});
+  expect(sealed.skip).toEqual({ intro: { start: 0, end: 90 } });
+  // Earliest tracks survive as a prefix; later ones dropped last-first. Exactly three fit
+  // (deterministic: sealed length depends only on plaintext byte length).
+  expect(sealed.subtitles.length).toBe(3);
+  expect(sealed.subtitles.map((t: { label: string }) => t.label)).toEqual(
+    sealed.subtitles.map((_: unknown, i: number) => `Track ${i}`)
+  );
 });
 
-it('resolves subtitles and skip through search, and an oversized set without subtitles', async () => {
+it('resolves subtitles and skip through search, and an oversized set with surviving tracks', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'sources-http-subs-'));
   dirs.push(dataDir);
   const created = createSourcesService({
@@ -785,10 +791,15 @@ it('resolves subtitles and skip through search, and an oversized set without sub
   }
   // The sealed schema must not strip the new fields on the way back out.
   expect(await client.resolveHttp({ ref: subtitled.httpRef! })).toEqual(SUBTITLED_LINK);
-  // Oversized subtitles dropped at sealing; media and skip intact, resolve still succeeds.
-  expect(await client.resolveHttp({ ref: oversized.httpRef! })).toEqual({
-    url: OVERSIZED_STREAM.url,
-    headers: {},
-    skip: { intro: { start: 0, end: 90 } },
-  });
+  // Oversized subtitles trimmed at sealing (last-first); media and skip intact, earliest
+  // tracks survive, resolve still succeeds within the ref cap.
+  expect(oversized.httpRef!.length).toBeLessThanOrEqual(32000);
+  const resolved = await client.resolveHttp({ ref: oversized.httpRef! });
+  expect(resolved.url).toBe(OVERSIZED_STREAM.url);
+  expect(resolved.headers).toEqual({});
+  expect(resolved.skip).toEqual({ intro: { start: 0, end: 90 } });
+  expect(resolved.subtitles!.length).toBe(3);
+  expect(resolved.subtitles!.map(t => t.label)).toEqual(
+    resolved.subtitles!.map((_, i) => `Track ${i}`)
+  );
 });

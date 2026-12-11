@@ -29,8 +29,6 @@ const MAX_MIRRORS = 10;
 const MAX_MIRROR_BYTES = 512;
 const MAX_MIRRORS_BYTES = 4000;
 const MAX_SUBTITLES = 10;
-/** Cumulative subtitle URL chars kept in a sealed ref (its hard cap is 32 000). */
-const MAX_SUBTITLE_URLS = 8192;
 const MAX_INTRO_SECONDS = 600;
 const LANGUAGE = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/;
 const MAX_TEXT = 128;
@@ -121,13 +119,13 @@ function cleanLanguage(value: unknown): string | undefined {
 /**
  * Provider subtitle tracks, sanitized fail-soft per track: http(s) URL without credentials,
  * a WebVTT/SRT format (declared, else from the pathname extension), capped and deduped by
- * (language, label, pathname) within a cumulative URL budget. Bad entries drop alone.
+ * (language, label, pathname). No cumulative URL budget: the seal site (candidate.ts) trims
+ * trailing tracks to the sealed ref's measured fit. Bad entries drop alone.
  */
 function cleanSubtitles(value: unknown): HttpSubtitle[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const out: HttpSubtitle[] = [];
   const seen = new Set<string>();
-  let urlChars = 0;
   for (const entry of value) {
     if (out.length >= MAX_SUBTITLES) break;
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
@@ -139,9 +137,8 @@ function cleanSubtitles(value: unknown): HttpSubtitle[] | undefined {
     const language = cleanLanguage(track.language);
     const label = cleanText(track.label);
     const key = `${language ?? ''}\0${label ?? ''}\0${url.pathname}`;
-    if (seen.has(key) || urlChars + url.href.length > MAX_SUBTITLE_URLS) continue;
+    if (seen.has(key)) continue;
     seen.add(key);
-    urlChars += url.href.length;
     const id = cleanText(track.id);
     const headers = cleanHeaders(track.headers);
     out.push({
