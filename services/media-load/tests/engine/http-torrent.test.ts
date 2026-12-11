@@ -6,6 +6,7 @@ import type { HttpLink } from '@miauwatch/service-contracts';
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 
 import EncryptedChunkStore from '../../src/chunk-stores/encrypted-chunk-store/encrypted-chunk-store';
+import type { HlsLayout, HlsReader } from '../../src/engine/download/hls-source';
 import {
   HTTP_PIECE_LENGTH,
   HttpTorrent,
@@ -96,10 +97,10 @@ function torrent(link: HttpLink | undefined, extra: Partial<HttpTorrentOptions> 
       refused.push(1);
       current = undefined;
     },
-    openStore: (pieceLength, length) =>
+    openStore: (pieceLength, length, files) =>
       (store.value = new EncryptedChunkStore(pieceLength, {
         path: dir,
-        files: [{ path: 'Episode 01.mp4', length, offset: 0 }],
+        files,
         length,
         encryptionKey: 'test-key',
         encryptionVersion: 2,
@@ -304,5 +305,218 @@ describe('HttpTorrent', () => {
     stall = false;
     await done;
     expect(download.progress).toBe(1);
+  });
+});
+
+/** CP2.1: HLS multi-file layout in the one piece space (fake reader — no fetch in start). */
+describe('HttpTorrent HLS multi-file layout', () => {
+  const seg = (length: number) => ({
+    url: new URL('https://cdn.example/seg.ts'),
+    skip: 0,
+    length,
+    offset: 0,
+  });
+  const fakeHls = (layout: HlsLayout): HlsReader =>
+    ({
+      layout: async () => layout,
+      read: async function* () {
+        throw new Error('segment reads are CP2.2');
+      },
+    }) as unknown as HlsReader;
+
+  function hlsDownload(options: {
+    videoLength: number;
+    subtitles?: Array<{ name: string; length: number }>;
+    size?: number;
+    bitfield?: Uint8Array;
+  }) {
+    const layout: HlsLayout = {
+      segments: [seg(options.videoLength)],
+      length: options.videoLength,
+      subtitles: (options.subtitles ?? []).map(subtitle => ({
+        name: subtitle.name,
+        segments: [seg(subtitle.length)],
+        length: subtitle.length,
+      })),
+    };
+    const opened: Array<{
+      pieceLength: number;
+      length: number;
+      files: Array<{ path: string; length: number; offset: number }>;
+    }> = [];
+    const download = new HttpTorrent({
+      hash: 'C'.repeat(40),
+      filename: 'Episode 01.ts',
+      size: options.size ?? options.videoLength,
+      path: dir,
+      allowInternal: true,
+      link: () => ({ url: 'https://cdn.example/master.m3u8', headers: {}, format: 'hls' }),
+      onLinkRefused: () => undefined,
+      hls: fakeHls(layout),
+      ...(options.bitfield ? { bitfield: options.bitfield } : {}),
+      openStore: (pieceLength, length, files) => {
+        opened.push({ pieceLength, length, files });
+        return new EncryptedChunkStore(pieceLength, {
+          path: dir,
+          files,
+          length,
+          encryptionKey: 'test-key',
+          encryptionVersion: 2,
+          filenameSalt: 'a'.repeat(64),
+          contentSalt: 'b'.repeat(64),
+        });
+      },
+    });
+    return { download, opened };
+  }
+
+  /** Selections recorded while paused (private in TS, plain at runtime). */
+  const selectionsOf = (download: HttpTorrent) =>
+    (
+      download as unknown as {
+        selections: Array<{ from: number; to: number; priority: number }>;
+      }
+    ).selections;
+
+  it('appends learned sidecars after the video at cumulative offsets', async () => {
+    const P = HTTP_PIECE_LENGTH;
+    const video = 2 * P + 100;
+    const { download, opened } = hlsDownload({
+      videoLength: video,
+      subtitles: [
+        { name: 'Episode 01.en.vtt', length: P },
+        { name: 'Episode 01.es.vtt', length: 50 },
+      ],
+    });
+    await download.attach();
+    const total = video + P + 50;
+    expect(download.length).toBe(total);
+    expect(download.pieces).toHaveLength(4);
+    expect(
+      download.files.map(({ path, name, length, offset }) => ({ path, name, length, offset }))
+    ).toEqual([
+      { path: 'Episode 01.ts', name: 'Episode 01.ts', length: video, offset: 0 },
+      { path: 'Episode 01.en.vtt', name: 'Episode 01.en.vtt', length: P, offset: video },
+      { path: 'Episode 01.es.vtt', name: 'Episode 01.es.vtt', length: 50, offset: video + P },
+    ]);
+    expect(opened).toEqual([
+      {
+        pieceLength: P,
+        length: total,
+        files: [
+          { path: 'Episode 01.ts', length: video, offset: 0 },
+          { path: 'Episode 01.en.vtt', length: P, offset: video },
+          { path: 'Episode 01.es.vtt', length: 50, offset: video + P },
+        ],
+      },
+    ]);
+    download.destroy();
+  });
+
+  it('selects only each file overlapping piece range', async () => {
+    const P = HTTP_PIECE_LENGTH;
+    const video = 2 * P + 100;
+    const { download } = hlsDownload({
+      videoLength: video,
+      subtitles: [
+        { name: 'Episode 01.en.vtt', length: P },
+        { name: 'Episode 01.es.vtt', length: 50 },
+      ],
+    });
+    await download.attach();
+    download.pause();
+    download.files[2]!.select();
+    expect(selectionsOf(download).map(({ from, to }) => ({ from, to }))).toEqual([
+      { from: 3, to: 3 },
+    ]);
+    download.files[2]!.deselect();
+    expect(selectionsOf(download)).toEqual([]);
+    download.files[0]!.select(1);
+    download.files[1]!.select(2);
+    expect(
+      selectionsOf(download)
+        .map(({ from, to, priority }) => ({ from, to, priority }))
+        .sort((a, b) => b.priority - a.priority)
+    ).toEqual([
+      { from: 2, to: 3, priority: 2 },
+      { from: 0, to: 2, priority: 1 },
+    ]);
+    download.destroy();
+  });
+
+  it('compares the provider size to the video length only', async () => {
+    const P = HTTP_PIECE_LENGTH;
+    const video = 2 * P + 100;
+    const subtitles = [
+      { name: 'Episode 01.en.vtt', length: P },
+      { name: 'Episode 01.es.vtt', length: 50 },
+    ];
+    // Provider size covering the summed length (video + sidecars) is not the video's size.
+    const wrong = hlsDownload({ videoLength: video, subtitles, size: video + P + 50 });
+    const error = await wrong.download.attach().catch(error => error);
+    expect(error.status).toBe('source_changed');
+    // Provider size == video length attaches despite the summed length differing (test above
+    // also pins this via the default size).
+    const right = hlsDownload({ videoLength: video, subtitles });
+    await right.download.attach();
+    expect(right.download.length).toBe(video + P + 50);
+    right.download.destroy();
+  });
+
+  it('preserves the bitfield prefix when sidecars grow the piece count across a byte', async () => {
+    const P = HTTP_PIECE_LENGTH;
+    const held = new PieceBitfield(8);
+    held.set(0);
+    held.set(7);
+    const { download } = hlsDownload({
+      videoLength: 8 * P,
+      subtitles: [{ name: 'Episode 01.en.vtt', length: 100 }],
+      bitfield: held.buffer,
+    });
+    await download.attach();
+    expect(download.pieces).toHaveLength(9);
+    expect([0, 7, 8].map(index => download.bitfield.get(index))).toEqual([true, true, false]);
+    expect(download.pieces[0]).toBeNull();
+    expect(download.pieces[7]).toBeNull();
+    expect(download.pieces[8]).not.toBeNull();
+    download.destroy();
+  });
+
+  it('copies the overlapping prefix of a bitfield whose length differs', () => {
+    const held = new PieceBitfield(3);
+    held.set(0);
+    held.set(2);
+    const grown = new PieceBitfield(11, held.buffer);
+    expect([0, 1, 2, 10].map(index => grown.get(index))).toEqual([true, false, true, false]);
+    const wide = new PieceBitfield(11);
+    wide.set(0);
+    wide.set(2);
+    wide.set(10);
+    const shrunk = new PieceBitfield(3, wide.buffer);
+    expect([0, 1, 2].map(index => shrunk.get(index))).toEqual([true, false, true]);
+  });
+
+  it('lays out ten sidecars at cumulative offsets', async () => {
+    const P = HTTP_PIECE_LENGTH;
+    const video = 2 * P + 100;
+    const languages = ['en', 'es', 'fr', 'de', 'it', 'pt', 'nl', 'sv', 'no', 'da'];
+    const { download, opened } = hlsDownload({
+      videoLength: video,
+      subtitles: languages.map(language => ({
+        name: `Episode 01.${language}.vtt`,
+        length: 100,
+      })),
+    });
+    await download.attach();
+    expect(download.files).toHaveLength(11);
+    expect(download.files.map(file => file.offset)).toEqual([
+      0,
+      ...languages.map((_, index) => video + index * 100),
+    ]);
+    expect(download.length).toBe(video + 10 * 100);
+    expect(download.pieces).toHaveLength(3);
+    expect(opened[0]!.files).toHaveLength(11);
+    expect(opened[0]!.length).toBe(download.length);
+    download.destroy();
   });
 });

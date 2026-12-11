@@ -887,10 +887,10 @@ describe('HttpTorrent on an HLS link', () => {
               stripPrefixUntilTsSync: true,
             },
       onLinkRefused: () => (refused = true),
-      openStore: (pieceLength, length) =>
+      openStore: (pieceLength, length, files) =>
         new EncryptedChunkStore(pieceLength, {
           path: dir,
-          files: [{ path: 'Episode 01.ts', length, offset: 0 }],
+          files,
           length,
           encryptionKey: 'test-key',
           encryptionVersion: 2,
