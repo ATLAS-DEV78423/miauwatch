@@ -2,14 +2,18 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, open, rename, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
+import type { HttpSubtitle } from '@miauwatch/service-contracts';
 import { logger } from '@logger';
 import parseTorrent from 'parse-torrent';
 
+import type { ContentSource } from '@entities/content-source.entity';
 import type { ConfigService } from '@mytypes/configuration';
 import type { PlaybackSessionService } from '@services/playback/playback-session.service';
 import type { StreamService } from '@services/playback/stream.service';
 import type { RequestService } from '@services/request/request.service';
+import { isHttpSource } from '@services/source/source-transport';
 import { isVideoFile } from '@services/source/video-files';
+import type { SourcesClientService } from '@services/sources-client/sources-client.service';
 
 import type {
   ExtractedFont,
@@ -45,7 +49,7 @@ export interface SubtitleFontInfo {
 
 export interface SubtitleCandidate {
   id: string;
-  provider: 'embedded' | 'opensubtitles' | 'torrent';
+  provider: 'embedded' | 'http-source' | 'opensubtitles' | 'torrent';
   fileId: number | string;
   language: string;
   languageLabel: string;
@@ -100,6 +104,8 @@ interface CandidateRecord {
   playableKey: string;
   expiresAt: number;
   local?: SourceSubtitle;
+  /** Resolved http-source track (secrets included) for the guarded fetch in CP2.2; never sent to clients. */
+  external?: HttpSubtitle;
 }
 
 function makeCandidateId(
@@ -141,6 +147,8 @@ export interface SubtitlesServiceOptions {
   playbackSessionService: PlaybackSessionService;
   streamService: StreamService;
   sourceSubtitles: SourceSubtitlesService;
+  /** Resolves http sources' sealed links; absent in constructions predating http subtitles. */
+  sourcesClient?: SourcesClientService;
 }
 
 /** OpenSubtitles search and playback-bound subtitle delivery. */
@@ -165,6 +173,7 @@ export class SubtitlesService {
   private readonly playbackSessionService: PlaybackSessionService;
   private readonly streamService: StreamService;
   private readonly sourceSubtitles: SourceSubtitlesService;
+  private readonly sourcesClient?: SourcesClientService;
 
   constructor({
     config,
@@ -172,12 +181,14 @@ export class SubtitlesService {
     playbackSessionService,
     streamService,
     sourceSubtitles,
+    sourcesClient,
   }: SubtitlesServiceOptions) {
     this.config = config;
     this.requestService = requestService;
     this.playbackSessionService = playbackSessionService;
     this.streamService = streamService;
     this.sourceSubtitles = sourceSubtitles;
+    this.sourcesClient = sourcesClient;
   }
 
   /** Populate the same search cache used by authorized playback requests. */
@@ -240,6 +251,28 @@ export class SubtitlesService {
       logger.warn(
         'SubtitlesService',
         'Torrent subtitle discovery failed',
+        error instanceof Error ? error.message : error
+      );
+    }
+    try {
+      for (const { candidate, track } of await this.httpCandidates(source, grant.playableKey)) {
+        this.candidates.set(candidate.id, {
+          candidate,
+          fileId: candidate.fileId,
+          external: track,
+          streamingKey,
+          userId,
+          sourceId: grant.sourceId,
+          playableKey: grant.playableKey,
+          expiresAt: grant.expiresAt.getTime(),
+        });
+        local.push(candidate);
+      }
+      this.prune();
+    } catch (error) {
+      logger.warn(
+        'SubtitlesService',
+        'HTTP subtitle discovery failed',
         error instanceof Error ? error.message : error
       );
     }
@@ -597,6 +630,27 @@ export class SubtitlesService {
             // Preserve the normal unavailable response for failed rediscovery.
           }
         }
+        if (!record) {
+          try {
+            const found = (await this.httpCandidates(source, grant.playableKey)).find(
+              item => item.candidate.id === candidateId
+            );
+            if (found) {
+              record = {
+                candidate: found.candidate,
+                fileId: found.candidate.fileId,
+                external: found.track,
+                streamingKey,
+                userId: grant.userId,
+                sourceId: source.id,
+                playableKey: grant.playableKey,
+                expiresAt: grant.expiresAt.getTime(),
+              };
+            }
+          } catch {
+            // Preserve the normal unavailable response for failed rediscovery.
+          }
+        }
         if (record) this.candidates.set(candidateId, record);
       }
     }
@@ -633,6 +687,8 @@ export class SubtitlesService {
       throw new SubtitleAccessError('Invalid subtitle position');
     if (format === 'ass' && !record.local?.styled)
       throw new SubtitleAccessError('Subtitle is unavailable as ASS');
+    // ponytail: http-source bytes land in CP2.2 (guarded fetch + cache); until then serve none.
+    if (record.external) throw new SubtitleAccessError('Subtitle is unavailable');
     const window = record.local?.provider === 'embedded' ? Math.floor(startSeconds / 60) * 60 : 0;
     const key = `${record.sourceId}:${record.playableKey}:${record.candidate.provider}:${record.fileId}:${format}${record.local?.provider === 'embedded' ? `:${window}` : ''}`;
     const cached = this.tracks.get(key);
@@ -878,6 +934,63 @@ export class SubtitlesService {
           },
         },
       ];
+    });
+  }
+
+  /**
+   * Provider tracks of an http source, resolved at playback time. The fileId is a sha1 of the
+   * source hash, the track's identity (its provider id, else language+label) and its URL
+   * pathname — never the query, so re-signed URLs of one track keep one fileId.
+   */
+  private httpSubtitleCandidate(
+    source: Pick<ContentSource, 'hash' | 'id'>,
+    track: HttpSubtitle,
+    playableKey: string
+  ): SubtitleCandidate | null {
+    let pathname: string;
+    let filename: string;
+    try {
+      pathname = new URL(track.url).pathname;
+      const base = pathname.split('/').filter(Boolean).pop() ?? '';
+      try {
+        filename = decodeURIComponent(base);
+      } catch {
+        filename = base;
+      }
+    } catch {
+      return null;
+    }
+    const fileId = createHash('sha1')
+      .update(
+        source.hash + (track.id ?? `${track.language ?? 'und'}${track.label ?? ''}`) + pathname
+      )
+      .digest('hex');
+    const language = track.language ?? 'und';
+    return {
+      id: makeCandidateId('http-source', source.id, fileId, playableKey),
+      provider: 'http-source',
+      fileId,
+      language,
+      languageLabel: this.languageName(language),
+      release: track.label || filename || 'Subtitle',
+      hearingImpaired: /sdh/i.test(track.label ?? ''),
+      trusted: false,
+      match: 'file',
+      filenameSimilarity: null,
+      styled: false,
+    };
+  }
+
+  /** External candidates of an http source; none for torrent sources or without a resolver. */
+  private async httpCandidates(
+    source: Pick<ContentSource, 'hash' | 'id' | 'transport' | 'url'>,
+    playableKey: string
+  ): Promise<Array<{ candidate: SubtitleCandidate; track: HttpSubtitle }>> {
+    if (!isHttpSource(source) || !source.url || !this.sourcesClient) return [];
+    const link = await this.sourcesClient.resolveHttp(source.url);
+    return (link.subtitles ?? []).flatMap(track => {
+      const candidate = this.httpSubtitleCandidate(source, track, playableKey);
+      return candidate ? [{ candidate, track }] : [];
     });
   }
 

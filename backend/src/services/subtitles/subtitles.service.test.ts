@@ -1,5 +1,6 @@
 jest.mock('parse-torrent');
 
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -55,18 +56,30 @@ const setupTest = (directory: string) => {
     getAssTrack: jest.fn().mockResolvedValue('[Script Info]\n[Events]\nFormat: Start, End, Text\n'),
     getFonts: jest.fn(),
   };
+  const sourcesClient = { resolveHttp: jest.fn() };
   const service = new SubtitlesService({
     config: config as never,
     requestService: { request } as never,
     playbackSessionService: { verify } as never,
     streamService: streamService as never,
     sourceSubtitles: sourceSubtitles as never,
+    sourcesClient: sourcesClient as never,
   });
   const search = (results: unknown[]) => {
     answerSearch(request, results);
     return service.search('streaming-key', 'user', 'en', true);
   };
-  return { service, request, verify, source, search, config, sourceSubtitles, streamService };
+  return {
+    service,
+    request,
+    verify,
+    source,
+    search,
+    config,
+    sourceSubtitles,
+    streamService,
+    sourcesClient,
+  };
 };
 
 describe('subtitle ranking and durable downloads', () => {
@@ -563,5 +576,179 @@ describe('subtitle ranking and durable downloads', () => {
       body: new TextEncoder().encode('1\n00:00:01,000 --> 00:00:02,000\nHello\n').buffer,
     });
     expect(await service.getTrack(candidate.id, 'streaming-key')).toContain('Hello');
+  });
+
+  const httpSource = (source: { source: Record<string, unknown> }) =>
+    Object.assign(source.source, { transport: 'http', hash: 'hash123', url: 'sealed-ref-1' });
+  const httpSha1 = (track: { id?: string; language?: string; label?: string; url: string }) =>
+    createHash('sha1')
+      .update(
+        'hash123' +
+          (track.id ?? `${track.language ?? 'und'}${track.label ?? ''}`) +
+          new URL(track.url).pathname
+      )
+      .digest('hex');
+
+  it('lists http-source candidates with fileIds stable across re-signed URLs and no raw URL', async () => {
+    const { service, source, sourcesClient, config } = setupTest(directory);
+    config.get.mockReturnValue(undefined);
+    httpSource(source as never);
+    const tracks = [
+      {
+        id: 'en-1',
+        language: 'en',
+        label: 'English',
+        format: 'srt' as const,
+        url: 'https://subs.example/subs/en.srt?token=AAA',
+        headers: { referer: 'https://ref.example/' },
+      },
+      {
+        label: 'Français SDH',
+        format: 'vtt' as const,
+        url: 'https://subs.example/fr.vtt?token=AAA',
+      },
+      { id: 'it-1', format: 'vtt' as const, url: 'https://subs.example/it/track-it.vtt?token=AAA' },
+    ];
+    sourcesClient.resolveHttp.mockResolvedValueOnce({
+      url: 'https://media.example/m.mkv',
+      headers: {},
+      subtitles: tracks,
+    });
+    const first = await service.search('streaming-key', 'user', 'en', false, true);
+    expect(sourcesClient.resolveHttp).toHaveBeenCalledWith('sealed-ref-1');
+    expect(first.candidates).toEqual([
+      expect.objectContaining({
+        provider: 'http-source',
+        fileId: httpSha1(tracks[0]),
+        language: 'en',
+        release: 'English',
+        hearingImpaired: false,
+        styled: false,
+        trusted: false,
+        match: 'file',
+        filenameSimilarity: null,
+      }),
+      expect.objectContaining({
+        provider: 'http-source',
+        fileId: httpSha1(tracks[1]),
+        language: 'und',
+        release: 'Français SDH',
+        hearingImpaired: true,
+        styled: false,
+        trusted: false,
+        match: 'file',
+      }),
+      expect.objectContaining({
+        provider: 'http-source',
+        fileId: httpSha1(tracks[2]),
+        language: 'und',
+        release: 'track-it.vtt',
+        hearingImpaired: false,
+      }),
+    ]);
+    const serialized = JSON.stringify(first.candidates);
+    expect(serialized).not.toContain('token=AAA');
+    expect(serialized).not.toContain('subs.example');
+    expect(first.candidates[0]).not.toHaveProperty('url');
+
+    // A re-resolve of the same tracks with fresh signed URLs gives the same fileIds and ids.
+    sourcesClient.resolveHttp.mockResolvedValueOnce({
+      url: 'https://media.example/m.mkv',
+      headers: {},
+      subtitles: tracks.map(track => ({
+        ...track,
+        url: track.url.replace('token=AAA', 'token=BBB'),
+      })),
+    });
+    const second = await service.search('streaming-key', 'user', 'en', false, true);
+    expect(second.candidates.map(candidate => candidate.fileId)).toEqual(
+      first.candidates.map(candidate => candidate.fileId)
+    );
+    expect(second.candidates.map(candidate => candidate.id)).toEqual(
+      first.candidates.map(candidate => candidate.id)
+    );
+  });
+
+  it('offers no http-source candidates for a torrent source', async () => {
+    const { service, source, sourcesClient, config } = setupTest(directory);
+    config.get.mockReturnValue(undefined);
+    Object.assign(source.source, { transport: 'torrent', hash: 'hash123', url: 'sealed-ref-1' });
+    sourcesClient.resolveHttp.mockResolvedValue({
+      url: 'https://media.example/m.mkv',
+      headers: {},
+      subtitles: [{ id: 'en-1', format: 'vtt', url: 'https://subs.example/en.vtt' }],
+    });
+    const result = await service.search('streaming-key', 'user', 'en', false, true);
+    expect(result.candidates).toEqual([]);
+    expect(sourcesClient.resolveHttp).not.toHaveBeenCalled();
+  });
+
+  it('keeps local candidates and drops external ones when resolveHttp fails', async () => {
+    const { service, source, sourceSubtitles, sourcesClient, config } = setupTest(directory);
+    config.get.mockReturnValue(undefined);
+    httpSource(source as never);
+    sourceSubtitles.discover.mockResolvedValue([
+      {
+        fileId: '9:embedded:2',
+        provider: 'embedded',
+        streamIndex: 2,
+        language: 'en',
+        release: 'Embedded English',
+        hearingImpaired: false,
+      },
+    ]);
+    sourcesClient.resolveHttp.mockRejectedValue(new Error('not_found'));
+    const result = await service.search('streaming-key', 'user', 'en', false, true);
+    expect(result.candidates.map(candidate => candidate.provider)).toEqual(['embedded']);
+  });
+
+  it('reconstructs an http-source candidate on a fresh service from a re-resolve', async () => {
+    const track = {
+      id: 'en-1',
+      language: 'en',
+      label: 'English [sdh]',
+      format: 'srt' as const,
+      url: 'https://subs.example/en.srt?token=AAA',
+      headers: { referer: 'https://ref.example/' },
+    };
+    const first = setupTest(directory);
+    first.config.get.mockReturnValue(undefined);
+    httpSource(first.source as never);
+    first.sourcesClient.resolveHttp.mockResolvedValue({
+      url: 'https://media.example/m.mkv',
+      headers: {},
+      subtitles: [track],
+    });
+    const candidate = (await first.service.search('streaming-key', 'user', 'en', false, true))
+      .candidates[0];
+
+    // Fresh instance: no in-memory candidates. Authorization must rebuild deterministically
+    // from a fresh resolve (note the changed token), never from the stale search-time URL.
+    const restarted = setupTest(directory);
+    restarted.config.get.mockReturnValue(undefined);
+    httpSource(restarted.source as never);
+    restarted.sourcesClient.resolveHttp.mockResolvedValue({
+      url: 'https://media.example/m.mkv',
+      headers: {},
+      subtitles: [{ ...track, url: track.url.replace('token=AAA', 'token=BBB') }],
+    });
+    await expect(restarted.service.getFont(candidate.id, 'streaming-key')).resolves.toBeNull();
+    const record = (
+      restarted.service as unknown as {
+        candidates: Map<string, { external?: unknown; candidate: unknown }>;
+      }
+    ).candidates.get(candidate.id);
+    expect(record?.candidate).toMatchObject({ provider: 'http-source', fileId: httpSha1(track) });
+    expect(record?.external).toMatchObject({
+      url: 'https://subs.example/en.srt?token=BBB',
+      format: 'srt',
+      language: 'en',
+      label: 'English [sdh]',
+      headers: { referer: 'https://ref.example/' },
+    });
+    restarted.verify.mockResolvedValue(null);
+    await expect(restarted.service.getFont(candidate.id, 'streaming-key')).rejects.toThrow(
+      'Subtitle is unavailable'
+    );
   });
 });
