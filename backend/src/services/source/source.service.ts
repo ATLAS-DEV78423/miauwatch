@@ -864,7 +864,8 @@ export class SourceService {
     onLate?: (releases: TVRelease[]) => void
   ): Promise<TVRelease[]> {
     // The audio language orders the providers: a search for another one is not the same search.
-    const key = `${episode.showImdbId ?? episode.showTmdbId}:${episode.seasonNumber}:${episode.episodeNumber}${language ? `:${language}` : episode.audioLanguage ? `|audio:${episode.audioLanguage}` : ''}`;
+    // Neither is a search for another transport: its releases are another mode's to offer.
+    const key = `${episode.showImdbId ?? episode.showTmdbId}:${episode.seasonNumber}:${episode.episodeNumber}${language ? `:${language}` : episode.audioLanguage ? `|audio:${episode.audioLanguage}` : ''}${episode.playbackMode ? `|transport:${this.transportFor(episode.playbackMode)}` : ''}`;
     const cached = this.tvReleaseSearches.get(key);
     const entry =
       cached && cached.expiresAt > Date.now() ? cached : this.startTVSearch(key, episode, language);

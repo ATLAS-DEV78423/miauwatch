@@ -98,8 +98,17 @@ async function setup() {
       if (item.type === 'candidate') found.push(item.candidate);
     return found;
   };
+  const searchSummary = async (request: SourceSearchRequest) => {
+    const found: SourceCandidate[] = [];
+    let summary: { providersSearched: string[]; providersSkipped: string[] } | undefined;
+    for await (const item of client.search(request)) {
+      if (item.type === 'candidate') found.push(item.candidate);
+      else summary = item;
+    }
+    return { found, summary };
+  };
   calls.length = 0;
-  return { calls, search, db };
+  return { calls, search, searchSummary, providerId: view.id, db };
 }
 
 it('asks no torrent-only provider when the transport is http', async () => {
@@ -124,5 +133,43 @@ it('returns both transports when no transport is asked for', async () => {
   const found = await search({ ...movie, acceptHttp: true });
   expect(found.some(c => c.transport === 'http')).toBe(true);
   expect(found.some(c => c.transport !== 'http')).toBe(true);
+  db.close();
+});
+
+it('still asks a provider for http after it searched for torrent (and vice versa)', async () => {
+  for (const [first, second] of [
+    ['torrent', 'http'],
+    ['http', 'torrent'],
+  ] as const) {
+    const { searchSummary, providerId, db } = await setup();
+    const scope = { skipProviders: [providerId] };
+    const firstRun = await searchSummary({
+      ...movie,
+      ...scope,
+      transport: first,
+      acceptHttp: true,
+    });
+    expect(firstRun.summary?.providersSearched).toContain(providerId);
+    const secondRun = await searchSummary({
+      ...movie,
+      ...scope,
+      transport: second,
+      acceptHttp: true,
+    });
+    expect(secondRun.summary?.providersSearched).toContain(providerId);
+    expect(secondRun.summary?.providersSkipped).not.toContain(providerId);
+    expect(secondRun.found.length).toBeGreaterThan(0);
+    expect(secondRun.found.every(c => c.transport === second || second === 'torrent')).toBe(true);
+    db.close();
+  }
+});
+
+it('still skips a freshly searched provider when no transport is asked for', async () => {
+  const { searchSummary, providerId, db } = await setup();
+  const scope = { skipProviders: [providerId] };
+  const firstRun = await searchSummary({ ...movie, ...scope, acceptHttp: true });
+  expect(firstRun.summary?.providersSearched).toContain(providerId);
+  const secondRun = await searchSummary({ ...movie, ...scope, acceptHttp: true });
+  expect(secondRun.summary?.providersSkipped).toContain(providerId);
   db.close();
 });

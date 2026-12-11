@@ -405,6 +405,28 @@ describe('SourceService', () => {
       ]);
     });
 
+    it("searches an episode again for another playback mode's transport", async () => {
+      const { service, mockSourcesClient, mockContentSourceRepository } = withStats({
+        preferProviders: [],
+        exhaustive: false,
+      });
+      mockContentSourceRepository.upsertByHash.mockResolvedValue(createMockContentSource());
+      const getTVReleases = (
+        service as never as {
+          getTVReleases: (...args: unknown[]) => Promise<unknown>;
+        }
+      ).getTVReleases.bind(service);
+      const episode = { showImdbId: 'tt1', showTmdbId: 1, seasonNumber: 1, episodeNumber: 4 };
+
+      await getTVReleases({ ...episode, playbackMode: 'streaming' });
+      await getTVReleases({ ...episode, playbackMode: 'streaming' });
+      await getTVReleases({ ...episode, playbackMode: 'torrent' });
+
+      expect(mockSourcesClient.search).toHaveBeenCalledTimes(2);
+      expect(mockSourcesClient.search.mock.calls[0][0].transport).toBe('http');
+      expect(mockSourcesClient.search.mock.calls[1][0].transport).toBe('torrent');
+    });
+
     it("asks a movie's best providers first, and credits each stored source", async () => {
       const { service, providerStats, mockSourcesClient, mockContentSourceRepository, mockMovie } =
         withStats({ preferProviders: ['ilcorsaronero'], exhaustive: false });

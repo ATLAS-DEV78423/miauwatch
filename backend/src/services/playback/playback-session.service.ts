@@ -208,6 +208,8 @@ interface LiveSession {
   retiring?: boolean;
   /** The viewer chose the source: it plays as chosen, converted when it needs it. */
   chosenSource?: boolean;
+  /** The viewer's playback mode, retained so its audio hunt stays to that transport. */
+  playbackMode?: PlaybackMode;
   /**
    * Prepared ahead (the next episode) with its download deferred: nobody waits on its source
    * until a stream opens, so a swarm that has not started yet is not starving anyone.
@@ -222,6 +224,18 @@ interface LiveSession {
     preferences: AudioPlaybackPreferences;
     session: { userId: string; sessionId?: string; playbackId: string; streamingKey: string };
   };
+}
+
+/**
+ * The predicate keeping a hunt to the viewer's playback mode: streaming takes http sources,
+ * torrent takes the rest. No mode (a prefetch, or no mode loaded) scopes nothing.
+ */
+function modeAcceptSource(
+  playbackMode?: PlaybackMode
+): ((source: ContentSource) => boolean) | undefined {
+  if (!playbackMode) return undefined;
+  const transport = playbackMode === 'streaming' ? 'http' : 'torrent';
+  return source => (source.transport ?? 'torrent') === transport;
 }
 
 /**
@@ -275,7 +289,7 @@ export interface PlaybackSessionServiceOptions {
   playedSources?: Pick<ContentSourceRepository, 'recordPlayed'>;
   remux?: Pick<TvRemuxService, 'existing' | 'onChange' | 'request' | 'status' | 'usable'>;
   watchOnce?: WatchOnceService;
-  users?: Pick<UserRepository, 'findWatchOnceById'>;
+  users?: Pick<UserRepository, 'findWatchOnceById' | 'findPlaybackModeById'>;
   /** Looks for a source with the viewer's audio language when the chosen one lacks it. */
   audioHunt?: Pick<AudioHuntService, 'hunt'>;
 }
@@ -316,7 +330,7 @@ export class PlaybackSessionService {
     'existing' | 'onChange' | 'request' | 'status' | 'usable'
   >;
   private readonly watchOnce?: WatchOnceService;
-  private readonly users?: Pick<UserRepository, 'findWatchOnceById'>;
+  private readonly users?: Pick<UserRepository, 'findWatchOnceById' | 'findPlaybackModeById'>;
   private readonly audioHunt?: Pick<AudioHuntService, 'hunt'>;
 
   constructor({
@@ -390,6 +404,12 @@ export class PlaybackSessionService {
     // Prefetches never download or download-verify a file, so watch-once does not apply to them.
     const user = options.deferDownload ? undefined : await this.users?.findWatchOnceById(userId);
     const watchOnce = user?.watchOnce === true ? this.watchOnce : undefined;
+    // The viewer's mode, retained on the session so its audio hunt asks only for its transport:
+    // the caller passes it when it loaded it, else it is read here.
+    const playbackMode =
+      options.playbackMode ??
+      (await this.users?.findPlaybackModeById?.(userId))?.playbackMode ??
+      undefined;
     const watchOwner = this.watchOwnerKey(userId, playable);
     // Warm where the player will resume, as the details warmup did, not over it from the start.
     const resumeFraction = options.deferDownload
@@ -423,7 +443,7 @@ export class PlaybackSessionService {
           ? { preferSourceIds: [prefetched] }
           : {}),
         ...(acceptSource ? { acceptSource } : {}),
-        ...(options.playbackMode ? { playbackMode: options.playbackMode } : {}),
+        ...(playbackMode ? { playbackMode } : {}),
         preferences: { ...preferences, allowHevc, decodesHevc },
         workClass: 'interactive',
         ownerKey: this.playableKey(playable),
@@ -719,6 +739,7 @@ export class PlaybackSessionService {
       preferences: { ...preferences, allowHevc, decodesHevc },
       filePath: prepared.target?.filePath,
       ...(options.sourceId ? { chosenSource: true } : {}),
+      ...(playbackMode ? { playbackMode } : {}),
       ...(options.deferDownload ? { deferred: true } : {}),
       durationSeconds: delivery?.durationSeconds,
       samples: [],
@@ -727,11 +748,16 @@ export class PlaybackSessionService {
     // The remux may have progressed while the session was set up, with no event left to hear.
     if (awaitingRemux) void this.recheckRemux(playbackId);
     if (options.deferDownload)
-      void this.huntAudioAhead(playable, prepared.target ?? null, {
-        ...preferences,
-        allowHevc,
-        decodesHevc,
-      });
+      void this.huntAudioAhead(
+        playable,
+        prepared.target ?? null,
+        {
+          ...preferences,
+          allowHevc,
+          decodesHevc,
+        },
+        playbackMode
+      );
     else if (delivery && !pendingTarget) this.huntAudio(playbackId, delivery);
     if (pendingTarget) {
       this.deliverWhenProbed(pendingTarget, preferences, {
@@ -1253,12 +1279,14 @@ export class PlaybackSessionService {
     }).audio;
     if (audioVerdict(playing, language) !== 'lacks') return;
     const current = () => this.liveSessions.get(playbackId) === live && !live.retiring;
+    const acceptSource = modeAcceptSource(live.playbackMode);
     void this.audioHunt
       .hunt({
-        key: this.huntKey(live.playable, live.preferences, language),
+        key: this.huntKey(live.playable, live.preferences, language, live.playbackMode),
         playable: live.playable,
         preferences: { ...live.preferences, audioLanguage: language },
         exclude: [live.sourceId],
+        ...(acceptSource ? { acceptSource } : {}),
         budget: PLAYING_HUNT,
         wanted: current,
       })
@@ -1282,7 +1310,8 @@ export class PlaybackSessionService {
   private async huntAudioAhead(
     playable: PlayableRef,
     target: PlaybackTarget | null,
-    preferences: PlaybackPreferences
+    preferences: PlaybackPreferences,
+    playbackMode?: PlaybackMode
   ): Promise<void> {
     const language = preferences.audioLanguage;
     if (!this.audioHunt || !language || !target) return;
@@ -1290,20 +1319,28 @@ export class PlaybackSessionService {
     // every episode's, so another episode's track would hide this one lacking it
     const known = await this.audioPlaybackService?.knownProbe(target).catch(() => null);
     if (known && audioVerdict(probedLanguages(known).audio, language) === 'has') return;
+    const acceptSource = modeAcceptSource(playbackMode);
     void this.audioHunt.hunt({
-      key: this.huntKey(playable, preferences, language),
+      key: this.huntKey(playable, preferences, language, playbackMode),
       playable,
       preferences: { ...preferences, audioLanguage: language },
+      ...(acceptSource ? { acceptSource } : {}),
       budget: PRELOAD_HUNT,
     });
   }
 
   /**
    * Hunts are shared by playable and language, and by what the hunt may pick: a session that
-   * can't play H.265 must not be offered one found for a session that can.
+   * can't play H.265 must not be offered one found for a session that can, nor a streaming
+   * viewer one that only a torrent hunt could pick (or the reverse).
    */
-  private huntKey(playable: PlayableRef, preferences: PlaybackPreferences, language: string) {
-    return `${this.playableKey(playable)}:${language}:${preferences.allowHevc ? 'hevc' : 'avc'}`;
+  private huntKey(
+    playable: PlayableRef,
+    preferences: PlaybackPreferences,
+    language: string,
+    playbackMode?: PlaybackMode
+  ) {
+    return `${this.playableKey(playable)}:${language}:${preferences.allowHevc ? 'hevc' : 'avc'}${playbackMode ? `:${playbackMode}` : ''}`;
   }
 
   private deliverWhenProbed(

@@ -44,8 +44,10 @@ export class Planner {
       failed = new Set<string>(),
       skipped = new Set<string>();
     const retryTimes: number[] = [];
-    // A search in a language is remembered apart: it doesn't stand for the title's own search
-    const memoryKey = `${request.media.kind === 'movie' ? 'movie' : 'tv'}:${request.media.tmdbId}${kind === 'tv' ? `:s${request.season}:e${request.episode}` : ''}${request.language ? `:lang:${request.language}` : ''}`;
+    // A search in a language is remembered apart: it doesn't stand for the title's own search.
+    // So is a search for one transport: searching torrents doesn't stand for having asked for
+    // http, whose only capable provider may be the one the torrent search just asked.
+    const memoryKey = `${request.media.kind === 'movie' ? 'movie' : 'tv'}:${request.media.tmdbId}${kind === 'tv' ? `:s${request.season}:e${request.episode}` : ''}${request.language ? `:lang:${request.language}` : ''}${request.transport ? `:transport:${request.transport}` : ''}`;
     const ttl =
       kind === 'movie'
         ? 12 * 3600_000
