@@ -4,7 +4,12 @@ import { Quality, VideoCodec } from '@miauwatch/source-metadata-extractor';
 import type { Database } from '@database/database';
 
 import { AudioHuntService } from './audio-hunt.service';
-import { AudioConversionRequiredError, AudioPlaybackError } from './audio-playback.service';
+import {
+  AudioConversionRequiredError,
+  AudioPlaybackError,
+  deliveryFromProbe,
+  type ProbeResult,
+} from './audio-playback.service';
 import { ClamAvUnavailableError } from './clamav.service';
 import { PlaybackSessionService, PlaybackUnavailableError } from './playback-session.service';
 import {
@@ -274,6 +279,166 @@ describe('PlaybackSessionService', () => {
         delivery: { mode: 'audio-transcode', durationSeconds: 60 },
         streamUrl: `/api/stream/${session?.streamingKey}/audio`,
       },
+    });
+  });
+
+  describe('external skip from http sources', () => {
+    const probe: ProbeResult = {
+      format: { duration: '3600' },
+      chapters: [
+        { start_time: '10', tags: { title: 'Intro' } },
+        { start_time: '40', tags: { title: 'Part1' } },
+        { start_time: '3000', tags: { title: 'Credits' } },
+        { start_time: '3300', tags: { title: 'Epilogue' } },
+      ],
+      streams: [
+        { codec_type: 'video', codec_name: 'h264', extradata: '\n00000000: 0164 0028 ffe1 00ab' },
+        { codec_type: 'audio', codec_name: 'aac' },
+      ],
+    };
+    const skipLink = {
+      url: 'https://example.invalid/movie.mkv',
+      headers: {},
+      skip: {
+        intro: { start: 5, end: 35 },
+        credits: { start: 3500, end: 9999 },
+      },
+    };
+    const chapterSkip = {
+      introStartSeconds: 10,
+      introEndSeconds: 40,
+      creditsStartSeconds: 3000,
+      creditsEndSeconds: 3300,
+    };
+
+    const sessionWith = (
+      source: Record<string, unknown>,
+      resolveHttp: jest.Mock,
+      knownDelivery: jest.Mock
+    ) =>
+      new PlaybackSessionService({
+        db: { getPlaybackGrantRepository: () => ({ create: jest.fn() }) } as never,
+        preparation: {
+          prepare: async () => ({ source, target: movie(source), state: 'cold' }),
+        } as never,
+        config: { getOrThrow: () => 60000 } as never,
+        audioPlaybackService: { knownDelivery } as never,
+        sourcesClient: { resolveHttp } as never,
+      });
+
+    it('resolves skip for the selected http source and overrides the chapters', async () => {
+      const resolveHttp = jest.fn().mockResolvedValue(skipLink);
+      const knownDelivery = jest.fn(async (_target: unknown, prefs: never) =>
+        deliveryFromProbe(probe, prefs)
+      );
+      const service = sessionWith(
+        { id: 1, transport: 'http', url: 'sealed-ref' },
+        resolveHttp,
+        knownDelivery
+      );
+
+      const session = await service.create(
+        'user',
+        { kind: 'movie', mediaId: 1 },
+        { quality: 'auto', allowHevc: false }
+      );
+
+      expect(resolveHttp).toHaveBeenCalledWith('sealed-ref');
+      expect(session?.delivery).toMatchObject({
+        introStartSeconds: 5,
+        introEndSeconds: 35,
+        creditsStartSeconds: 3500,
+        creditsEndSeconds: 3600,
+      });
+    });
+
+    it('never resolves skip for a torrent source', async () => {
+      const resolveHttp = jest.fn().mockResolvedValue(skipLink);
+      const knownDelivery = jest.fn(async (_target: unknown, prefs: never) =>
+        deliveryFromProbe(probe, prefs)
+      );
+      const service = sessionWith(
+        { id: 1, transport: 'torrent', url: 'file-ref' },
+        resolveHttp,
+        knownDelivery
+      );
+
+      const session = await service.create(
+        'user',
+        { kind: 'movie', mediaId: 1 },
+        { quality: 'auto', allowHevc: false }
+      );
+
+      expect(resolveHttp).not.toHaveBeenCalled();
+      expect(session?.delivery).toMatchObject(chapterSkip);
+    });
+
+    it('falls back to chapter skip when resolving the link fails', async () => {
+      const resolveHttp = jest.fn().mockRejectedValue(new Error('not_found'));
+      const knownDelivery = jest.fn(async (_target: unknown, prefs: never) =>
+        deliveryFromProbe(probe, prefs)
+      );
+      const service = sessionWith(
+        { id: 1, transport: 'http', url: 'sealed-ref' },
+        resolveHttp,
+        knownDelivery
+      );
+
+      const session = await service.create(
+        'user',
+        { kind: 'movie', mediaId: 1 },
+        { quality: 'auto', allowHevc: false }
+      );
+
+      expect(session?.delivery).toMatchObject(chapterSkip);
+    });
+
+    it('threads the resolved skip into the pending delivery, resolving once per source', async () => {
+      const resolveHttp = jest.fn().mockResolvedValue(skipLink);
+      const knownDelivery = jest.fn().mockResolvedValue(null);
+      const inspect = jest.fn(async (_target: unknown, prefs: never) =>
+        deliveryFromProbe(probe, prefs)
+      );
+      const service = new PlaybackSessionService({
+        db: { getPlaybackGrantRepository: () => ({ create: jest.fn() }) } as never,
+        preparation: {
+          prepare: async () => ({
+            source: { id: 1, transport: 'http', url: 'sealed-ref' },
+            target: movie({ id: 1, transport: 'http', url: 'sealed-ref' }),
+            state: 'cold',
+          }),
+        } as never,
+        config: { getOrThrow: () => 60000 } as never,
+        audioPlaybackService: { knownDelivery, inspect } as never,
+        sourcesClient: { resolveHttp } as never,
+      });
+      const listener = jest.fn();
+      service.onDeliveryUpdate(listener);
+
+      const session = await service.create(
+        'user',
+        { kind: 'movie', mediaId: 1 },
+        { quality: 'auto', allowHevc: false },
+        { sessionId: 'session' }
+      );
+      await new Promise(resolve => setImmediate(resolve));
+
+      expect(session?.deliveryPending).toBe(true);
+      expect(resolveHttp).toHaveBeenCalledTimes(1);
+      expect(listener).toHaveBeenCalledWith(
+        expect.objectContaining({
+          playbackId: session?.playbackId,
+          update: expect.objectContaining({
+            type: 'delivery',
+            delivery: expect.objectContaining({
+              introStartSeconds: 5,
+              introEndSeconds: 35,
+              creditsStartSeconds: 3500,
+              creditsEndSeconds: 3600,
+            }),
+          }),
+        })
+      );
     });
   });
 

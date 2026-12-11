@@ -259,6 +259,7 @@ try {
     users: db.getUserRepository(),
     audioHunt: audioHuntService,
     sources: sourceService,
+    sourcesClient: sourcesClientService,
   });
   const nextEpisodePrefetchService = new NextEpisodePrefetchService({
     sessions: playbackSessionService,
@@ -312,6 +313,7 @@ try {
     playbackSessionService,
     streamService,
     sourceSubtitles: sourceSubtitlesService,
+    sourcesClient: sourcesClientService,
   });
 
   const serverService = {

@@ -24,6 +24,7 @@ import type { SourceWarmupController } from '@services/preload/source-warmup.con
 import { findResumeFraction } from '@services/progress/resume-fraction';
 import type { SourceHealthService } from '@services/source/source-health.service';
 import type { SourceService } from '@services/source/source.service';
+import type { SourcesClientService } from '@services/sources-client/sources-client.service';
 import { viewerLanguages } from '@utils/release-language.util';
 import { probedLanguages } from '@utils/stream-language.util';
 
@@ -38,6 +39,7 @@ import {
   AudioPlaybackError,
   type AudioPlaybackPreferences,
   type AudioPlaybackService,
+  type ExternalSkip,
   type AudioStreamStage,
   type PlaybackDelivery,
   type ProbeResult,
@@ -292,6 +294,8 @@ export interface PlaybackSessionServiceOptions {
   audioHunt?: Pick<AudioHuntService, 'hunt'>;
   /** The transport the server's setting effectively allows, for hunt scoping. */
   sources?: Pick<SourceService, 'effectiveTransport'>;
+  /** Resolves an http source's link for its provider-supplied skip times. */
+  sourcesClient?: Pick<SourcesClientService, 'resolveHttp'>;
 }
 
 export class PlaybackSessionService {
@@ -333,6 +337,7 @@ export class PlaybackSessionService {
   private readonly users?: Pick<UserRepository, 'findWatchOnceById'>;
   private readonly audioHunt?: Pick<AudioHuntService, 'hunt'>;
   private readonly sources?: Pick<SourceService, 'effectiveTransport'>;
+  private readonly sourcesClient?: Pick<SourcesClientService, 'resolveHttp'>;
 
   constructor({
     db,
@@ -350,6 +355,7 @@ export class PlaybackSessionService {
     users,
     audioHunt,
     sources,
+    sourcesClient,
   }: PlaybackSessionServiceOptions) {
     this.preparation = preparation;
     this.warmup = warmup;
@@ -364,6 +370,7 @@ export class PlaybackSessionService {
     this.users = users;
     this.audioHunt = audioHunt;
     this.sources = sources;
+    this.sourcesClient = sourcesClient;
     this.grants = db.getPlaybackGrantRepository();
     this.ttlMs = config.getOrThrow('STREAM_TOKEN_EXPIRATION');
     sourceHealth?.onFailed(sourceId => this.failOver(sourceId));
@@ -387,6 +394,37 @@ export class PlaybackSessionService {
         continue;
       live.unprobed = undefined;
       this.deliverWhenProbed(unprobed.target, unprobed.preferences, unprobed.session);
+    }
+  }
+
+  /**
+   * Provider-supplied skip times for an http source, from its resolved link. Undefined for
+   * torrent sources and whenever the resolve fails: skip metadata never blocks playback, so
+   * the chapter-derived windows stand. The sealed reference is never logged.
+   */
+  private async resolveExternalSkip(source: ContentSource): Promise<ExternalSkip | undefined> {
+    if (source.transport !== 'http' || !source.url || !this.sourcesClient) return undefined;
+    try {
+      const link = await this.sourcesClient.resolveHttp(source.url);
+      if (!link.skip?.intro && !link.skip?.credits) return undefined;
+      const externalSkip: ExternalSkip = {
+        ...(link.skip.intro
+          ? { introStartSeconds: link.skip.intro.start, introEndSeconds: link.skip.intro.end }
+          : {}),
+        ...(link.skip.credits
+          ? {
+              creditsStartSeconds: link.skip.credits.start,
+              creditsEndSeconds: link.skip.credits.end,
+            }
+          : {}),
+      };
+      return Object.keys(externalSkip).length ? externalSkip : undefined;
+    } catch {
+      logger.warn(
+        'PlaybackSessionService',
+        `Could not resolve skip times for source ${source.id}; using chapter values`
+      );
+      return undefined;
     }
   }
 
@@ -550,6 +588,22 @@ export class PlaybackSessionService {
         }
       }
     };
+    // Provider skip times are resolved per selected source, once per create: retries and
+    // stand-ins re-resolve for their own source, the pending delivery reuses the cached one.
+    const skipCache = new Map<number, Promise<ExternalSkip | undefined>>();
+    const withSkip = async (
+      source: ContentSource | null | undefined,
+      prefs: AudioPlaybackPreferences & PlaybackPreferences
+    ) => {
+      if (!source) return prefs;
+      let cached = skipCache.get(source.id);
+      if (!cached) {
+        cached = this.resolveExternalSkip(source);
+        skipCache.set(source.id, cached);
+      }
+      const externalSkip = await cached;
+      return externalSkip ? { ...prefs, externalSkip } : prefs;
+    };
     let prepared = await prepare(allowHevc);
     if (prepared.exhausted) throw new PlaybackUnavailableError('exhausted');
     if (prepared.noRoom) throw new PlaybackUnavailableError('insufficient_storage');
@@ -570,7 +624,10 @@ export class PlaybackSessionService {
       try {
         // Only a finished probe is consulted: an unknown file streams directly at once and
         // is probed in the background (see deliverWhenProbed).
-        const known = await this.audioPlaybackService?.knownDelivery(target, preferences);
+        const known = await this.audioPlaybackService?.knownDelivery(
+          target,
+          await withSkip(source, preferences)
+        );
         if (known === null) pendingTarget = target;
         else delivery = known;
         break;
@@ -680,7 +737,7 @@ export class PlaybackSessionService {
         if (prepared.state === 'ready' || prepared.state === 'warming')
           await this.warmup?.promote(target, this.playableKey(playable), ownerKey);
         const known = await this.audioPlaybackService
-          .knownDelivery(target, preferences)
+          .knownDelivery(target, await withSkip(prepared.source, preferences))
           .catch(() => null);
         delivery = known ?? undefined;
         pendingTarget = known ? undefined : target;
@@ -748,7 +805,7 @@ export class PlaybackSessionService {
       });
     else if (delivery && !pendingTarget) this.huntAudio(playbackId, delivery);
     if (pendingTarget) {
-      this.deliverWhenProbed(pendingTarget, preferences, {
+      this.deliverWhenProbed(pendingTarget, await withSkip(pendingTarget.source, preferences), {
         userId,
         sessionId: options.sessionId,
         playbackId,

@@ -6,6 +6,7 @@ import {
   deliveryFromProbe,
   explicitCredits,
   explicitIntro,
+  mergeExternalSkip,
   type ProbeResult,
   stageReporter,
 } from './audio-playback.service';
@@ -583,6 +584,168 @@ describe('credits chapters', () => {
       creditsEndSeconds: 1421,
       introStartSeconds: 114,
       introEndSeconds: 204,
+    });
+  });
+});
+
+describe('external skip merge', () => {
+  const chapter = {
+    introStartSeconds: 10,
+    introEndSeconds: 40,
+    creditsStartSeconds: 3000,
+    creditsEndSeconds: 3300,
+  };
+  const duration = 3600;
+
+  it('external intro beats chapter intro while chapter credits stand', () => {
+    expect(
+      mergeExternalSkip(chapter, { introStartSeconds: 5, introEndSeconds: 35 }, duration)
+    ).toEqual({ ...chapter, introStartSeconds: 5, introEndSeconds: 35 });
+  });
+
+  it('external credits beats chapter credits while chapter intro stands', () => {
+    expect(
+      mergeExternalSkip(chapter, { creditsStartSeconds: 3400, creditsEndSeconds: 3550 }, duration)
+    ).toEqual({ ...chapter, creditsStartSeconds: 3400, creditsEndSeconds: 3550 });
+  });
+
+  it('each pair is independent: valid external credits survive an invalid external intro', () => {
+    expect(
+      mergeExternalSkip(
+        chapter,
+        { introStartSeconds: Number.NaN, introEndSeconds: 40, creditsStartSeconds: 3400 },
+        duration
+      )
+    ).toEqual({ ...chapter, creditsStartSeconds: 3400, creditsEndSeconds: undefined });
+  });
+
+  it.each([
+    ['negative start', { introStartSeconds: -1, introEndSeconds: 40 }],
+    ['NaN start', { introStartSeconds: Number.NaN, introEndSeconds: 40 }],
+    ['infinite end', { introStartSeconds: 10, introEndSeconds: Infinity }],
+    ['end before start', { introStartSeconds: 40, introEndSeconds: 10 }],
+    ['end equals start', { introStartSeconds: 30, introEndSeconds: 30 }],
+    ['start at duration', { introStartSeconds: 3600, introEndSeconds: 3650 }],
+    ['intro longer than 600s', { introStartSeconds: 0, introEndSeconds: 601 }],
+    ['intro start only', { introStartSeconds: 5 }],
+  ])('drops an invalid external intro (%s) and keeps the chapter intro', (_label, intro) => {
+    expect(mergeExternalSkip(chapter, intro, duration)).toEqual(chapter);
+  });
+
+  it('keeps an intro of exactly 600s', () => {
+    expect(
+      mergeExternalSkip(chapter, { introStartSeconds: 0, introEndSeconds: 600 }, duration)
+    ).toMatchObject({ introStartSeconds: 0, introEndSeconds: 600 });
+  });
+
+  it.each([
+    ['negative start', { creditsStartSeconds: -5, creditsEndSeconds: 3500 }],
+    ['NaN end', { creditsStartSeconds: 3400, creditsEndSeconds: Number.NaN }],
+    ['end before start', { creditsStartSeconds: 3500, creditsEndSeconds: 3400 }],
+    ['start beyond duration', { creditsStartSeconds: 3700, creditsEndSeconds: 3800 }],
+    ['end only', { creditsEndSeconds: 3500 }],
+  ])('drops invalid external credits (%s) and keeps the chapter credits', (_label, credits) => {
+    expect(mergeExternalSkip(chapter, credits, duration)).toEqual(chapter);
+  });
+
+  it('clamps ends to the duration when it is known', () => {
+    expect(
+      mergeExternalSkip(
+        chapter,
+        {
+          introStartSeconds: 3550,
+          introEndSeconds: 3700,
+          creditsStartSeconds: 3500,
+          creditsEndSeconds: 4000,
+        },
+        duration
+      )
+    ).toEqual({
+      introStartSeconds: 3550,
+      introEndSeconds: 3600,
+      creditsStartSeconds: 3500,
+      creditsEndSeconds: 3600,
+    });
+  });
+
+  it('credits start-only sets only the start, dropping any chapter end', () => {
+    expect(mergeExternalSkip(chapter, { creditsStartSeconds: 3500 }, duration)).toEqual({
+      introStartSeconds: 10,
+      introEndSeconds: 40,
+      creditsStartSeconds: 3500,
+    });
+    expect(mergeExternalSkip({}, { creditsStartSeconds: 3500 }, duration)).toEqual({
+      creditsStartSeconds: 3500,
+    });
+  });
+
+  it('without a known duration nothing is clamped or dropped for exceeding it', () => {
+    expect(
+      mergeExternalSkip(
+        {},
+        {
+          introStartSeconds: 0,
+          introEndSeconds: 90,
+          creditsStartSeconds: 5000,
+          creditsEndSeconds: 99999,
+        },
+        0
+      )
+    ).toEqual({
+      introStartSeconds: 0,
+      introEndSeconds: 90,
+      creditsStartSeconds: 5000,
+      creditsEndSeconds: 99999,
+    });
+  });
+
+  it('no external skip leaves the chapter fields untouched', () => {
+    expect(mergeExternalSkip(chapter, undefined, duration)).toEqual(chapter);
+  });
+
+  const probed = (audioCodec = 'aac'): ProbeResult => ({
+    format: { duration: '3600' },
+    chapters: [
+      { start_time: '10', tags: { title: 'Intro' } },
+      { start_time: '40', tags: { title: 'Part1' } },
+      { start_time: '3000', tags: { title: 'Credits' } },
+      { start_time: '3300', tags: { title: 'Epilogue' } },
+    ],
+    streams: [
+      { codec_type: 'video', codec_name: 'h264', extradata: '\n00000000: 0164 0028 ffe1 00ab' },
+      { codec_type: 'audio', codec_name: audioCodec },
+    ],
+  });
+
+  it('deliveryFromProbe applies external skip over chapters on the direct path', () => {
+    expect(
+      deliveryFromProbe(probed(), {
+        externalSkip: {
+          introStartSeconds: 5,
+          introEndSeconds: 35,
+          creditsStartSeconds: 3500,
+          creditsEndSeconds: 9999,
+        },
+      })
+    ).toMatchObject({
+      mode: 'direct',
+      introStartSeconds: 5,
+      introEndSeconds: 35,
+      creditsStartSeconds: 3500,
+      creditsEndSeconds: 3600,
+    });
+  });
+
+  it('deliveryFromProbe falls back per pair on the audio-transcode path', () => {
+    expect(
+      deliveryFromProbe(probed('ac3'), {
+        externalSkip: { introStartSeconds: -1, introEndSeconds: 35, creditsStartSeconds: 3500 },
+      })
+    ).toMatchObject({
+      mode: 'audio-transcode',
+      introStartSeconds: 10,
+      introEndSeconds: 40,
+      creditsStartSeconds: 3500,
     });
   });
 });
