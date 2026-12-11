@@ -253,6 +253,106 @@ it('turns torrent and http streams into results and skips the rest', () => {
   ).toMatchObject({ title: 'Name', size: 1234, category: 'TV' });
 });
 
+it('carries standard addon subtitles and the miauwatch skip on an http stream', () => {
+  const result = streamToResult(
+    {
+      name: 'Example',
+      title: 'Example.Movie.2020.1080p',
+      url: 'https://debrid.example/movie.mkv',
+      subtitles: [
+        { id: 'en', url: 'https://subs.example/en.srt' },
+        { id: 'track-42', url: 'https://subs.example/extra.vtt' },
+        { id: 'fr', url: 'https://subs.example/fr.srt', lang: 'fr' },
+      ],
+      behaviorHints: {
+        miauwatch: { skip: { intro: { start: 10, end: 80 }, credits: { start: 6000, end: 6600 } } },
+      },
+    },
+    'tt0000001',
+    'movie'
+  );
+  // Format is sniffed from the URL extension; a slug-shaped id is the language.
+  expect(result?.link?.subtitles).toEqual([
+    { id: 'en', language: 'en', url: 'https://subs.example/en.srt', format: 'srt' },
+    { id: 'track-42', url: 'https://subs.example/extra.vtt', format: 'vtt' },
+    { id: 'fr', language: 'fr', url: 'https://subs.example/fr.srt', format: 'srt' },
+  ]);
+  expect(result?.link?.skip).toEqual({
+    intro: { start: 10, end: 80 },
+    credits: { start: 6000, end: 6600 },
+  });
+  // A subtitle without a URL drops on its own; the media link stands.
+  const broken = streamToResult(
+    {
+      title: 'Example.Movie.2020.1080p',
+      url: 'https://debrid.example/movie.mkv',
+      subtitles: [{ id: 'en' }, { url: 'https://subs.example/en.srt' }],
+    },
+    'tt0000001',
+    'movie'
+  );
+  expect(broken?.link?.url).toBe('https://debrid.example/movie.mkv');
+  expect(broken?.link?.subtitles ?? []).toHaveLength(1);
+});
+
+it('merges miauwatch subtitles over standard ones sharing a URL', () => {
+  const result = streamToResult(
+    {
+      title: 'Example.Movie.2020.1080p',
+      url: 'https://debrid.example/movie.mkv',
+      subtitles: [{ id: 'en', url: 'https://subs.example/en.srt' }],
+      behaviorHints: {
+        miauwatch: {
+          subtitles: [
+            {
+              id: 'en-ext',
+              language: 'en',
+              label: 'English SDH',
+              url: 'https://subs.example/en.srt',
+              headers: { Referer: 'https://site.example/' },
+            },
+            { language: 'it', url: 'https://subs.example/it.vtt' },
+          ],
+          skip: { intro: { start: 5, end: 65 } },
+        },
+      },
+    },
+    'tt0000001',
+    'movie'
+  );
+  expect(result?.link?.subtitles).toHaveLength(2);
+  expect(result?.link?.subtitles?.[0]).toMatchObject({
+    id: 'en-ext',
+    language: 'en',
+    label: 'English SDH',
+    format: 'srt',
+    url: 'https://subs.example/en.srt',
+    headers: { referer: 'https://site.example/' },
+  });
+  expect(result?.link?.subtitles?.[1]).toMatchObject({
+    language: 'it',
+    format: 'vtt',
+    url: 'https://subs.example/it.vtt',
+  });
+  expect(result?.link?.skip).toEqual({ intro: { start: 5, end: 65 } });
+});
+
+it('leaves torrent streams unchanged by subtitles and skip', () => {
+  const result = streamToResult(
+    {
+      title: 'Example.Movie.2020.1080p',
+      infoHash: HASH_A,
+      subtitles: [{ id: 'en', url: 'https://subs.example/en.srt' }],
+      behaviorHints: { miauwatch: { skip: { intro: { start: 10, end: 80 } } } },
+    },
+    'tt0000001',
+    'movie'
+  );
+  expect(result?.hash).toBe(HASH_A);
+  expect(result?.link).toBeUndefined();
+  expect(result && 'subtitles' in result).toBe(false);
+});
+
 it('numbers series streams with the episode the addon was asked for', () => {
   const asked = { season: 2, ep: 5 };
   const stream = (title: string, filename?: string) =>
