@@ -89,6 +89,7 @@ resolutions B5 (skip = second producer, code names `credits*` win over `skip.out
 ### CP1.1 Contract 1.9 types
 
 **Files:**
+
 - Modify: `packages/service-contracts/src/sources.ts` (`HttpLink` L31–52, contract version L306)
 
 **Produces (exact shapes, frozen for parallel waves):**
@@ -111,12 +112,14 @@ skip?: { intro?: SkipWindow; credits?: SkipWindow };
 ```
 
 Steps:
+
 - [ ] Add types + fields, bump contract to `'1.9'`, doc comments (since 1.9, resolved-at-playback, never persisted raw).
 - [ ] `bun run build:libs` + sources/backend typecheck green.
 
 ### CP1.2 Ingestion validation in http-link.ts
 
 **Files:**
+
 - Modify: `services/sources/src/normalize/http-link.ts`
 - Test: extend `services/sources/tests/http-sources.test.ts` (or new `http-link.test.ts` beside existing normalize tests — follow existing placement)
 
@@ -137,6 +140,7 @@ Steps:
 ### CP1.3 Stremio ingestion
 
 **Files:**
+
 - Modify: `services/sources/src/providers/stremio/stremio.ts` (`streamSchema`, `urlStreamToResult`)
 - Test: `services/sources/tests/stremio.test.ts`
 
@@ -152,6 +156,7 @@ Steps:
 ### CP1.4 Sealing + resolve round-trip
 
 **Files:**
+
 - Modify: `services/sources/src/service.ts` (`sealedLinkSchema` L66–76)
 - Test: `services/sources/tests/http-sources.test.ts` (extend the resolveHttp test) +
   `services/sources/tests/transport-mode.test.ts` (candidate survives search)
@@ -172,6 +177,7 @@ CP2.2 follows CP2.1 (same file). Contract shapes from CP1.1 are the frozen inter
 ### CP2.1 External subtitle candidates (list)
 
 **Files:**
+
 - Modify: `backend/src/routes/subtitles.types.ts` (provider union += `'http-source'`),
   `backend/src/services/subtitles/subtitles.service.ts` (internal union, `search()`, candidate record/reconstruction)
 - Test: `backend/src/services/subtitles/subtitles.service.test.ts`
@@ -196,13 +202,13 @@ from label containing `[sdh]`/`sdh` (case-insensitive), `styled: false`, `truste
 ### CP2.2 Guarded fetch, conversion, cache (bytes)
 
 **Files:**
+
 - Create: `backend/src/services/subtitles/external-subtitle-fetch.ts` (guarded fetch, unit-testable without HTTP server)
 - Modify: `backend/src/services/subtitles/subtitles.service.ts` (`getTrack()` branch, disk cache like OpenSubtitles `loadStoredTrack`)
 - Test: `backend/src/services/subtitles/external-subtitle-fetch.test.ts`, `subtitles.service.test.ts`
 
 - [ ] RED tests (fetch guard): private/loopback/link-local IP literal rejected; hostname
-      resolving to private IP rejected (injectable resolver); redirect to private rejected;
-      >3 redirects rejected; userinfo URL rejected; non-http(s) rejected; cross-origin
+      resolving to private IP rejected (injectable resolver); redirect to private rejected; >3 redirects rejected; userinfo URL rejected; non-http(s) rejected; cross-origin
       redirect strips `cookie`/`authorization`/`referer`; body >2 MiB aborted; timeout abort.
       (Track-level): SRT body → served VTT via existing `toWebVtt`; garbage body → empty
       track not crash; expired URL (403) → fresh `resolveHttp` + retry once → success;
@@ -218,6 +224,7 @@ from label containing `[sdh]`/`sdh` (case-insensitive), `styled: false`, `truste
 ### CP2.3 Skip merge into PlaybackDelivery
 
 **Files:**
+
 - Modify: `backend/src/services/playback/audio-playback.service.ts` (`chapterFields()` L242–256, `deliveryFromProbe()`),
   `backend/src/services/playback/playback-session.service.ts` (resolve skip per selected source; pass into delivery builders — trace exact call chain first: `knownDelivery` / `deliverWhenProbed`)
 - Test: `backend/src/services/playback/audio-playback.service.test.ts`, playback-session tests
@@ -249,6 +256,7 @@ File-disjoint from Phase 2 → same parallel wave, after CP1.1 interface freeze.
 ### CP3.1 Provider kind in menu + classification
 
 **Files:**
+
 - Modify: `frontend/src/features/player/ui/SubtitleMenu.tsx` (`isLocal` L96, source label L123–128),
   `frontend/src/features/player/hooks/useSubtitles.ts` (`isLocal` L41),
   `frontend/src/shared/i18n/messages/{en,it,lt}/subtitles.ts` (new key)
@@ -266,8 +274,8 @@ IT “Da questa fonte” / LT “Iš šio šaltinio”.
 - [ ] Implement: provider label branch + i18n keys ×3 locales; classification in both
       `isLocal` copies (check for a shared helper first — reuse if one exists).
 - [ ] GREEN: menu + useSubtitles tests + frontend typecheck for touched files.
-  **No changes** to `usePlaybackPrompts`, realtime delivery schema, or PlayerView
-  (verify by grep/diff — skip flows through existing fields).
+      **No changes** to `usePlaybackPrompts`, realtime delivery schema, or PlayerView
+      (verify by grep/diff — skip flows through existing fields).
 
 **Phase 3 gate:** targeted frontend tests green.
 
