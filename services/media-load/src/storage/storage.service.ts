@@ -444,6 +444,12 @@ export class StorageService extends (EventEmitter as new () => TypedEmitter<{
     // learning): existing files keep path/offset/length and new files sit strictly after
     // them, so the piece space and stored chunks stay valid. Checked before the same-salt
     // no-op, because a re-attach reopens the store with the persisted salt.
+    // Invariant: appended paths must be new (unique against existing and each other —
+    // upsertFiles keys rows by path, so a duplicate would persist in the layout but be
+    // dropped from storage_file) and appended offsets must be cumulative-contiguous from
+    // the existing files' total length (no gap, no overlap).
+    const appendedPaths = new Set(existing.files.map(file => file.path));
+    let appendedOffset = existing.files.reduce((total, file) => total + file.length, 0);
     const expanded =
       encryptedLayout.files.length > existing.files.length &&
       existing.files.every((file, index) => {
@@ -451,6 +457,12 @@ export class StorageService extends (EventEmitter as new () => TypedEmitter<{
         return (
           next.path === file.path && next.offset === file.offset && next.length === file.length
         );
+      }) &&
+      encryptedLayout.files.slice(existing.files.length).every(file => {
+        const valid = !appendedPaths.has(file.path) && file.offset === appendedOffset;
+        appendedPaths.add(file.path);
+        appendedOffset += file.length;
+        return valid;
       });
     if (expanded) {
       const next = {
