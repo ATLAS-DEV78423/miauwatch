@@ -547,10 +547,10 @@ export class TorrentAttacher {
       bitfield: storage.downloadedPieces?.length ? storage.downloadedPieces : undefined,
       link: () => this.links.get(sourceId),
       onLinkRefused: () => this.links.delete(sourceId),
-      openStore: (pieceLength, length) =>
+      openStore: (pieceLength, length, files) =>
         new EncryptedChunkStore(pieceLength, {
           path: storage.location,
-          files: [{ path: filename, length, offset: 0 }],
+          files,
           length,
           ...encryption,
         }),
