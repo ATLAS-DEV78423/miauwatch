@@ -1255,11 +1255,13 @@ export class PlaybackSessionService {
     if (!downloads) return;
     const hedge: NonNullable<LiveSession['hedge']> = { ownerKey: `hedge:${playbackId}` };
     live.hedge = hedge;
+    const acceptSource = modeAcceptSource(this.effectiveTransport());
     void this.preparation
       .prepare(live.playable, {
         through: 'warm',
         resolveOnly: true,
         avoidSourceIds: [live.sourceId],
+        ...(acceptSource ? { acceptSource } : {}),
         preferences: live.preferences,
         workClass: 'background',
         ownerKey: hedge.ownerKey,
@@ -1515,6 +1517,7 @@ export class PlaybackSessionService {
         : null;
       const deadline = Date.now() + STAND_IN_SEARCH_MS;
       const languages = viewerLanguages(preferences);
+      const transportAccepted = modeAcceptSource(this.effectiveTransport());
       for (let tries = 0; tries < MAX_CONVERSION_ALTERNATIVES; tries++) {
         const left = deadline - Date.now();
         if (left <= 0) return incomplete;
@@ -1527,6 +1530,7 @@ export class PlaybackSessionService {
             // Sources whose name already rules them out are not resolved at all.
             // The converted file's probed size, when known, is its quality ("1080p" at 704×480).
             acceptSource: source =>
+              (transportAccepted?.(source) ?? true) &&
               namedStandIn(source, reference.source, languages, referenceSize),
             // Ranked by what the client decodes: H.265 the server would convert is no stand-in.
             preferences: { ...preferences, decodesHevc: reference.decodesHevc },
