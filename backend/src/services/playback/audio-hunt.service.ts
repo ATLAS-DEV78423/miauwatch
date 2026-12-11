@@ -67,7 +67,7 @@ export interface AudioHuntRequest {
   preferences: PlaybackPreferences & { audioLanguage: string };
   /** Sources not to inspect (the one already playing). */
   exclude?: readonly number[];
-  /** Only sources this accepts may be hunted (the viewer's playback mode, when the hunt has one). */
+  /** Only sources this accepts may be hunted (the server's allowed transports, when set). */
   acceptSource?: (source: ContentSource) => boolean;
   budget: AudioHuntBudget;
   /**

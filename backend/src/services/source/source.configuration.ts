@@ -28,11 +28,11 @@ export const sourceConfigurationDefinition = serviceConfiguration({
     SOURCE_ALLOWED_TRANSPORTS: variable({
       label: 'Allowed transports',
       description:
-        'Server-wide ceiling on the transports searches and offers may use, whatever a viewer’s playback mode says: streaming-only asks for and offers HTTP sources only, torrent-only torrent sources only. All (the default, also when unset) leaves each viewer’s mode in charge, and background searches asking for both.',
+        'The transports this server may search for and offer, for every user: streaming-only asks for and offers HTTP sources only (the server never connects to torrent swarms), torrent-only torrent sources only. All (the default, also when unset) allows both.',
       options: {
-        all: 'All transports: each viewer’s playback mode decides',
-        'streaming-only': 'Streaming only: HTTP sources, whatever a viewer prefers',
-        'torrent-only': 'Torrent only: torrent sources, whatever a viewer prefers',
+        all: 'All transports: torrent and streaming sources',
+        'streaming-only': 'Streaming only: HTTP sources, no torrent connections',
+        'torrent-only': 'Torrent only: torrent sources, no streaming sources',
       },
       defaultValue: 'all',
       required: false,
