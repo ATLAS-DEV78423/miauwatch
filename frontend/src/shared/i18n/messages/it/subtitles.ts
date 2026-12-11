@@ -37,6 +37,7 @@ export const subtitles: Translation<typeof english> = {
   'subtitles.back': 'Indietro',
   'subtitles.moreLanguages': 'Altre lingue',
   'subtitles.files': 'Dai file',
+  'subtitles.source': 'Da questa fonte',
   'subtitles.synchronize': 'Sincronizza i sottotitoli',
   'subtitles.offsetValue': '{offset} s',
   'subtitles.count': '({count})',

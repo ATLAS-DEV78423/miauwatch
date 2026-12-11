@@ -125,7 +125,9 @@ function trackOption(candidate: SubtitleCandidateDto, index: number): RadioOptio
       ? translate('subtitles.embedded')
       : candidate.provider === 'torrent'
         ? translate('subtitles.files')
-        : translate('subtitles.online');
+        : candidate.provider === 'http-source'
+          ? translate('subtitles.source')
+          : translate('subtitles.online');
   return {
     value: candidate.id,
     label: [
