@@ -31,8 +31,10 @@ const TS_PACKET = 188;
 const TS_SYNC = 0x47;
 /** Subtitle renditions kept, and the backend sidecar cap on one rendition's length. */
 const MAX_RENDITIONS = 10;
+/** Renditions examined per layout, in playlist order (see the `ponytail:` note in learning). */
+const MAX_EXAMINED_RENDITIONS = 32;
 const MAX_RENDITION_LENGTH = 2 * 1024 * 1024;
-/** Layouts kept per playlist URL, so attaching the same link again does not ask every segment. */
+/** Layouts kept per playlist URL and video stem, so re-attaching does not ask every segment. */
 const LAYOUT_CACHE = 32;
 
 export interface HlsSegment {
@@ -83,6 +85,19 @@ export type ParsedPlaylist =
   | { kind: 'master'; variant: URL; subtitles: HlsSubtitleRendition[] }
   | { kind: 'media'; segments: PlaylistEntry[] };
 
+/**
+ * A refusal baked into a playlist's own content or its segments' reported sizes (live,
+ * encrypted, fMP4, oversize, no reported length): permanent for this link. A subclass of
+ * `ErrorWithStatus` (`add_error`, same messages) so existing callers see no change; rendition
+ * learning classifies policy vs transient by `instanceof`, never by message text — a resolver
+ * error wrapped as `ErrorWithStatus` can contain any words (a host named `live-…`).
+ */
+export class RenditionRefusedError extends ErrorWithStatus {
+  constructor(message: string) {
+    super(message, 'add_error');
+  }
+}
+
 const attribute = (line: string, name: string): string | undefined =>
   new RegExp(`(?:^|[:,])${name}=("[^"]*"|[^,]*)`).exec(line)?.[1]?.replace(/^"|"$/g, '');
 
@@ -90,14 +105,15 @@ const attribute = (line: string, name: string): string | undefined =>
  * Reads a playlist. A master playlist names its highest-bandwidth variant. A media playlist must
  * be complete (`#EXT-X-ENDLIST`), unencrypted and of MPEG-TS segments; anything else (a live
  * stream, encryption, fMP4, audio in its own rendition) cannot be one TS file and is refused.
- * @throws ErrorWithStatus `add_error` naming what the playlist needs that is not supported.
+ * @throws RenditionRefusedError (`ErrorWithStatus` `add_error`) naming what the playlist
+ * needs that is not supported.
  */
 export function parseHlsPlaylist(text: string, base: URL): ParsedPlaylist {
   const lines = text.split(/\r?\n/).map(line => line.trim());
   if (lines[0]?.replace(/^﻿/, '') !== '#EXTM3U')
-    throw new ErrorWithStatus('The http source is not an HLS playlist', 'add_error');
+    throw new RenditionRefusedError('The http source is not an HLS playlist');
   const unsupported = (what: string) =>
-    new ErrorWithStatus(`The HLS stream ${what}, which is not supported`, 'add_error');
+    new RenditionRefusedError(`The HLS stream ${what}, which is not supported`);
   if (lines.some(line => line.startsWith('#EXT-X-STREAM-INF'))) {
     const audioWithUri = new Set(
       lines
@@ -119,7 +135,7 @@ export function parseHlsPlaylist(text: string, base: URL): ParsedPlaylist {
           subtitles: attribute(line, 'SUBTITLES'),
         };
     }
-    if (!best) throw new ErrorWithStatus('The HLS master playlist lists no stream', 'add_error');
+    if (!best) throw new RenditionRefusedError('The HLS master playlist lists no stream');
     if (best.audio && audioWithUri.has(best.audio)) throw unsupported('has its audio apart');
     const subtitles: HlsSubtitleRendition[] = [];
     if (best.subtitles) {
@@ -165,7 +181,7 @@ export function parseHlsPlaylist(text: string, base: URL): ParsedPlaylist {
         // Without an offset a range continues the previous range of the same resource.
         const offset = pending.offset ?? ends.get(url.href) ?? 0;
         if (!(pending.length > 0) || !(offset >= 0))
-          throw new ErrorWithStatus('The HLS playlist has an invalid byte range', 'add_error');
+          throw new RenditionRefusedError('The HLS playlist has an invalid byte range');
         range = { offset, length: pending.length };
         ends.set(url.href, offset + pending.length);
         pending = undefined;
@@ -174,7 +190,7 @@ export function parseHlsPlaylist(text: string, base: URL): ParsedPlaylist {
       if (segments.length > MAX_SEGMENTS) throw unsupported('has too many segments');
     }
   }
-  if (!segments.length) throw new ErrorWithStatus('The HLS playlist lists no segment', 'add_error');
+  if (!segments.length) throw new RenditionRefusedError('The HLS playlist lists no segment');
   return { kind: 'media', segments };
 }
 
@@ -205,7 +221,8 @@ export class HlsReader {
    * @throws LinkRefusedError when the host refuses the link, subtitle playlists included.
    */
   async layout(link: HttpLink, videoStem: string, signal?: AbortSignal): Promise<HlsLayout> {
-    const cached = this.layouts.get(link.url);
+    const cacheKey = `${link.url}\0${videoStem}`;
+    const cached = this.layouts.get(cacheKey);
     if (cached) return cached;
     const linkUrl = new URL(link.url);
     let playlist = await this.playlist(linkUrl, link, signal);
@@ -227,7 +244,7 @@ export class HlsReader {
     const learned = await this.learnRenditions(renditions, link, videoStem, signal);
     const layout: HlsLayout = { segments, length: offset, subtitles: learned.files };
     if (!learned.transientFailure) {
-      this.layouts.set(link.url, layout);
+      this.layouts.set(cacheKey, layout);
       if (this.layouts.size > LAYOUT_CACHE) this.layouts.delete(this.layouts.keys().next().value!);
     }
     return layout;
@@ -244,12 +261,20 @@ export class HlsReader {
     signal?: AbortSignal
   ): Promise<{ files: HlsSubtitleFile[]; transientFailure: boolean }> {
     type Kept = { file: HlsSubtitleFile; isDefault: boolean };
-    const outcomes = await Promise.all(
-      renditions.map(async (rendition): Promise<Kept | 'policy' | 'transient'> => {
-        try {
-          const { parsed } = await this.playlist(new URL(rendition.uri), link, signal);
-          // ponytail: a rendition pointing at another master is dropped, like MAP renditions.
-          if (parsed.kind !== 'media') return 'policy';
+    const kept: Kept[] = [];
+    let transientFailure = false;
+    // ponytail: renditions are learned sequentially and at most MAX_EXAMINED_RENDITIONS are
+    // examined, bounding attach cost against a pathological master (the 4 MiB playlist cap
+    // admits tens of thousands of EXT-X-MEDIA lines); each rendition's segment sizing still
+    // runs 16-wide. Parallelize or raise the bound only with fixture evidence of larger
+    // real-world groups — dedupe and the 10-kept cap apply to whatever is examined.
+    for (const rendition of renditions.slice(0, MAX_EXAMINED_RENDITIONS)) {
+      let outcome: Kept | 'policy' | 'transient';
+      try {
+        const { parsed } = await this.playlist(new URL(rendition.uri), link, signal);
+        // ponytail: a rendition pointing at another master is dropped, like MAP renditions.
+        if (parsed.kind !== 'media') outcome = 'policy';
+        else {
           const sized = await this.sizeAll(parsed.segments, link, signal, true);
           let offset = 0;
           const segments = parsed.segments.map((entry, index) => {
@@ -257,25 +282,25 @@ export class HlsReader {
             offset += segment.length;
             return segment;
           });
-          if (!offset || offset > MAX_RENDITION_LENGTH) return 'policy';
-          const language = renditionLanguage(rendition);
-          return {
-            isDefault: rendition.default,
-            file: {
-              name: renditionName(videoStem, language, rendition),
-              ...(language ? { language } : {}),
-              segments,
-              length: offset,
-            },
-          };
-        } catch (error) {
-          if (error instanceof LinkRefusedError || signal?.aborted) throw error;
-          return isPolicyRefusal(error) ? 'policy' : 'transient';
+          if (!offset || offset > MAX_RENDITION_LENGTH) outcome = 'policy';
+          else {
+            const language = renditionLanguage(rendition);
+            outcome = {
+              isDefault: rendition.default,
+              file: {
+                name: renditionName(videoStem, language, rendition),
+                ...(language ? { language } : {}),
+                segments,
+                length: offset,
+              },
+            };
+          }
         }
-      })
-    );
-    const kept: Kept[] = [];
-    for (const outcome of outcomes) {
+      } catch (error) {
+        if (error instanceof LinkRefusedError || signal?.aborted) throw error;
+        outcome = error instanceof RenditionRefusedError ? 'policy' : 'transient';
+      }
+      if (outcome === 'transient') transientFailure = true;
       if (typeof outcome === 'string') continue;
       const duplicate = kept.findIndex(candidate => candidate.file.name === outcome.file.name);
       if (duplicate < 0) kept.push(outcome);
@@ -283,7 +308,7 @@ export class HlsReader {
     }
     return {
       files: kept.slice(0, MAX_RENDITIONS).map(candidate => candidate.file),
-      transientFailure: outcomes.some(outcome => outcome === 'transient'),
+      transientFailure,
     };
   }
 
@@ -356,14 +381,14 @@ export class HlsReader {
       signal
     );
     if (contentLength(response) > MAX_PLAYLIST_BYTES)
-      throw new ErrorWithStatus('The HLS playlist is too large', 'add_error');
+      throw new RenditionRefusedError('The HLS playlist is too large');
     let text = '';
     const decoder = new TextDecoder();
     let bytes = 0;
     for await (const chunk of bodyChunks(response, 0, signal)) {
       bytes += chunk.length;
       if (bytes > MAX_PLAYLIST_BYTES)
-        throw new ErrorWithStatus('The HLS playlist is too large', 'add_error');
+        throw new RenditionRefusedError('The HLS playlist is too large');
       text += decoder.decode(chunk, { stream: true });
     }
     return { parsed: parseHlsPlaylist(text + decoder.decode(), final), url: final };
@@ -398,12 +423,12 @@ export class HlsReader {
     if (strip) {
       const head = await readHead(response, response.status === 206 ? 0 : from, signal);
       skip = tsSyncOffset(head);
-      if (skip < 0) throw new ErrorWithStatus('An HLS segment holds no MPEG-TS data', 'add_error');
+      if (skip < 0) throw new RenditionRefusedError('An HLS segment holds no MPEG-TS data');
     } else {
       void response.body?.cancel().catch(() => undefined);
     }
     if (!total || total <= skip)
-      throw new ErrorWithStatus('An HLS segment did not report its size', 'add_error');
+      throw new RenditionRefusedError('An HLS segment did not report its size');
     return { skip, length: total - skip };
   }
 
@@ -456,16 +481,21 @@ export function segmentAt(layout: HlsLayout, offset: number): number {
 /** The LANGUAGE token usable in a sidecar name: lowercased BCP-47-ish, else none (undetermined). */
 function renditionLanguage(rendition: HlsSubtitleRendition): string | undefined {
   const token = rendition.language?.trim().toLowerCase().replace(/_/g, '-');
-  return token && /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/.test(token) ? token : undefined;
+  return token && token !== 'und' && /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/.test(token)
+    ? token
+    : undefined;
 }
 
-/** `<stem>.<lang>[.sdh][.forced].vtt`; SDH/CC as a NAME word marks the SDH rendition. */
+/** `<stem>.<lang>[.sdh][.forced].vtt`; an SDH/CC token in NAME marks the SDH rendition. */
 function renditionName(
   videoStem: string,
   language: string | undefined,
   rendition: HlsSubtitleRendition
 ): string {
-  const sdh = /\b(?:sdh|cc)\b/i.test(rendition.name ?? '');
+  const sdh = (rendition.name ?? '')
+    .toLowerCase()
+    .split(/[^a-z]+/)
+    .some(token => token === 'sdh' || token === 'cc');
   const parts = [
     videoStem.trim(),
     language,
@@ -473,20 +503,6 @@ function renditionName(
     rendition.forced ? 'forced' : undefined,
   ].filter(Boolean);
   return `${parts.join('.')}.vtt`;
-}
-
-/**
- * A rendition refusal baked into its playlist or segment sizes (live, encrypted, MAP, no
- * reported length, over the caps): permanent for this link, so the layout may be cached.
- * Anything else (a dead host, a network error) is transient and must not be cached.
- */
-function isPolicyRefusal(error: unknown): boolean {
-  return (
-    error instanceof ErrorWithStatus &&
-    /live|encrypted|fMP4|no segment|too many segments|invalid byte range|not an HLS playlist|too large|did not report its size/.test(
-      error.message
-    )
-  );
 }
 
 /** `url`'s path on a mirror origin; none when the mirror is not an http(s) origin. */
