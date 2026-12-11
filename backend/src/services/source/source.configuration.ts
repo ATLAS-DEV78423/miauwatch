@@ -25,6 +25,19 @@ export const sourceConfigurationDefinition = serviceConfiguration({
       required: false,
       transform: transforms.boolean(),
     }),
+    SOURCE_ALLOWED_TRANSPORTS: variable({
+      label: 'Allowed transports',
+      description:
+        'Server-wide ceiling on the transports searches and offers may use, whatever a viewer’s playback mode says: streaming-only asks for and offers HTTP sources only, torrent-only torrent sources only. All (the default, also when unset) leaves each viewer’s mode in charge, and background searches asking for both.',
+      options: {
+        all: 'All transports: each viewer’s playback mode decides',
+        'streaming-only': 'Streaming only: HTTP sources, whatever a viewer prefers',
+        'torrent-only': 'Torrent only: torrent sources, whatever a viewer prefers',
+      },
+      defaultValue: 'all',
+      required: false,
+      transform: transforms.enum({ values: ['all', 'streaming-only', 'torrent-only'] as const }),
+    }),
     LEAK_TOLERANCE: variable({
       description: 'How long before an episode airs to begin searching for sources',
       required: false,

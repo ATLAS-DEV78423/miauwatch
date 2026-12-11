@@ -1,6 +1,8 @@
 import { logger } from '@logger';
 
+import type { ContentSource } from '@entities/content-source.entity';
 import type { PlaybackGrant } from '@entities/playback-grant.entity';
+import type { PlaybackMode } from '@entities/user.entity';
 import { playableFromKey, type PlayableRef } from '@mytypes/playable.types';
 import type { MediaLoadClientService } from '@services/media-load/media-load-client.service';
 import type {
@@ -49,6 +51,21 @@ export interface PreparedNextEpisode {
   sessionId?: string;
   playable: PlayableRef;
   preferences: PlaybackPreferences;
+  /** The viewer's playback mode, retained on the prepared session. */
+  playbackMode?: PlaybackMode;
+}
+
+/**
+ * The predicate keeping a hunt to the viewer's playback mode: streaming takes http sources,
+ * torrent takes the rest. No mode (the prepared session is gone) scopes nothing. Mirrors
+ * `modeAcceptSource` in playback-session.service.ts.
+ */
+function modeAcceptSource(
+  playbackMode?: PlaybackMode
+): ((source: ContentSource) => boolean) | undefined {
+  if (!playbackMode) return undefined;
+  const transport = playbackMode === 'streaming' ? 'http' : 'torrent';
+  return source => (source.transport ?? 'torrent') === transport;
 }
 
 export interface NextEpisodePrefetchDependencies {
@@ -99,6 +116,8 @@ interface PrefetchJob {
   playable: PlayableRef;
   playableKey: string;
   preferences: PlaybackPreferences;
+  /** The viewer's playback mode from the prepared session; absent when that session is gone. */
+  playbackMode?: PlaybackMode;
   /** The TV asked for the episode's remux once downloaded. */
   remux: boolean;
   expiresAt: number;
@@ -156,8 +175,13 @@ export class NextEpisodePrefetchService {
     const key = `${grant.userId}:${grant.playableKey}`;
     const running = this.jobs.get(key);
     // A prepared session gone since (a source judged fake fails it over) says nothing about the
-    // language: the prefetch under way stands.
-    if (running && (!prepared || running.preferences.audioLanguage === preferences.audioLanguage)) {
+    // language: the prefetch under way stands. Another mode replaces it, as another language does.
+    if (
+      running &&
+      (!prepared ||
+        (running.preferences.audioLanguage === preferences.audioLanguage &&
+          prepared.playbackMode === running.playbackMode))
+    ) {
       if (options.remux && !running.remux) {
         running.remux = true;
         // Not yet admitted (or replaced since by another job's): its handoff asks once it is.
@@ -181,6 +205,7 @@ export class NextEpisodePrefetchService {
       playable,
       playableKey: grant.playableKey,
       preferences,
+      ...(prepared?.playbackMode ? { playbackMode: prepared.playbackMode } : {}),
       remux: options.remux === true,
       expiresAt: now + this.deps.ttlMs,
       slot,
@@ -227,11 +252,13 @@ export class NextEpisodePrefetchService {
     // check or admission that fails keeps it, reported without the language confirmed.
     let found: { id: number } | null = null;
     try {
+      const acceptSource = modeAcceptSource(job.playbackMode);
       found = this.deps.audioHunt
         ? await this.deps.audioHunt.hunt({
-            key: `next:${job.key}:${language}:${job.preferences.allowHevc ? 'hevc' : 'avc'}`,
+            key: `next:${job.key}:${language}:${job.preferences.allowHevc ? 'hevc' : 'avc'}${job.playbackMode ? `:${job.playbackMode}` : ''}`,
             playable: job.playable,
             preferences: { ...job.preferences, audioLanguage: language },
+            ...(acceptSource ? { acceptSource } : {}),
             budget: NEXT_EPISODE_HUNT,
             wanted: () => this.current(job),
           })
@@ -242,6 +269,7 @@ export class NextEpisodePrefetchService {
           through: 'warm',
           resolveOnly: true,
           sourceId: found.id,
+          ...(job.playbackMode ? { playbackMode: job.playbackMode } : {}),
           preferences: job.preferences,
           workClass: 'background',
         });
@@ -281,6 +309,7 @@ export class NextEpisodePrefetchService {
         through: 'warm',
         resolveOnly: true,
         avoidSourceIds: avoid,
+        ...(job.playbackMode ? { playbackMode: job.playbackMode } : {}),
         preferences: job.preferences,
         workClass: 'background',
       });

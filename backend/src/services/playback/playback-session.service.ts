@@ -1551,6 +1551,8 @@ export class PlaybackSessionService {
     sessionId?: string;
     playable: PlayableRef;
     preferences: AudioPlaybackPreferences & PlaybackPreferences;
+    /** The viewer's playback mode, retained on the session: the prefetch keeps to its transport. */
+    playbackMode?: PlaybackMode;
   } | null {
     const keyHash = this.hash(streamingKey);
     for (const live of this.liveSessions.values()) {
@@ -1560,6 +1562,7 @@ export class PlaybackSessionService {
         ...(live.sessionId ? { sessionId: live.sessionId } : {}),
         playable: live.playable,
         preferences: live.preferences,
+        ...(live.playbackMode ? { playbackMode: live.playbackMode } : {}),
       };
     }
     return null;

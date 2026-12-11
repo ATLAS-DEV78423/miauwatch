@@ -355,6 +355,7 @@ export class SourceService {
         language
       );
       const scope = searchScope(movie.contentDirectoriesSearched ?? [], language);
+      const transport = this.transportFor(playbackMode);
       const plan = await this.planSearch(() =>
         this.providerStats!.planMovie(language ?? audioLanguage)
       );
@@ -374,7 +375,7 @@ export class SourceService {
             purpose: isOnDemand ? 'interactive' : 'background',
             ...scope,
             ...withPlan(plan, scope),
-            ...(playbackMode ? { transport: this.transportFor(playbackMode) } : {}),
+            ...(transport ? { transport } : {}),
           },
           this.searchLifetime.signal
         )) {
@@ -865,7 +866,8 @@ export class SourceService {
   ): Promise<TVRelease[]> {
     // The audio language orders the providers: a search for another one is not the same search.
     // Neither is a search for another transport: its releases are another mode's to offer.
-    const key = `${episode.showImdbId ?? episode.showTmdbId}:${episode.seasonNumber}:${episode.episodeNumber}${language ? `:${language}` : episode.audioLanguage ? `|audio:${episode.audioLanguage}` : ''}${episode.playbackMode ? `|transport:${this.transportFor(episode.playbackMode)}` : ''}`;
+    const transport = this.transportFor(episode.playbackMode);
+    const key = `${episode.showImdbId ?? episode.showTmdbId}:${episode.seasonNumber}:${episode.episodeNumber}${language ? `:${language}` : episode.audioLanguage ? `|audio:${episode.audioLanguage}` : ''}${transport ? `|transport:${transport}` : ''}`;
     const cached = this.tvReleaseSearches.get(key);
     const entry =
       cached && cached.expiresAt > Date.now() ? cached : this.startTVSearch(key, episode, language);
@@ -945,6 +947,7 @@ export class SourceService {
             this.providerStats!.planEpisode(episode.showTmdbId!, language ?? episode.audioLanguage)
           )
         : null;
+      const transport = this.transportFor(episode.playbackMode);
       for await (const item of this.sourcesClient.search(
         {
           media: {
@@ -962,7 +965,7 @@ export class SourceService {
           purpose: 'interactive',
           ...scope,
           ...withPlan(plan, scope),
-          ...(episode.playbackMode ? { transport: this.transportFor(episode.playbackMode) } : {}),
+          ...(transport ? { transport } : {}),
         },
         AbortSignal.any([this.searchLifetime.signal, timeout])
       )) {
@@ -1145,8 +1148,20 @@ export class SourceService {
     return this.offeredTo(await this.contentSourceRepository.findByMovieId(movieId), playbackMode);
   }
 
-  /** The transport a viewer's playback mode is offered; no mode (background) offers both. */
+  /**
+   * The transport a viewer's playback mode is effectively offered. The admin ceiling
+   * (`SOURCE_ALLOWED_TRANSPORTS`) wins silently over the stored per-user preference, which DTOs
+   * and sessions still report as stored: under `streaming-only`/`torrent-only` every search and
+   * offer uses the one allowed transport, background searches included. Unset, `all` or unknown
+   * leaves the mode in charge; no mode then offers both.
+   */
   private transportFor(playbackMode?: PlaybackMode): SourceTransport | undefined {
+    const ceiling = this.config.get('SOURCE_ALLOWED_TRANSPORTS');
+    if (ceiling === 'streaming-only' || ceiling === 'torrent-only') {
+      // The ceiling admits one transport: the viewer's own when it matches, else the allowed
+      // one (server wins) — and a background search, which has no mode, gets the allowed one.
+      return ceiling === 'streaming-only' ? 'http' : 'torrent';
+    }
     return playbackMode === 'streaming'
       ? 'http'
       : playbackMode === 'torrent'
