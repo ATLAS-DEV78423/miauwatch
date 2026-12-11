@@ -2183,13 +2183,11 @@ describe('PlaybackSessionService audio language hunt', () => {
     {
       sourceLanguages,
       fileLanguages,
-      playbackMode,
       ceilingTransport,
     }: {
       sourceLanguages?: string[];
       fileLanguages?: string[];
-      playbackMode?: 'streaming' | 'torrent';
-      /** The admin ceiling's transport, as SourceService.effectiveTransport would report it. */
+      /** The server ceiling's transport, as SourceService.effectiveTransport would report it. */
       ceilingTransport?: 'http' | 'torrent';
     } = {}
   ) => {
@@ -2201,14 +2199,9 @@ describe('PlaybackSessionService audio language hunt', () => {
         prepare: async () => ({ source, target: movie(source), state: 'cold' }),
       } as never,
       config: { getOrThrow: () => 60000 } as never,
-      ...(playbackMode
-        ? {
-            users: {
-              findWatchOnceById: jest.fn().mockResolvedValue({ watchOnce: false }),
-              findPlaybackModeById: jest.fn().mockResolvedValue({ playbackMode }),
-            } as never,
-          }
-        : {}),
+      users: {
+        findWatchOnceById: jest.fn().mockResolvedValue({ watchOnce: false }),
+      } as never,
       ...(ceilingTransport
         ? { sources: { effectiveTransport: () => ceilingTransport } as never }
         : {}),
@@ -2315,18 +2308,19 @@ describe('PlaybackSessionService audio language hunt', () => {
     expect(having.audioHunt.hunt).not.toHaveBeenCalled();
   });
 
-  it("keeps a streaming viewer's hunt to http sources, keyed apart from a torrent one", async () => {
-    const { service, audioHunt } = setup(japanese, { id: 7 }, { playbackMode: 'streaming' });
+  it('keeps the hunt to http under a streaming-only ceiling, keyed apart from a torrent one', async () => {
+    const { service, audioHunt } = setup(japanese, { id: 7 }, { ceilingTransport: 'http' });
     await service.create('user', episode, english);
     await new Promise(resolve => setImmediate(resolve));
     const request = audioHunt.hunt.mock.calls[0]![0];
-    expect(request.key).toBe('e:5:1:3:en:avc:streaming');
+    expect(request.key).toBe('e:5:1:3:en:avc:http');
     expect(request.acceptSource({ transport: 'http' })).toBe(true);
     expect(request.acceptSource({ transport: 'torrent' })).toBe(false);
+    expect(request.acceptSource({})).toBe(false);
   });
 
-  it("keeps a torrent viewer's hunt to torrent sources", async () => {
-    const { service, audioHunt } = setup(japanese, { id: 7 }, { playbackMode: 'torrent' });
+  it('keeps the hunt to torrent sources under a torrent-only ceiling', async () => {
+    const { service, audioHunt } = setup(japanese, { id: 7 }, { ceilingTransport: 'torrent' });
     await service.create('user', episode, english);
     await new Promise(resolve => setImmediate(resolve));
     const request = audioHunt.hunt.mock.calls[0]![0];
@@ -2337,44 +2331,17 @@ describe('PlaybackSessionService audio language hunt', () => {
     expect(request.acceptSource({})).toBe(true);
   });
 
-  it("keeps the hunt ahead for the next episode to the viewer's transport too", async () => {
-    const { service, audioHunt } = setup(japanese, { id: 7 }, { playbackMode: 'streaming' });
+  it("keeps the hunt ahead for the next episode to the server's transport too", async () => {
+    const { service, audioHunt } = setup(japanese, { id: 7 }, { ceilingTransport: 'http' });
     await service.create('user', episode, english, { deferDownload: true });
     await new Promise(resolve => setImmediate(resolve));
     const request = audioHunt.hunt.mock.calls[0]![0];
-    expect(request.key).toBe('e:5:1:3:en:avc:streaming');
+    expect(request.key).toBe('e:5:1:3:en:avc:http');
     expect(request.acceptSource({ transport: 'torrent' })).toBe(false);
     expect(request.acceptSource({ transport: 'http' })).toBe(true);
   });
 
-  it('keeps a torrent viewer’s hunt to http under a streaming-only ceiling', async () => {
-    const { service, audioHunt } = setup(
-      japanese,
-      { id: 7 },
-      { playbackMode: 'torrent', ceilingTransport: 'http' }
-    );
-    await service.create('user', episode, english);
-    await new Promise(resolve => setImmediate(resolve));
-    const request = audioHunt.hunt.mock.calls[0]![0];
-    expect(request.acceptSource({ transport: 'http' })).toBe(true);
-    expect(request.acceptSource({ transport: 'torrent' })).toBe(false);
-    expect(request.acceptSource({})).toBe(false);
-  });
-
-  it('keeps a streaming viewer’s hunt to torrent under a torrent-only ceiling', async () => {
-    const { service, audioHunt } = setup(
-      japanese,
-      { id: 7 },
-      { playbackMode: 'streaming', ceilingTransport: 'torrent' }
-    );
-    await service.create('user', episode, english);
-    await new Promise(resolve => setImmediate(resolve));
-    const request = audioHunt.hunt.mock.calls[0]![0];
-    expect(request.acceptSource({ transport: 'torrent' })).toBe(true);
-    expect(request.acceptSource({ transport: 'http' })).toBe(false);
-  });
-
-  it('leaves the hunt unscoped when the viewer has no mode', async () => {
+  it('leaves the hunt unscoped when the server allows both transports', async () => {
     const { service, audioHunt } = setup(japanese);
     await service.create('user', episode, english);
     await new Promise(resolve => setImmediate(resolve));
@@ -2383,7 +2350,7 @@ describe('PlaybackSessionService audio language hunt', () => {
     expect(request).not.toHaveProperty('acceptSource');
   });
 
-  it('passes the mode predicate through the hunt to preparation', async () => {
+  it('passes the ceiling predicate through the hunt to preparation', async () => {
     const prepare = jest.fn().mockResolvedValue({ source: null, target: null, state: 'cold' });
     const audioHunt = new AudioHuntService({
       preparation: { prepare } as never,
@@ -2405,8 +2372,8 @@ describe('PlaybackSessionService audio language hunt', () => {
       config: { getOrThrow: () => 60000 } as never,
       users: {
         findWatchOnceById: jest.fn().mockResolvedValue({ watchOnce: false }),
-        findPlaybackModeById: jest.fn().mockResolvedValue({ playbackMode: 'streaming' }),
       } as never,
+      sources: { effectiveTransport: () => 'http' } as never,
       audioPlaybackService: {
         knownDelivery: jest.fn().mockResolvedValue(japanese),
         knownProbe: jest.fn().mockResolvedValue(null),

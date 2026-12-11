@@ -4,7 +4,6 @@ import parseTorrent from 'parse-torrent';
 
 import type { ContentSource } from '@entities/content-source.entity';
 import type { EpisodeSource } from '@entities/episode-source.entity';
-import type { PlaybackMode } from '@entities/user.entity';
 import { ErrorWithStatus } from '@errors/error-with-status.error';
 import type { PlayableRef } from '@mytypes/playable.types';
 import type { PreloadWarmupSnapshot, PreloadWarmupState } from '@mytypes/preload.types';
@@ -116,11 +115,6 @@ export interface PreparationOptions {
   resolveOnly?: boolean;
   /** With `warm`: where playback will resume, as a fraction (0–1) of the playable's duration. */
   resumeFraction?: number;
-  /**
-   * The viewer's playback mode: only sources of that transport are eligible, fallbacks
-   * included. Absent (prefetch/background) both transports are eligible.
-   */
-  playbackMode?: PlaybackMode;
 }
 
 /**
@@ -228,8 +222,7 @@ export class PlayablePreparationService {
           contentDirectoriesSearched: media.local.contentDirectoriesSearched,
         },
         options.workClass === 'interactive' ? 3_000 : 500,
-        options.preferences.audioLanguage,
-        options.playbackMode
+        options.preferences.audioLanguage
       )
       .then(avoid);
     this.throwIfAborted(options.signal);
@@ -403,7 +396,6 @@ export class PlayablePreparationService {
         ? { audioLanguage: options.preferences.audioLanguage }
         : {}),
       ...(options.acceptSource ? { acceptSource: options.acceptSource } : {}),
-      ...(options.playbackMode ? { playbackMode: options.playbackMode } : {}),
     });
     this.throwIfAborted(options.signal);
     /** Every eligible match: the fallbacks when the viewer's choice turns out unplayable. */

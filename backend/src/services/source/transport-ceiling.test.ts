@@ -25,7 +25,7 @@ const summaryItem: SourceSearchItem = {
   retryAfter: '2026-12-01T00:00:00.000Z',
 };
 
-const setup = () => {
+const setup = (ceiling: string) => {
   const mockMovie = createMockMovie();
   const mockMovieRepository = new MovieRepository({} as never) as jest.Mocked<MovieRepository>;
   const mockContentSourceRepository = new ContentSourceRepository(
@@ -33,7 +33,8 @@ const setup = () => {
   ) as jest.Mocked<ContentSourceRepository>;
   const mockDatabase = new Database({} as never) as jest.Mocked<Database>;
   const mockConfigService = new ConfigurationService() as jest.Mocked<ConfigurationService>;
-  mockConfigService.get.mockReturnValue(undefined as never);
+  mockConfigService.get.mockImplementation(((key: string) =>
+    key === 'SOURCE_ALLOWED_TRANSPORTS' ? ceiling : undefined) as never);
   mockConfigService.getOrThrow.mockReturnValue(false as never);
   const mockPeers = { getStatus: jest.fn().mockReturnValue({ status: 'ready', vpn: 'protected' }) };
   const mockSourceMetadataFileService = new SourceMetadataFileService(
@@ -97,54 +98,42 @@ const movieArg = (movie: ReturnType<typeof createMockMovie>) => ({
   contentDirectoriesSearched: [] as string[],
 });
 
-describe('playback mode filtering of stored movie sources', () => {
-  it('searches http instead of stopping at stored torrents for a streaming viewer', async () => {
-    const { service, mockMovie, mockContentSourceRepository, mockSourcesClient } = setup();
+describe('server transport ceiling filtering of stored movie sources', () => {
+  it('streaming-only ceiling: searches http instead of stopping at stored torrents', async () => {
+    const { service, mockMovie, mockContentSourceRepository, mockSourcesClient } =
+      setup('streaming-only');
     mockContentSourceRepository.findByMovieId.mockResolvedValue([
       createMockContentSource({ transport: 'torrent' }),
     ]);
 
-    const sources = await service.getSourcesForMovieWithOnDemandSearch(
-      movieArg(mockMovie),
-      5_000,
-      undefined,
-      'streaming'
-    );
+    const sources = await service.getSourcesForMovieWithOnDemandSearch(movieArg(mockMovie), 5_000);
 
     expect(mockSourcesClient.search).toHaveBeenCalled();
     expect(mockSourcesClient.search.mock.calls[0][0].transport).toBe('http');
     expect(sources).toEqual([]);
   });
 
-  it('searches torrents instead of stopping at stored http sources for a torrent viewer', async () => {
-    const { service, mockMovie, mockContentSourceRepository, mockSourcesClient } = setup();
+  it('torrent-only ceiling: searches torrents instead of stopping at stored http sources', async () => {
+    const { service, mockMovie, mockContentSourceRepository, mockSourcesClient } =
+      setup('torrent-only');
     mockContentSourceRepository.findByMovieId.mockResolvedValue([
       createMockContentSource({ transport: 'http' }),
     ]);
 
-    const sources = await service.getSourcesForMovieWithOnDemandSearch(
-      movieArg(mockMovie),
-      5_000,
-      undefined,
-      'torrent'
-    );
+    const sources = await service.getSourcesForMovieWithOnDemandSearch(movieArg(mockMovie), 5_000);
 
     expect(mockSourcesClient.search).toHaveBeenCalled();
     expect(mockSourcesClient.search.mock.calls[0][0].transport).toBe('torrent');
     expect(sources).toEqual([]);
   });
 
-  it('serves a stored http source without searching for a streaming viewer', async () => {
-    const { service, mockMovie, mockContentSourceRepository, mockSourcesClient } = setup();
+  it('streaming-only ceiling: serves a stored http source without searching', async () => {
+    const { service, mockMovie, mockContentSourceRepository, mockSourcesClient } =
+      setup('streaming-only');
     const stored = createMockContentSource({ transport: 'http' });
     mockContentSourceRepository.findByMovieId.mockResolvedValue([stored]);
 
-    const sources = await service.getSourcesForMovieWithOnDemandSearch(
-      movieArg(mockMovie),
-      5_000,
-      undefined,
-      'streaming'
-    );
+    const sources = await service.getSourcesForMovieWithOnDemandSearch(movieArg(mockMovie), 5_000);
 
     expect(sources).toEqual([stored]);
     expect(mockSourcesClient.search).not.toHaveBeenCalled();

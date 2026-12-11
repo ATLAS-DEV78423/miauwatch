@@ -7,7 +7,6 @@ import { type Quality, VideoCodec } from '@miauwatch/source-metadata-extractor';
 import type { Database } from '@database/database';
 import type { ContentSource } from '@entities/content-source.entity';
 import type { PlaybackGrant } from '@entities/playback-grant.entity';
-import type { PlaybackMode } from '@entities/user.entity';
 import type { ConfigService } from '@mytypes/configuration';
 import type { PlayableRef } from '@mytypes/playable.types';
 import type { ContentSourceRepository } from '@repositories/content-source.repository';
@@ -209,8 +208,6 @@ interface LiveSession {
   retiring?: boolean;
   /** The viewer chose the source: it plays as chosen, converted when it needs it. */
   chosenSource?: boolean;
-  /** The viewer's playback mode, retained so its audio hunt stays to that transport. */
-  playbackMode?: PlaybackMode;
   /**
    * Prepared ahead (the next episode) with its download deferred: nobody waits on its source
    * until a stream opens, so a swarm that has not started yet is not starving anyone.
@@ -228,10 +225,9 @@ interface LiveSession {
 }
 
 /**
- * The predicate keeping a hunt to the effective transport: http takes http sources, torrent
- * takes the rest. No effective transport (no ceiling and no mode loaded) scopes nothing. Built
- * from the effective transport, not the raw mode, so a ceiling-conflicting mode cannot
- * intersect the hunt to nothing. Mirrors the prefetch's in next-episode-prefetch.service.ts.
+ * The predicate keeping a hunt to the server's effective transport: http takes http sources,
+ * torrent takes the rest. No effective transport (the server allows both) scopes nothing.
+ * Mirrors the prefetch's in next-episode-prefetch.service.ts.
  */
 function modeAcceptSource(
   transport?: SourceTransport
@@ -291,10 +287,10 @@ export interface PlaybackSessionServiceOptions {
   playedSources?: Pick<ContentSourceRepository, 'recordPlayed'>;
   remux?: Pick<TvRemuxService, 'existing' | 'onChange' | 'request' | 'status' | 'usable'>;
   watchOnce?: WatchOnceService;
-  users?: Pick<UserRepository, 'findWatchOnceById' | 'findPlaybackModeById'>;
+  users?: Pick<UserRepository, 'findWatchOnceById'>;
   /** Looks for a source with the viewer's audio language when the chosen one lacks it. */
   audioHunt?: Pick<AudioHuntService, 'hunt'>;
-  /** The transport a viewer's mode effectively gets (admin ceiling applied), for hunt scoping. */
+  /** The transport the server's setting effectively allows, for hunt scoping. */
   sources?: Pick<SourceService, 'effectiveTransport'>;
 }
 
@@ -334,7 +330,7 @@ export class PlaybackSessionService {
     'existing' | 'onChange' | 'request' | 'status' | 'usable'
   >;
   private readonly watchOnce?: WatchOnceService;
-  private readonly users?: Pick<UserRepository, 'findWatchOnceById' | 'findPlaybackModeById'>;
+  private readonly users?: Pick<UserRepository, 'findWatchOnceById'>;
   private readonly audioHunt?: Pick<AudioHuntService, 'hunt'>;
   private readonly sources?: Pick<SourceService, 'effectiveTransport'>;
 
@@ -404,19 +400,11 @@ export class PlaybackSessionService {
       sourceId?: number;
       deferDownload?: boolean;
       sessionId?: string;
-      /** The viewer's playback mode: fallbacks are held to it too. */
-      playbackMode?: PlaybackMode;
     } = {}
   ): Promise<PlaybackSession | null> {
     // Prefetches never download or download-verify a file, so watch-once does not apply to them.
     const user = options.deferDownload ? undefined : await this.users?.findWatchOnceById(userId);
     const watchOnce = user?.watchOnce === true ? this.watchOnce : undefined;
-    // The viewer's mode, retained on the session so its audio hunt asks only for its transport:
-    // the caller passes it when it loaded it, else it is read here.
-    const playbackMode =
-      options.playbackMode ??
-      (await this.users?.findPlaybackModeById?.(userId))?.playbackMode ??
-      undefined;
     const watchOwner = this.watchOwnerKey(userId, playable);
     // Warm where the player will resume, as the details warmup did, not over it from the start.
     const resumeFraction = options.deferDownload
@@ -450,7 +438,6 @@ export class PlaybackSessionService {
           ? { preferSourceIds: [prefetched] }
           : {}),
         ...(acceptSource ? { acceptSource } : {}),
-        ...(playbackMode ? { playbackMode } : {}),
         preferences: { ...preferences, allowHevc, decodesHevc },
         workClass: 'interactive',
         ownerKey: this.playableKey(playable),
@@ -746,7 +733,6 @@ export class PlaybackSessionService {
       preferences: { ...preferences, allowHevc, decodesHevc },
       filePath: prepared.target?.filePath,
       ...(options.sourceId ? { chosenSource: true } : {}),
-      ...(playbackMode ? { playbackMode } : {}),
       ...(options.deferDownload ? { deferred: true } : {}),
       durationSeconds: delivery?.durationSeconds,
       samples: [],
@@ -755,16 +741,11 @@ export class PlaybackSessionService {
     // The remux may have progressed while the session was set up, with no event left to hear.
     if (awaitingRemux) void this.recheckRemux(playbackId);
     if (options.deferDownload)
-      void this.huntAudioAhead(
-        playable,
-        prepared.target ?? null,
-        {
-          ...preferences,
-          allowHevc,
-          decodesHevc,
-        },
-        playbackMode
-      );
+      void this.huntAudioAhead(playable, prepared.target ?? null, {
+        ...preferences,
+        allowHevc,
+        decodesHevc,
+      });
     else if (delivery && !pendingTarget) this.huntAudio(playbackId, delivery);
     if (pendingTarget) {
       this.deliverWhenProbed(pendingTarget, preferences, {
@@ -1286,10 +1267,10 @@ export class PlaybackSessionService {
     }).audio;
     if (audioVerdict(playing, language) !== 'lacks') return;
     const current = () => this.liveSessions.get(playbackId) === live && !live.retiring;
-    const acceptSource = modeAcceptSource(this.effectiveTransport(live.playbackMode));
+    const acceptSource = modeAcceptSource(this.effectiveTransport());
     void this.audioHunt
       .hunt({
-        key: this.huntKey(live.playable, live.preferences, language, live.playbackMode),
+        key: this.huntKey(live.playable, live.preferences, language),
         playable: live.playable,
         preferences: { ...live.preferences, audioLanguage: language },
         exclude: [live.sourceId],
@@ -1317,8 +1298,7 @@ export class PlaybackSessionService {
   private async huntAudioAhead(
     playable: PlayableRef,
     target: PlaybackTarget | null,
-    preferences: PlaybackPreferences,
-    playbackMode?: PlaybackMode
+    preferences: PlaybackPreferences
   ): Promise<void> {
     const language = preferences.audioLanguage;
     if (!this.audioHunt || !language || !target) return;
@@ -1326,9 +1306,9 @@ export class PlaybackSessionService {
     // every episode's, so another episode's track would hide this one lacking it
     const known = await this.audioPlaybackService?.knownProbe(target).catch(() => null);
     if (known && audioVerdict(probedLanguages(known).audio, language) === 'has') return;
-    const acceptSource = modeAcceptSource(this.effectiveTransport(playbackMode));
+    const acceptSource = modeAcceptSource(this.effectiveTransport());
     void this.audioHunt.hunt({
-      key: this.huntKey(playable, preferences, language, playbackMode),
+      key: this.huntKey(playable, preferences, language),
       playable,
       preferences: { ...preferences, audioLanguage: language },
       ...(acceptSource ? { acceptSource } : {}),
@@ -1337,30 +1317,22 @@ export class PlaybackSessionService {
   }
 
   /**
-   * The transport a viewer's mode effectively gets, ceiling included. Unwired (tests), the
-   * raw mode mapping stands, as before the ceiling existed.
+   * The transport the server's setting effectively allows. Unwired (tests), no transport
+   * scopes the hunt — the server allows both.
    */
-  private effectiveTransport(playbackMode?: PlaybackMode): SourceTransport | undefined {
-    if (this.sources) return this.sources.effectiveTransport(playbackMode);
-    return playbackMode === 'streaming'
-      ? 'http'
-      : playbackMode === 'torrent'
-        ? 'torrent'
-        : undefined;
+  private effectiveTransport(): SourceTransport | undefined {
+    return this.sources?.effectiveTransport();
   }
 
   /**
    * Hunts are shared by playable and language, and by what the hunt may pick: a session that
-   * can't play H.265 must not be offered one found for a session that can, nor a streaming
-   * viewer one that only a torrent hunt could pick (or the reverse).
+   * can't play H.265 must not be offered one found for a session that can, nor a hunt scoped
+   * to one transport one scoped to the other. The segment is the effective transport when the
+   * server allows only one.
    */
-  private huntKey(
-    playable: PlayableRef,
-    preferences: PlaybackPreferences,
-    language: string,
-    playbackMode?: PlaybackMode
-  ) {
-    return `${this.playableKey(playable)}:${language}:${preferences.allowHevc ? 'hevc' : 'avc'}${playbackMode ? `:${playbackMode}` : ''}`;
+  private huntKey(playable: PlayableRef, preferences: PlaybackPreferences, language: string) {
+    const transport = this.effectiveTransport();
+    return `${this.playableKey(playable)}:${language}:${preferences.allowHevc ? 'hevc' : 'avc'}${transport ? `:${transport}` : ''}`;
   }
 
   private deliverWhenProbed(
@@ -1571,8 +1543,6 @@ export class PlaybackSessionService {
     sessionId?: string;
     playable: PlayableRef;
     preferences: AudioPlaybackPreferences & PlaybackPreferences;
-    /** The viewer's playback mode, retained on the session: the prefetch keeps to its transport. */
-    playbackMode?: PlaybackMode;
   } | null {
     const keyHash = this.hash(streamingKey);
     for (const live of this.liveSessions.values()) {
@@ -1582,7 +1552,6 @@ export class PlaybackSessionService {
         ...(live.sessionId ? { sessionId: live.sessionId } : {}),
         playable: live.playable,
         preferences: live.preferences,
-        ...(live.playbackMode ? { playbackMode: live.playbackMode } : {}),
       };
     }
     return null;

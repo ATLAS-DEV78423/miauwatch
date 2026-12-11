@@ -3,7 +3,6 @@ import type { SourceTransport } from '@miauwatch/service-contracts';
 
 import type { ContentSource } from '@entities/content-source.entity';
 import type { PlaybackGrant } from '@entities/playback-grant.entity';
-import type { PlaybackMode } from '@entities/user.entity';
 import { playableFromKey, type PlayableRef } from '@mytypes/playable.types';
 import type { MediaLoadClientService } from '@services/media-load/media-load-client.service';
 import type {
@@ -53,16 +52,12 @@ export interface PreparedNextEpisode {
   sessionId?: string;
   playable: PlayableRef;
   preferences: PlaybackPreferences;
-  /** The viewer's playback mode, retained on the prepared session. */
-  playbackMode?: PlaybackMode;
 }
 
 /**
- * The predicate keeping a hunt to the effective transport: http takes http sources, torrent
- * takes the rest. No effective transport (no ceiling and the prepared session is gone) scopes
- * nothing. Built from the effective transport, not the raw mode, so a ceiling-conflicting
- * mode cannot intersect the hunt to nothing. Mirrors `modeAcceptSource` in
- * playback-session.service.ts.
+ * The predicate keeping a hunt to the server's effective transport: http takes http sources,
+ * torrent takes the rest. No effective transport (the server allows both) scopes nothing.
+ * Mirrors `modeAcceptSource` in playback-session.service.ts.
  */
 function modeAcceptSource(
   transport?: SourceTransport
@@ -85,7 +80,7 @@ export interface NextEpisodePrefetchDependencies {
   audioHunt?: Pick<AudioHuntService, 'hunt'>;
   audio?: Pick<AudioPlaybackService, 'knownProbe'>;
   remux?: Pick<TvRemuxService, 'requestWhenDownloaded'>;
-  /** The transport a viewer's mode effectively gets (admin ceiling applied), for hunt scoping. */
+  /** The transport the server's setting effectively allows, for hunt scoping. */
   sources?: Pick<SourceService, 'effectiveTransport'>;
   /** How long a finished prefetch keeps answering for its episode: a streaming key's lifetime. */
   ttlMs: number;
@@ -121,8 +116,6 @@ interface PrefetchJob {
   playable: PlayableRef;
   playableKey: string;
   preferences: PlaybackPreferences;
-  /** The viewer's playback mode from the prepared session; absent when that session is gone. */
-  playbackMode?: PlaybackMode;
   /** The TV asked for the episode's remux once downloaded. */
   remux: boolean;
   expiresAt: number;
@@ -180,13 +173,8 @@ export class NextEpisodePrefetchService {
     const key = `${grant.userId}:${grant.playableKey}`;
     const running = this.jobs.get(key);
     // A prepared session gone since (a source judged fake fails it over) says nothing about the
-    // language: the prefetch under way stands. Another mode replaces it, as another language does.
-    if (
-      running &&
-      (!prepared ||
-        (running.preferences.audioLanguage === preferences.audioLanguage &&
-          prepared.playbackMode === running.playbackMode))
-    ) {
+    // language: the prefetch under way stands. Another language replaces it.
+    if (running && (!prepared || running.preferences.audioLanguage === preferences.audioLanguage)) {
       if (options.remux && !running.remux) {
         running.remux = true;
         // Not yet admitted (or replaced since by another job's): its handoff asks once it is.
@@ -210,7 +198,6 @@ export class NextEpisodePrefetchService {
       playable,
       playableKey: grant.playableKey,
       preferences,
-      ...(prepared?.playbackMode ? { playbackMode: prepared.playbackMode } : {}),
       remux: options.remux === true,
       expiresAt: now + this.deps.ttlMs,
       slot,
@@ -225,16 +212,11 @@ export class NextEpisodePrefetchService {
   }
 
   /**
-   * The transport a viewer's mode effectively gets, ceiling included. Unwired (tests), the
-   * raw mode mapping stands, as before the ceiling existed.
+   * The transport the server's setting effectively allows. Unwired (tests), no transport
+   * scopes the hunt — the server allows both.
    */
-  private effectiveTransport(playbackMode?: PlaybackMode): SourceTransport | undefined {
-    if (this.deps.sources) return this.deps.sources.effectiveTransport(playbackMode);
-    return playbackMode === 'streaming'
-      ? 'http'
-      : playbackMode === 'torrent'
-        ? 'torrent'
-        : undefined;
+  private effectiveTransport(): SourceTransport | undefined {
+    return this.deps.sources?.effectiveTransport();
   }
 
   private current(job: PrefetchJob): boolean {
@@ -270,10 +252,11 @@ export class NextEpisodePrefetchService {
     // check or admission that fails keeps it, reported without the language confirmed.
     let found: { id: number } | null = null;
     try {
-      const acceptSource = modeAcceptSource(this.effectiveTransport(job.playbackMode));
+      const transport = this.effectiveTransport();
+      const acceptSource = modeAcceptSource(transport);
       found = this.deps.audioHunt
         ? await this.deps.audioHunt.hunt({
-            key: `next:${job.key}:${language}:${job.preferences.allowHevc ? 'hevc' : 'avc'}${job.playbackMode ? `:${job.playbackMode}` : ''}`,
+            key: `next:${job.key}:${language}:${job.preferences.allowHevc ? 'hevc' : 'avc'}${transport ? `:${transport}` : ''}`,
             playable: job.playable,
             preferences: { ...job.preferences, audioLanguage: language },
             ...(acceptSource ? { acceptSource } : {}),
@@ -287,7 +270,6 @@ export class NextEpisodePrefetchService {
           through: 'warm',
           resolveOnly: true,
           sourceId: found.id,
-          ...(job.playbackMode ? { playbackMode: job.playbackMode } : {}),
           preferences: job.preferences,
           workClass: 'background',
         });
@@ -327,7 +309,6 @@ export class NextEpisodePrefetchService {
         through: 'warm',
         resolveOnly: true,
         avoidSourceIds: avoid,
-        ...(job.playbackMode ? { playbackMode: job.playbackMode } : {}),
         preferences: job.preferences,
         workClass: 'background',
       });

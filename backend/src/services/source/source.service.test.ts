@@ -405,11 +405,15 @@ describe('SourceService', () => {
       ]);
     });
 
-    it("searches an episode again for another playback mode's transport", async () => {
-      const { service, mockSourcesClient, mockContentSourceRepository } = withStats({
-        preferProviders: [],
-        exhaustive: false,
-      });
+    it('searches an episode again when the server transport ceiling changes', async () => {
+      const { service, mockSourcesClient, mockContentSourceRepository, mockConfigService } =
+        withStats({
+          preferProviders: [],
+          exhaustive: false,
+        });
+      let ceiling = 'streaming-only';
+      mockConfigService.get.mockImplementation(((key: string) =>
+        key === 'SOURCE_ALLOWED_TRANSPORTS' ? ceiling : undefined) as never);
       mockContentSourceRepository.upsertByHash.mockResolvedValue(createMockContentSource());
       const getTVReleases = (
         service as never as {
@@ -418,9 +422,10 @@ describe('SourceService', () => {
       ).getTVReleases.bind(service);
       const episode = { showImdbId: 'tt1', showTmdbId: 1, seasonNumber: 1, episodeNumber: 4 };
 
-      await getTVReleases({ ...episode, playbackMode: 'streaming' });
-      await getTVReleases({ ...episode, playbackMode: 'streaming' });
-      await getTVReleases({ ...episode, playbackMode: 'torrent' });
+      await getTVReleases({ ...episode });
+      await getTVReleases({ ...episode });
+      ceiling = 'torrent-only';
+      await getTVReleases({ ...episode });
 
       expect(mockSourcesClient.search).toHaveBeenCalledTimes(2);
       expect(mockSourcesClient.search.mock.calls[0][0].transport).toBe('http');
@@ -708,7 +713,7 @@ describe('SourceService', () => {
     const httpStored = () => createMockContentSource({ id: 71, transport: 'http' });
     const torrentStored = () => createMockContentSource({ id: 72 });
 
-    it('streaming-only ceiling: a torrent-mode viewer’s on-demand search asks http and stored torrents are not offered', async () => {
+    it('streaming-only ceiling: the on-demand search asks http and stored torrents are not offered', async () => {
       const { service, mockMovie, mockSourcesClient, mockContentSourceRepository } =
         withCeiling('streaming-only');
       const httpSource = httpStored();
@@ -720,16 +725,14 @@ describe('SourceService', () => {
 
       const sources = await service.getSourcesForMovieWithOnDemandSearch(
         { ...mockMovie, contentDirectoriesSearched: [] },
-        5_000,
-        undefined,
-        'torrent'
+        5_000
       );
 
       expect(mockSourcesClient.search.mock.calls[0][0].transport).toBe('http');
       expect(sources).toEqual([httpSource]);
     });
 
-    it('streaming-only ceiling: a background movie search without a mode asks http', async () => {
+    it('streaming-only ceiling: a background movie search asks http', async () => {
       const { service, mockSourcesClient } = withCeiling('streaming-only');
 
       await service.searchSourcesForMovies();
@@ -738,7 +741,7 @@ describe('SourceService', () => {
       expect(mockSourcesClient.search.mock.calls[0][0].purpose).toBe('background');
     });
 
-    it('torrent-only ceiling: a streaming-mode viewer searches and is offered torrent only', async () => {
+    it('torrent-only ceiling: searches and offers torrent only', async () => {
       const { service, mockMovie, mockSourcesClient, mockContentSourceRepository } =
         withCeiling('torrent-only');
       const httpSource = httpStored();
@@ -750,47 +753,39 @@ describe('SourceService', () => {
 
       const sources = await service.getSourcesForMovieWithOnDemandSearch(
         { ...mockMovie, contentDirectoriesSearched: [] },
-        5_000,
-        undefined,
-        'streaming'
+        5_000
       );
 
       expect(mockSourcesClient.search.mock.calls[0][0].transport).toBe('torrent');
       expect(sources).toEqual([torrentSource]);
     });
 
-    it("ceiling 'all': a viewer’s mode still scopes offers and a background search asks for both", async () => {
+    it("ceiling 'all': both transports are offered and a background search asks for both", async () => {
       const { service, mockMovie, mockSourcesClient, mockContentSourceRepository } =
         withCeiling('all');
       const httpSource = httpStored();
       const torrentSource = torrentStored();
       mockContentSourceRepository.findByMovieId.mockResolvedValue([httpSource, torrentSource]);
 
-      expect(await service.getSourcesForMovie(mockMovie.id, 'torrent')).toEqual([torrentSource]);
       expect(await service.getSourcesForMovie(mockMovie.id)).toEqual([httpSource, torrentSource]);
 
       await service.searchSourcesForMovies();
       expect(mockSourcesClient.search.mock.calls[0][0].transport).toBeUndefined();
     });
 
-    it('exposes the ceiling-effective transport for a viewer mode, and for none', () => {
+    it('exposes the ceiling-effective transport from the server setting alone', () => {
       const streamingOnly = withCeiling('streaming-only').service;
-      expect(streamingOnly.effectiveTransport('torrent')).toBe('http');
-      expect(streamingOnly.effectiveTransport('streaming')).toBe('http');
       expect(streamingOnly.effectiveTransport()).toBe('http');
 
       const torrentOnly = withCeiling('torrent-only').service;
-      expect(torrentOnly.effectiveTransport('streaming')).toBe('torrent');
-      expect(torrentOnly.effectiveTransport('torrent')).toBe('torrent');
       expect(torrentOnly.effectiveTransport()).toBe('torrent');
 
       const unset = setupTest().service;
-      expect(unset.effectiveTransport('streaming')).toBe('http');
-      expect(unset.effectiveTransport('torrent')).toBe('torrent');
       expect(unset.effectiveTransport()).toBeUndefined();
+      expect(withCeiling('all').service.effectiveTransport()).toBeUndefined();
     });
 
-    it('streaming-only ceiling: an episode search for a torrent-mode viewer asks http and stored torrent associations are not offered', async () => {
+    it('streaming-only ceiling: an episode search asks http and stored torrent associations are not offered', async () => {
       const { service, mockSourcesClient, mockContentSourceRepository, mockDatabase } =
         withCeiling('streaming-only');
       const association = {
@@ -817,7 +812,6 @@ describe('SourceService', () => {
         seasonNumber: 1,
         episodeNumber: 8,
         airDate: '2020-01-01',
-        playbackMode: 'torrent',
       });
 
       expect(mockSourcesClient.search.mock.calls[0][0].transport).toBe('http');

@@ -1,6 +1,6 @@
 import { createMiddleware } from 'hono/factory';
 
-import type { PlaybackMode, UserRole } from '@entities/user.entity';
+import type { UserRole } from '@entities/user.entity';
 import { AuthError, RoleError } from '@errors/auth.errors';
 import type { UserDto } from '@mytypes/user.types';
 import type { AuthService } from '@services/auth/auth.service';
@@ -8,7 +8,7 @@ import { readAccessToken } from '@utils/auth-transport.util';
 import { withSpan } from '@utils/tracing.util';
 
 export interface SessionInfo {
-  user: Pick<UserDto, 'email' | 'id' | 'role'> & { playbackMode: PlaybackMode };
+  user: Pick<UserDto, 'email' | 'id' | 'role'>;
   sessionId: string;
 }
 
@@ -45,7 +45,6 @@ export const createAuthMiddleware = (
                 id: session.userId,
                 email: session.email,
                 role: session.role,
-                playbackMode: session.playbackMode,
               },
             });
           } catch {

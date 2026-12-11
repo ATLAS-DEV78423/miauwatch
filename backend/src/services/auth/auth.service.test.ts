@@ -381,7 +381,6 @@ describe('AuthService', () => {
         avatarVersion: null,
         languagePreferences: DEFAULT_LANGUAGE_PREFERENCES,
         watchOnce: false,
-        playbackMode: 'torrent',
       });
 
       expect(mockRefreshTokenRepository.updateToken).toHaveBeenCalledWith(
@@ -497,7 +496,6 @@ describe('AuthService', () => {
             avatarVersion: null,
             languagePreferences: DEFAULT_LANGUAGE_PREFERENCES,
             watchOnce: false,
-            playbackMode: 'torrent',
           },
         },
       ]);
@@ -553,7 +551,6 @@ describe('AuthService', () => {
             avatarVersion: null,
             languagePreferences: DEFAULT_LANGUAGE_PREFERENCES,
             watchOnce: false,
-            playbackMode: 'torrent',
           },
         },
       ]);
@@ -803,7 +800,6 @@ describe('AuthService', () => {
         sessionId: 'session-1',
         email: 'test@example.com',
         role: UserRole.ADMIN,
-        playbackMode: 'torrent',
       });
     });
 

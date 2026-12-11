@@ -9,7 +9,6 @@ import PreferencesPage from './PreferencesPage';
 const mocks = vi.hoisted(() => ({
   updateLanguagePreferences: vi.fn(),
   updateWatchOnce: vi.fn(),
-  updatePlaybackMode: vi.fn(),
 }));
 
 vi.mock('@features/profiles/api/profiles.api', async importOriginal => ({
@@ -19,10 +18,6 @@ vi.mock('@features/profiles/api/profiles.api', async importOriginal => ({
     { isLoading: false, isError: false },
   ],
   useUpdateWatchOnceMutation: () => [mocks.updateWatchOnce, { isLoading: false, isError: false }],
-  useUpdatePlaybackModeMutation: () => [
-    mocks.updatePlaybackMode,
-    { isLoading: false, isError: false },
-  ],
 }));
 
 const user = {
@@ -41,13 +36,13 @@ const user = {
   watchOnce: false,
 };
 
-const setupTest = (watchOnce = false, playbackMode: 'torrent' | 'streaming' = 'torrent') => {
+const setupTest = (watchOnce = false) => {
   const store = configureStore({
     reducer: { auth: authSlice.reducer },
     preloadedState: {
       auth: {
         currentSessionId: 'session-1',
-        currentUser: { ...user, watchOnce, playbackMode },
+        currentUser: { ...user, watchOnce },
         availableSessions: [],
       },
     },
@@ -81,24 +76,9 @@ describe('PreferencesPage', () => {
     expect(mocks.updateWatchOnce).toHaveBeenCalledWith({ session: 'session-1', watchOnce: true });
   });
 
-  it('offers torrents by default and saves streaming when chosen', () => {
+  it('offers no torrent/streaming choice: transport is a server decision', () => {
     setupTest();
-    const torrent = screen.getByRole('radio', { name: 'Torrents' });
-    expect(torrent).toBeChecked();
-    fireEvent.click(screen.getByRole('radio', { name: 'Streaming' }));
-    expect(mocks.updatePlaybackMode).toHaveBeenCalledWith({
-      session: 'session-1',
-      playbackMode: 'streaming',
-    });
-  });
-
-  it('shows streaming as chosen for a streaming profile and saves torrents when chosen', () => {
-    setupTest(false, 'streaming');
-    expect(screen.getByRole('radio', { name: 'Streaming' })).toBeChecked();
-    fireEvent.click(screen.getByRole('radio', { name: 'Torrents' }));
-    expect(mocks.updatePlaybackMode).toHaveBeenCalledWith({
-      session: 'session-1',
-      playbackMode: 'torrent',
-    });
+    expect(screen.queryByRole('radio', { name: 'Torrents' })).toBeNull();
+    expect(screen.queryByRole('radio', { name: 'Streaming' })).toBeNull();
   });
 });

@@ -31,7 +31,6 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 
 const setupTest = ({
   audioLanguage,
-  playbackMode,
   ceilingTransport,
   playable = [] as number[],
   ranking = [] as number[],
@@ -39,8 +38,7 @@ const setupTest = ({
   huntFinds = null as number | null,
 }: {
   audioLanguage?: string;
-  playbackMode?: 'streaming' | 'torrent';
-  /** The admin ceiling's transport, as SourceService.effectiveTransport would report it. */
+  /** The server ceiling's transport, as SourceService.effectiveTransport would report it. */
   ceilingTransport?: 'http' | 'torrent';
   /** Sources whose file plays (the grant's own included). */
   playable?: number[];
@@ -60,7 +58,6 @@ const setupTest = ({
         allowHevc: false,
         ...(audioLanguage ? { audioLanguage } : {}),
       },
-      ...(playbackMode ? { playbackMode } : {}),
     })),
     notePrefetched: jest.fn(),
   };
@@ -263,10 +260,10 @@ describe('NextEpisodePrefetchService', () => {
     ]);
   });
 
-  it('holds the language hunt to the prepared session’s playback mode', async () => {
+  it('holds the language hunt to the server ceiling transport', async () => {
     const { service, audioHunt } = setupTest({
       audioLanguage: 'en',
-      playbackMode: 'torrent',
+      ceilingTransport: 'torrent',
       playable: [10],
       probes: { 10: ['ja'] },
     });
@@ -278,16 +275,15 @@ describe('NextEpisodePrefetchService', () => {
       key: string;
       acceptSource: (source: { transport?: string }) => boolean;
     };
-    expect(hunt.key).toContain('torrent');
+    expect(hunt.key).toContain(':torrent');
     expect(hunt.acceptSource({ transport: 'torrent' })).toBe(true);
     expect(hunt.acceptSource({})).toBe(true);
     expect(hunt.acceptSource({ transport: 'http' })).toBe(false);
   });
 
-  it('holds the hunt to http for a torrent viewer under a streaming-only ceiling', async () => {
+  it('holds the hunt to http under a streaming-only ceiling', async () => {
     const { service, audioHunt } = setupTest({
       audioLanguage: 'en',
-      playbackMode: 'torrent',
       ceilingTransport: 'http',
       playable: [10],
       probes: { 10: ['ja'] },
@@ -303,9 +299,8 @@ describe('NextEpisodePrefetchService', () => {
     expect(hunt.acceptSource({ transport: 'torrent' })).toBe(false);
   });
 
-  it('prepares the next episode in the prepared session’s playback mode', async () => {
+  it('prepares the next episode with no per-user mode', async () => {
     const { service, preparation } = setupTest({
-      playbackMode: 'streaming',
       playable: [11],
       ranking: [11],
     });
@@ -315,7 +310,7 @@ describe('NextEpisodePrefetchService', () => {
 
     expect(preparation.prepare).toHaveBeenCalledWith(
       episode,
-      expect.objectContaining({ resolveOnly: true, playbackMode: 'streaming' })
+      expect.objectContaining({ resolveOnly: true })
     );
   });
 

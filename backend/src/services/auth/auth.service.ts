@@ -10,7 +10,7 @@ import { hostname } from 'os';
 import type { Database } from '@database/database';
 import { AuditEventSeverity, AuditEventType } from '@entities/audit-log.entity';
 import type { RefreshToken } from '@entities/refresh-token.entity';
-import type { PlaybackMode, User } from '@entities/user.entity';
+import type { User } from '@entities/user.entity';
 import { UserRole } from '@entities/user.entity';
 import {
   AdminAlreadyExistsError,
@@ -52,7 +52,6 @@ export interface ActiveSession {
   sessionId: string;
   email: string;
   role: UserRole;
-  playbackMode: PlaybackMode;
 }
 
 /** A session, or every session of a user, was revoked or may have changed. */
@@ -386,7 +385,6 @@ export class AuthService {
               sessionId,
               email: token.user.email,
               role: token.user.role,
-              playbackMode: token.user.playbackMode ?? 'torrent',
             }
           : null
       );

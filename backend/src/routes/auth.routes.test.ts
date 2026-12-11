@@ -157,7 +157,6 @@ describe('auth routes account creation', () => {
           id: 'admin-1',
           email: 'admin@example.com',
           role: UserRole.ADMIN,
-          playbackMode: 'torrent',
         },
       });
       await next();
@@ -209,7 +208,6 @@ describe('auth routes account creation', () => {
       avatarVersion: null,
       languagePreferences: DEFAULT_LANGUAGE_PREFERENCES,
       watchOnce: false,
-      playbackMode: 'torrent',
     });
   });
 

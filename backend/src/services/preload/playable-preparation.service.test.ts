@@ -93,7 +93,6 @@ describe('PlayablePreparationService', () => {
     expect(sourceService.getSourcesForMovieWithOnDemandSearch).toHaveBeenCalledWith(
       expect.objectContaining({ id: 7, mediaId: 42, releaseDate: '2020-05-01' }),
       3_000,
-      undefined,
       undefined
     );
     expect(warmup.warm).toHaveBeenCalledWith(movieTarget(downloaded), 'm:42', 'm:42', {});

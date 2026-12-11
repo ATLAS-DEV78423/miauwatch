@@ -11,12 +11,7 @@ import { InvalidAvatarImageError, MAX_AVATAR_IMAGE_BYTES } from '@services/profi
 
 import type { UserDto } from './auth.types';
 import type { RouteDeps } from './common.types';
-import {
-  languagePreferencesSchema,
-  playbackModeSchema,
-  updateProfileSchema,
-  watchOnceSchema,
-} from './profile.schema';
+import { languagePreferencesSchema, updateProfileSchema, watchOnceSchema } from './profile.schema';
 
 /** Profile routes, mounted under `/api/auth`: each session edits its own profile. */
 export const createProfileRoutes = ({
@@ -61,21 +56,6 @@ export const createProfileRoutes = ({
         const updated = await profileService.updateWatchOnce(
           user.id,
           c.req.valid('json').watchOnce
-        );
-        if (!updated) throw new InvalidTokenError();
-        return c.json(toUserDto(updated) satisfies UserDto);
-      }
-    )
-    .put(
-      '/session/playback-mode',
-      rateLimitGuard(2),
-      authGuard(),
-      zValidator('json', playbackModeSchema),
-      async c => {
-        const { user } = c.get('sessionInfo');
-        const updated = await profileService.updatePlaybackMode(
-          user.id,
-          c.req.valid('json').playbackMode
         );
         if (!updated) throw new InvalidTokenError();
         return c.json(toUserDto(updated) satisfies UserDto);

@@ -22,7 +22,6 @@ const setupTest = (authenticated = true) => {
           id: 'user-1',
           email: 'user@example.com',
           role: UserRole.USER,
-          playbackMode: 'torrent',
         },
       });
     await next();

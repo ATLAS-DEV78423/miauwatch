@@ -18,11 +18,6 @@ export const preferences: Translation<typeof english> = {
   'preferences.watchOnce': 'Vienkartiniai atsisiuntimai',
   'preferences.watchOnceDescription':
     'Atsisiunčia visą failą prieš peržiūrą ir ištrina jį pasibaigus peržiūrai.',
-  'preferences.playbackMode': 'Atkūrimo režimas',
-  'preferences.playbackModeDescription':
-    'Torrentai siunčiami iš kitų žiūrovų. Srautinis atkūrimas naudoja tiesiogines nuorodas ir rodo tik šaltinius, kurie atkuriami šiuo būdu.',
-  'preferences.playbackModeTorrent': 'Torrentai',
-  'preferences.playbackModeStreaming': 'Srautinis atkūrimas',
   'preferences.audio': 'Garsas',
   'preferences.subtitles': 'Subtitrai',
   'preferences.moviesAndShows': 'Filmai ir serialai',
