@@ -32,6 +32,7 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 const setupTest = ({
   audioLanguage,
   playbackMode,
+  ceilingTransport,
   playable = [] as number[],
   ranking = [] as number[],
   probes = {} as Record<number, string[]>,
@@ -39,6 +40,8 @@ const setupTest = ({
 }: {
   audioLanguage?: string;
   playbackMode?: 'streaming' | 'torrent';
+  /** The admin ceiling's transport, as SourceService.effectiveTransport would report it. */
+  ceilingTransport?: 'http' | 'torrent';
   /** Sources whose file plays (the grant's own included). */
   playable?: number[];
   /** The sources preparation offers, best first. */
@@ -107,6 +110,7 @@ const setupTest = ({
     audioHunt,
     audio,
     remux,
+    ...(ceilingTransport ? { sources: { effectiveTransport: () => ceilingTransport } } : {}),
     ttlMs: 60_000,
   } as unknown as NextEpisodePrefetchDependencies);
   const events: NextEpisodePrefetchEvent[] = [];
@@ -278,6 +282,25 @@ describe('NextEpisodePrefetchService', () => {
     expect(hunt.acceptSource({ transport: 'torrent' })).toBe(true);
     expect(hunt.acceptSource({})).toBe(true);
     expect(hunt.acceptSource({ transport: 'http' })).toBe(false);
+  });
+
+  it('holds the hunt to http for a torrent viewer under a streaming-only ceiling', async () => {
+    const { service, audioHunt } = setupTest({
+      audioLanguage: 'en',
+      playbackMode: 'torrent',
+      ceilingTransport: 'http',
+      playable: [10],
+      probes: { 10: ['ja'] },
+    });
+
+    service.start(grant(10), 'key');
+    await settle();
+
+    const hunt = (audioHunt.hunt as jest.Mock).mock.calls[0][0] as {
+      acceptSource: (source: { transport?: string }) => boolean;
+    };
+    expect(hunt.acceptSource({ transport: 'http' })).toBe(true);
+    expect(hunt.acceptSource({ transport: 'torrent' })).toBe(false);
   });
 
   it('prepares the next episode in the prepared session’s playback mode', async () => {

@@ -1,4 +1,5 @@
 import { logger } from '@logger';
+import type { SourceTransport } from '@miauwatch/service-contracts';
 
 import type { ContentSource } from '@entities/content-source.entity';
 import type { PlaybackGrant } from '@entities/playback-grant.entity';
@@ -9,6 +10,7 @@ import type {
   PlayablePreparationService,
   PlaybackPreferences,
 } from '@services/preload/playable-preparation.service';
+import type { SourceService } from '@services/source/source.service';
 import { probedLanguages } from '@utils/stream-language.util';
 
 import { type AudioHuntBudget, type AudioHuntService, audioVerdict } from './audio-hunt.service';
@@ -56,15 +58,16 @@ export interface PreparedNextEpisode {
 }
 
 /**
- * The predicate keeping a hunt to the viewer's playback mode: streaming takes http sources,
- * torrent takes the rest. No mode (the prepared session is gone) scopes nothing. Mirrors
- * `modeAcceptSource` in playback-session.service.ts.
+ * The predicate keeping a hunt to the effective transport: http takes http sources, torrent
+ * takes the rest. No effective transport (no ceiling and the prepared session is gone) scopes
+ * nothing. Built from the effective transport, not the raw mode, so a ceiling-conflicting
+ * mode cannot intersect the hunt to nothing. Mirrors `modeAcceptSource` in
+ * playback-session.service.ts.
  */
 function modeAcceptSource(
-  playbackMode?: PlaybackMode
+  transport?: SourceTransport
 ): ((source: ContentSource) => boolean) | undefined {
-  if (!playbackMode) return undefined;
-  const transport = playbackMode === 'streaming' ? 'http' : 'torrent';
+  if (!transport) return undefined;
   return source => (source.transport ?? 'torrent') === transport;
 }
 
@@ -82,6 +85,8 @@ export interface NextEpisodePrefetchDependencies {
   audioHunt?: Pick<AudioHuntService, 'hunt'>;
   audio?: Pick<AudioPlaybackService, 'knownProbe'>;
   remux?: Pick<TvRemuxService, 'requestWhenDownloaded'>;
+  /** The transport a viewer's mode effectively gets (admin ceiling applied), for hunt scoping. */
+  sources?: Pick<SourceService, 'effectiveTransport'>;
   /** How long a finished prefetch keeps answering for its episode: a streaming key's lifetime. */
   ttlMs: number;
 }
@@ -219,6 +224,19 @@ export class NextEpisodePrefetchService {
     });
   }
 
+  /**
+   * The transport a viewer's mode effectively gets, ceiling included. Unwired (tests), the
+   * raw mode mapping stands, as before the ceiling existed.
+   */
+  private effectiveTransport(playbackMode?: PlaybackMode): SourceTransport | undefined {
+    if (this.deps.sources) return this.deps.sources.effectiveTransport(playbackMode);
+    return playbackMode === 'streaming'
+      ? 'http'
+      : playbackMode === 'torrent'
+        ? 'torrent'
+        : undefined;
+  }
+
   private current(job: PrefetchJob): boolean {
     return this.jobs.get(job.key) === job && Date.now() < job.expiresAt;
   }
@@ -252,7 +270,7 @@ export class NextEpisodePrefetchService {
     // check or admission that fails keeps it, reported without the language confirmed.
     let found: { id: number } | null = null;
     try {
-      const acceptSource = modeAcceptSource(job.playbackMode);
+      const acceptSource = modeAcceptSource(this.effectiveTransport(job.playbackMode));
       found = this.deps.audioHunt
         ? await this.deps.audioHunt.hunt({
             key: `next:${job.key}:${language}:${job.preferences.allowHevc ? 'hevc' : 'avc'}${job.playbackMode ? `:${job.playbackMode}` : ''}`,

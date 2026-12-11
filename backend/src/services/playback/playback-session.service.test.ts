@@ -2184,10 +2184,13 @@ describe('PlaybackSessionService audio language hunt', () => {
       sourceLanguages,
       fileLanguages,
       playbackMode,
+      ceilingTransport,
     }: {
       sourceLanguages?: string[];
       fileLanguages?: string[];
       playbackMode?: 'streaming' | 'torrent';
+      /** The admin ceiling's transport, as SourceService.effectiveTransport would report it. */
+      ceilingTransport?: 'http' | 'torrent';
     } = {}
   ) => {
     const audioHunt = { hunt: jest.fn().mockResolvedValue(found) };
@@ -2205,6 +2208,9 @@ describe('PlaybackSessionService audio language hunt', () => {
               findPlaybackModeById: jest.fn().mockResolvedValue({ playbackMode }),
             } as never,
           }
+        : {}),
+      ...(ceilingTransport
+        ? { sources: { effectiveTransport: () => ceilingTransport } as never }
         : {}),
       audioPlaybackService: {
         knownDelivery: jest.fn().mockResolvedValue(delivery),
@@ -2339,6 +2345,33 @@ describe('PlaybackSessionService audio language hunt', () => {
     expect(request.key).toBe('e:5:1:3:en:avc:streaming');
     expect(request.acceptSource({ transport: 'torrent' })).toBe(false);
     expect(request.acceptSource({ transport: 'http' })).toBe(true);
+  });
+
+  it('keeps a torrent viewer’s hunt to http under a streaming-only ceiling', async () => {
+    const { service, audioHunt } = setup(
+      japanese,
+      { id: 7 },
+      { playbackMode: 'torrent', ceilingTransport: 'http' }
+    );
+    await service.create('user', episode, english);
+    await new Promise(resolve => setImmediate(resolve));
+    const request = audioHunt.hunt.mock.calls[0]![0];
+    expect(request.acceptSource({ transport: 'http' })).toBe(true);
+    expect(request.acceptSource({ transport: 'torrent' })).toBe(false);
+    expect(request.acceptSource({})).toBe(false);
+  });
+
+  it('keeps a streaming viewer’s hunt to torrent under a torrent-only ceiling', async () => {
+    const { service, audioHunt } = setup(
+      japanese,
+      { id: 7 },
+      { playbackMode: 'streaming', ceilingTransport: 'torrent' }
+    );
+    await service.create('user', episode, english);
+    await new Promise(resolve => setImmediate(resolve));
+    const request = audioHunt.hunt.mock.calls[0]![0];
+    expect(request.acceptSource({ transport: 'torrent' })).toBe(true);
+    expect(request.acceptSource({ transport: 'http' })).toBe(false);
   });
 
   it('leaves the hunt unscoped when the viewer has no mode', async () => {

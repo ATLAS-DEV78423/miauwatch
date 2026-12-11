@@ -355,7 +355,7 @@ export class SourceService {
         language
       );
       const scope = searchScope(movie.contentDirectoriesSearched ?? [], language);
-      const transport = this.transportFor(playbackMode);
+      const transport = this.effectiveTransport(playbackMode);
       const plan = await this.planSearch(() =>
         this.providerStats!.planMovie(language ?? audioLanguage)
       );
@@ -866,7 +866,7 @@ export class SourceService {
   ): Promise<TVRelease[]> {
     // The audio language orders the providers: a search for another one is not the same search.
     // Neither is a search for another transport: its releases are another mode's to offer.
-    const transport = this.transportFor(episode.playbackMode);
+    const transport = this.effectiveTransport(episode.playbackMode);
     const key = `${episode.showImdbId ?? episode.showTmdbId}:${episode.seasonNumber}:${episode.episodeNumber}${language ? `:${language}` : episode.audioLanguage ? `|audio:${episode.audioLanguage}` : ''}${transport ? `|transport:${transport}` : ''}`;
     const cached = this.tvReleaseSearches.get(key);
     const entry =
@@ -947,7 +947,7 @@ export class SourceService {
             this.providerStats!.planEpisode(episode.showTmdbId!, language ?? episode.audioLanguage)
           )
         : null;
-      const transport = this.transportFor(episode.playbackMode);
+      const transport = this.effectiveTransport(episode.playbackMode);
       for await (const item of this.sourcesClient.search(
         {
           media: {
@@ -1153,9 +1153,11 @@ export class SourceService {
    * (`SOURCE_ALLOWED_TRANSPORTS`) wins silently over the stored per-user preference, which DTOs
    * and sessions still report as stored: under `streaming-only`/`torrent-only` every search and
    * offer uses the one allowed transport, background searches included. Unset, `all` or unknown
-   * leaves the mode in charge; no mode then offers both.
+   * leaves the mode in charge; no mode then offers both. Public so the audio hunts
+   * (playback-session, next-episode prefetch) scope their sources to this same transport
+   * instead of intersecting a raw-mode predicate with the ceiling to nothing.
    */
-  private transportFor(playbackMode?: PlaybackMode): SourceTransport | undefined {
+  public effectiveTransport(playbackMode?: PlaybackMode): SourceTransport | undefined {
     const ceiling = this.config.get('SOURCE_ALLOWED_TRANSPORTS');
     if (ceiling === 'streaming-only' || ceiling === 'torrent-only') {
       // The ceiling admits one transport: the viewer's own when it matches, else the allowed
@@ -1174,7 +1176,7 @@ export class SourceService {
     source: Pick<ContentSource, 'transport'> | null | undefined,
     playbackMode?: PlaybackMode
   ): boolean {
-    const transport = this.transportFor(playbackMode);
+    const transport = this.effectiveTransport(playbackMode);
     return !transport || !source || (source.transport ?? 'torrent') === transport;
   }
 

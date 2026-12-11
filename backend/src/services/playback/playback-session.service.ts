@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 
 import { logger } from '@logger';
-import type { RemuxStatus } from '@miauwatch/service-contracts';
+import type { RemuxStatus, SourceTransport } from '@miauwatch/service-contracts';
 import { type Quality, VideoCodec } from '@miauwatch/source-metadata-extractor';
 
 import type { Database } from '@database/database';
@@ -24,6 +24,7 @@ import type {
 import type { SourceWarmupController } from '@services/preload/source-warmup.controller';
 import { findResumeFraction } from '@services/progress/resume-fraction';
 import type { SourceHealthService } from '@services/source/source-health.service';
+import type { SourceService } from '@services/source/source.service';
 import { viewerLanguages } from '@utils/release-language.util';
 import { probedLanguages } from '@utils/stream-language.util';
 
@@ -227,14 +228,15 @@ interface LiveSession {
 }
 
 /**
- * The predicate keeping a hunt to the viewer's playback mode: streaming takes http sources,
- * torrent takes the rest. No mode (a prefetch, or no mode loaded) scopes nothing.
+ * The predicate keeping a hunt to the effective transport: http takes http sources, torrent
+ * takes the rest. No effective transport (no ceiling and no mode loaded) scopes nothing. Built
+ * from the effective transport, not the raw mode, so a ceiling-conflicting mode cannot
+ * intersect the hunt to nothing. Mirrors the prefetch's in next-episode-prefetch.service.ts.
  */
 function modeAcceptSource(
-  playbackMode?: PlaybackMode
+  transport?: SourceTransport
 ): ((source: ContentSource) => boolean) | undefined {
-  if (!playbackMode) return undefined;
-  const transport = playbackMode === 'streaming' ? 'http' : 'torrent';
+  if (!transport) return undefined;
   return source => (source.transport ?? 'torrent') === transport;
 }
 
@@ -292,6 +294,8 @@ export interface PlaybackSessionServiceOptions {
   users?: Pick<UserRepository, 'findWatchOnceById' | 'findPlaybackModeById'>;
   /** Looks for a source with the viewer's audio language when the chosen one lacks it. */
   audioHunt?: Pick<AudioHuntService, 'hunt'>;
+  /** The transport a viewer's mode effectively gets (admin ceiling applied), for hunt scoping. */
+  sources?: Pick<SourceService, 'effectiveTransport'>;
 }
 
 export class PlaybackSessionService {
@@ -332,6 +336,7 @@ export class PlaybackSessionService {
   private readonly watchOnce?: WatchOnceService;
   private readonly users?: Pick<UserRepository, 'findWatchOnceById' | 'findPlaybackModeById'>;
   private readonly audioHunt?: Pick<AudioHuntService, 'hunt'>;
+  private readonly sources?: Pick<SourceService, 'effectiveTransport'>;
 
   constructor({
     db,
@@ -348,6 +353,7 @@ export class PlaybackSessionService {
     watchOnce,
     users,
     audioHunt,
+    sources,
   }: PlaybackSessionServiceOptions) {
     this.preparation = preparation;
     this.warmup = warmup;
@@ -361,6 +367,7 @@ export class PlaybackSessionService {
     this.watchOnce = watchOnce;
     this.users = users;
     this.audioHunt = audioHunt;
+    this.sources = sources;
     this.grants = db.getPlaybackGrantRepository();
     this.ttlMs = config.getOrThrow('STREAM_TOKEN_EXPIRATION');
     sourceHealth?.onFailed(sourceId => this.failOver(sourceId));
@@ -1279,7 +1286,7 @@ export class PlaybackSessionService {
     }).audio;
     if (audioVerdict(playing, language) !== 'lacks') return;
     const current = () => this.liveSessions.get(playbackId) === live && !live.retiring;
-    const acceptSource = modeAcceptSource(live.playbackMode);
+    const acceptSource = modeAcceptSource(this.effectiveTransport(live.playbackMode));
     void this.audioHunt
       .hunt({
         key: this.huntKey(live.playable, live.preferences, language, live.playbackMode),
@@ -1319,7 +1326,7 @@ export class PlaybackSessionService {
     // every episode's, so another episode's track would hide this one lacking it
     const known = await this.audioPlaybackService?.knownProbe(target).catch(() => null);
     if (known && audioVerdict(probedLanguages(known).audio, language) === 'has') return;
-    const acceptSource = modeAcceptSource(playbackMode);
+    const acceptSource = modeAcceptSource(this.effectiveTransport(playbackMode));
     void this.audioHunt.hunt({
       key: this.huntKey(playable, preferences, language, playbackMode),
       playable,
@@ -1327,6 +1334,19 @@ export class PlaybackSessionService {
       ...(acceptSource ? { acceptSource } : {}),
       budget: PRELOAD_HUNT,
     });
+  }
+
+  /**
+   * The transport a viewer's mode effectively gets, ceiling included. Unwired (tests), the
+   * raw mode mapping stands, as before the ceiling existed.
+   */
+  private effectiveTransport(playbackMode?: PlaybackMode): SourceTransport | undefined {
+    if (this.sources) return this.sources.effectiveTransport(playbackMode);
+    return playbackMode === 'streaming'
+      ? 'http'
+      : playbackMode === 'torrent'
+        ? 'torrent'
+        : undefined;
   }
 
   /**

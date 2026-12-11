@@ -773,6 +773,23 @@ describe('SourceService', () => {
       expect(mockSourcesClient.search.mock.calls[0][0].transport).toBeUndefined();
     });
 
+    it('exposes the ceiling-effective transport for a viewer mode, and for none', () => {
+      const streamingOnly = withCeiling('streaming-only').service;
+      expect(streamingOnly.effectiveTransport('torrent')).toBe('http');
+      expect(streamingOnly.effectiveTransport('streaming')).toBe('http');
+      expect(streamingOnly.effectiveTransport()).toBe('http');
+
+      const torrentOnly = withCeiling('torrent-only').service;
+      expect(torrentOnly.effectiveTransport('streaming')).toBe('torrent');
+      expect(torrentOnly.effectiveTransport('torrent')).toBe('torrent');
+      expect(torrentOnly.effectiveTransport()).toBe('torrent');
+
+      const unset = setupTest().service;
+      expect(unset.effectiveTransport('streaming')).toBe('http');
+      expect(unset.effectiveTransport('torrent')).toBe('torrent');
+      expect(unset.effectiveTransport()).toBeUndefined();
+    });
+
     it('streaming-only ceiling: an episode search for a torrent-mode viewer asks http and stored torrent associations are not offered', async () => {
       const { service, mockSourcesClient, mockContentSourceRepository, mockDatabase } =
         withCeiling('streaming-only');
