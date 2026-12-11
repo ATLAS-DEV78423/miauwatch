@@ -264,8 +264,16 @@ export class SubtitlesService {
         error instanceof Error ? error.message : error
       );
     }
+    // CP3.2: a rendition sidecar (local, no expiry) wins over the same track arriving via
+    // HttpLink.subtitles; embedded tracks never dedupe (existing no-dedup behavior).
+    const sidecarKeys = new Set(
+      local
+        .filter(candidate => candidate.provider === 'torrent')
+        .map(candidate => `${candidate.language}:${candidate.hearingImpaired}`)
+    );
     try {
       for (const { candidate, track } of await this.httpCandidates(source, grant.playableKey)) {
+        if (sidecarKeys.has(`${candidate.language}:${candidate.hearingImpaired}`)) continue;
         this.candidates.set(candidate.id, {
           candidate,
           fileId: candidate.fileId,

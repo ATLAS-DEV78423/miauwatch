@@ -157,6 +157,55 @@ describe('torrent subtitle matching', () => {
     );
     service.close();
   });
+
+  // CP3.2: media-load ingests HLS renditions as layout sidecars of a `.ts` video.
+  it('matches HLS .ts layout sidecars and discovers them with language/HI from filenames', async () => {
+    const enLength = Buffer.byteLength('WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nEnglish cue\n\n');
+    const sdhLength = Buffer.byteLength(
+      'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nEnglish SDH cue\n\n'
+    );
+    const hlsLayout: EncryptedStorageLayout = {
+      storeName: 'fixture',
+      filenameSalt: 'salt',
+      pieceLength: 1024,
+      files: [
+        { path: 'movie.ts', length: 4096, offset: 0 },
+        { path: 'movie.en.vtt', length: enLength, offset: 4096 },
+        { path: 'movie.en.sdh.vtt', length: sdhLength, offset: 4096 + enLength },
+      ],
+    };
+    expect(matchingSubtitleFiles(hlsLayout, 'movie.ts')).toMatchObject([
+      { path: 'movie.en.vtt', language: 'en', hearingImpaired: false },
+      { path: 'movie.en.sdh.vtt', language: 'en', hearingImpaired: true },
+    ]);
+
+    const service = new SourceSubtitlesService({
+      prepareSubtitleFiles: async () => {},
+      getMediaFiles: async () => hlsLayout,
+    } as never);
+    const runner = service as unknown as { run: () => Promise<string> };
+    jest.spyOn(runner, 'run').mockResolvedValue(JSON.stringify({ streams: [] }));
+    try {
+      expect(await service.discover(target('movie.ts'))).toMatchObject([
+        {
+          provider: 'torrent',
+          fileId: '7:movie.ts:torrent:movie.en.vtt',
+          path: 'movie.en.vtt',
+          language: 'en',
+          hearingImpaired: false,
+        },
+        {
+          provider: 'torrent',
+          fileId: '7:movie.ts:torrent:movie.en.sdh.vtt',
+          path: 'movie.en.sdh.vtt',
+          language: 'en',
+          hearingImpaired: true,
+        },
+      ]);
+    } finally {
+      service.close();
+    }
+  });
 });
 
 // CP3.1 spike (outcome a): a raw concatenation of encoder-style HLS WebVTT segments — each
@@ -244,6 +293,84 @@ ffmpegAvailable('HLS WebVTT segment concatenation (CP3.1)', () => {
         'Second segment cue',
         'Third segment cue',
       ]);
+    } finally {
+      service.close();
+    }
+  }, 30_000);
+
+  // CP3.2: the HLS layout shape (.ts video + en/en.sdh rendition sidecars) serves both
+  // sidecars through the same whole-file path, bytes being raw-concatenated segments.
+  it('serves .ts layout en and en.sdh sidecars from concatenated segment bytes', async () => {
+    const concat = (firstCue: string, secondCue: string) =>
+      Buffer.from(
+        'WEBVTT\n' +
+          'X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:900000\n' +
+          '\n' +
+          '00:00:01.000 --> 00:00:02.000\n' +
+          `${firstCue}\n` +
+          '\n' +
+          'WEBVTT\n' +
+          'X-TIMESTAMP-MAP=LOCAL:00:00:06.000,MPEGTS:1440000\n' +
+          '\n' +
+          '00:00:07.000 --> 00:00:08.000\n' +
+          `${secondCue}\n` +
+          '\n',
+        'utf8'
+      );
+    const bytesByPath: Record<string, Buffer> = {
+      'movie.en.vtt': concat('English cue', 'English continues'),
+      'movie.en.sdh.vtt': concat('English SDH cue', 'English SDH continues'),
+    };
+    const hlsLayout: EncryptedStorageLayout = {
+      storeName: 'fixture',
+      filenameSalt: 'salt',
+      pieceLength: 1024,
+      files: [
+        { path: 'movie.ts', length: 4096, offset: 0 },
+        { path: 'movie.en.vtt', length: bytesByPath['movie.en.vtt']!.length, offset: 4096 },
+        {
+          path: 'movie.en.sdh.vtt',
+          length: bytesByPath['movie.en.sdh.vtt']!.length,
+          offset: 4096 + bytesByPath['movie.en.vtt']!.length,
+        },
+      ],
+    };
+    const service = new SourceSubtitlesService({
+      prepareSubtitleFiles: async () => {},
+      getMediaFiles: async () => hlsLayout,
+      async streamFile(input: PlaybackTarget, range?: string) {
+        const raw = bytesByPath[input.filePath];
+        if (!raw) throw new Error(`unexpected file ${input.filePath}`);
+        const match = range?.match(/^bytes=(\d+)-(\d*)$/);
+        const start = match ? Number(match[1]) : 0;
+        const end = match?.[2] ? Math.min(raw.length - 1, Number(match[2])) : raw.length - 1;
+        return new Response(new Uint8Array(raw.subarray(start, end + 1)), {
+          status: match ? 206 : 200,
+          headers: {
+            'Content-Length': String(end - start + 1),
+            'Accept-Ranges': 'bytes',
+            ...(match ? { 'Content-Range': `bytes ${start}-${end}/${raw.length}` } : {}),
+          },
+        });
+      },
+    } as never);
+    try {
+      const tracks = matchingSubtitleFiles(hlsLayout, 'movie.ts');
+      expect(tracks.map(track => [track.path, track.language, track.hearingImpaired])).toEqual([
+        ['movie.en.vtt', 'en', false],
+        ['movie.en.sdh.vtt', 'en', true],
+      ]);
+      const [plain, sdh] = await Promise.all([
+        service.getTrack(target('movie.ts'), tracks[0]!),
+        service.getTrack(target('movie.ts'), tracks[1]!),
+      ]);
+      expect(plain).toContain('English cue');
+      expect(plain).toContain('English continues');
+      expect(plain).toContain('00:01.000 --> 00:02.000');
+      expect(plain).toContain('00:07.000 --> 00:08.000');
+      expect(sdh).toContain('English SDH cue');
+      expect(sdh).toContain('English SDH continues');
+      expect(sdh).toContain('00:01.000 --> 00:02.000');
     } finally {
       service.close();
     }

@@ -1,5 +1,6 @@
 jest.mock('parse-torrent');
 
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -7,9 +8,13 @@ import { join } from 'node:path';
 
 import parseTorrent from 'parse-torrent';
 
+import type { EncryptedStorageLayout } from '@entities/storage.entity';
+
 import { deliveryFromProbe, type ProbeResult } from '../playback/audio-playback.service';
 import { PlaybackSessionService } from '../playback/playback-session.service';
+import type { PlaybackTarget } from '../playback/playback-target';
 import { ExternalSubtitleRefusedError } from './external-subtitle-fetch';
+import { SourceSubtitlesService } from './source-subtitles.service';
 import { SubtitlesService } from './subtitles.service';
 
 const video = 'Movie.Title.2026.1080p.WEB-DL.H264-GROUP.mkv';
@@ -966,5 +971,293 @@ describe('subtitle ranking and durable downloads', () => {
     );
     expect(setup.sourcesClient.resolveHttp).not.toHaveBeenCalled();
     expect(session?.delivery).toMatchObject(flowChapterSkip);
+  });
+
+  // CP3.2 dedupe: an http-source candidate whose (language, hearingImpaired) matches a
+  // sidecar candidate is dropped (sidecar wins); embedded tracks never dedupe.
+  it('CP3.2 drops http-source duplicates of sidecars, keeps other languages and und', async () => {
+    const { service, source, sourceSubtitles, sourcesClient, config } = setupTest(directory);
+    config.get.mockReturnValue(undefined);
+    httpSource(source as never);
+    sourceSubtitles.discover.mockResolvedValue([
+      {
+        fileId: '9:movie.ts:torrent:movie.en.vtt',
+        provider: 'torrent',
+        language: 'en',
+        release: 'movie.en.vtt',
+        hearingImpaired: false,
+        path: 'movie.en.vtt',
+      },
+      {
+        fileId: '9:movie.ts:torrent:movie.en.sdh.vtt',
+        provider: 'torrent',
+        language: 'en',
+        release: 'movie.en.sdh.vtt',
+        hearingImpaired: true,
+        path: 'movie.en.sdh.vtt',
+      },
+    ]);
+    sourcesClient.resolveHttp.mockResolvedValue({
+      url: 'https://media.example/movie.ts',
+      headers: {},
+      subtitles: [
+        {
+          id: 'en-plain',
+          language: 'en',
+          label: 'English',
+          format: 'vtt' as const,
+          url: 'https://subs.example/en.vtt?token=AAA',
+        },
+        {
+          id: 'en-sdh',
+          language: 'en',
+          label: 'English SDH',
+          format: 'vtt' as const,
+          url: 'https://subs.example/en-sdh.vtt?token=AAA',
+        },
+        {
+          id: 'es-1',
+          language: 'es',
+          label: 'Español',
+          format: 'vtt' as const,
+          url: 'https://subs.example/es.vtt?token=AAA',
+        },
+        {
+          id: 'und-1',
+          label: 'Mystery',
+          format: 'vtt' as const,
+          url: 'https://subs.example/und.vtt?token=AAA',
+        },
+      ],
+    });
+    const { candidates } = await service.search('streaming-key', 'user', 'en', false, true);
+    expect(
+      candidates.map(candidate => [
+        candidate.provider,
+        candidate.language,
+        candidate.hearingImpaired,
+      ])
+    ).toEqual([
+      ['torrent', 'en', false],
+      ['torrent', 'en', true],
+      ['http-source', 'es', false],
+      ['http-source', 'und', false],
+    ]);
+  });
+
+  it('CP3.2 keeps embedded and same-language sidecar both listed (pinned no-dedup)', async () => {
+    const { service, sourceSubtitles, config } = setupTest(directory);
+    config.get.mockReturnValue(undefined);
+    sourceSubtitles.discover.mockResolvedValue([
+      {
+        fileId: '9:embedded:2',
+        provider: 'embedded',
+        streamIndex: 2,
+        language: 'en',
+        release: 'Embedded English',
+        hearingImpaired: false,
+      },
+      {
+        fileId: '9:movie.ts:torrent:movie.en.vtt',
+        provider: 'torrent',
+        language: 'en',
+        release: 'movie.en.vtt',
+        hearingImpaired: false,
+        path: 'movie.en.vtt',
+      },
+    ]);
+    const { candidates } = await service.search('streaming-key', 'user', 'en', false, true);
+    expect(
+      candidates.map(candidate => [
+        candidate.provider,
+        candidate.language,
+        candidate.hearingImpaired,
+      ])
+    ).toEqual([
+      ['embedded', 'en', false],
+      ['torrent', 'en', false],
+    ]);
+  });
+
+  it('CP3.2 does not dedupe an http-source candidate against an embedded track', async () => {
+    const { service, source, sourceSubtitles, sourcesClient, config } = setupTest(directory);
+    config.get.mockReturnValue(undefined);
+    httpSource(source as never);
+    sourceSubtitles.discover.mockResolvedValue([
+      {
+        fileId: '9:embedded:2',
+        provider: 'embedded',
+        streamIndex: 2,
+        language: 'en',
+        release: 'Embedded English',
+        hearingImpaired: false,
+      },
+    ]);
+    sourcesClient.resolveHttp.mockResolvedValue({
+      url: 'https://media.example/movie.ts',
+      headers: {},
+      subtitles: [
+        {
+          id: 'en-1',
+          language: 'en',
+          label: 'English',
+          format: 'vtt' as const,
+          url: 'https://subs.example/en.vtt?token=AAA',
+        },
+      ],
+    });
+    const { candidates } = await service.search('streaming-key', 'user', 'en', false, true);
+    expect(
+      candidates.map(candidate => [
+        candidate.provider,
+        candidate.language,
+        candidate.hearingImpaired,
+      ])
+    ).toEqual([
+      ['embedded', 'en', false],
+      ['http-source', 'en', false],
+    ]);
+  });
+
+  // CP3.2 integration: a real SourceSubtitlesService over a fake media-load HLS layout
+  // (.ts video + en/en.sdh rendition sidecars) behind SubtitlesService search/getTrack.
+  const ffmpegAvailable =
+    spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0 ? describe : describe.skip;
+  ffmpegAvailable('HLS layout integration (CP3.2)', () => {
+    it('returns sidecar candidates, serves cues, and reconstructs ids after cache clear', async () => {
+      const concat = (firstCue: string, secondCue: string) =>
+        Buffer.from(
+          'WEBVTT\n' +
+            'X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:900000\n' +
+            '\n' +
+            '00:00:01.000 --> 00:00:02.000\n' +
+            `${firstCue}\n` +
+            '\n' +
+            'WEBVTT\n' +
+            'X-TIMESTAMP-MAP=LOCAL:00:00:06.000,MPEGTS:1440000\n' +
+            '\n' +
+            '00:00:07.000 --> 00:00:08.000\n' +
+            `${secondCue}\n` +
+            '\n',
+          'utf8'
+        );
+      const bytesByPath: Record<string, Buffer> = {
+        'movie.en.vtt': concat('English cue', 'English continues'),
+        'movie.en.sdh.vtt': concat('English SDH cue', 'English SDH continues'),
+      };
+      const hlsLayout: EncryptedStorageLayout = {
+        storeName: 'fixture',
+        filenameSalt: 'salt',
+        pieceLength: 1024,
+        files: [
+          { path: 'movie.ts', length: 4096, offset: 0 },
+          { path: 'movie.en.vtt', length: bytesByPath['movie.en.vtt']!.length, offset: 4096 },
+          {
+            path: 'movie.en.sdh.vtt',
+            length: bytesByPath['movie.en.sdh.vtt']!.length,
+            offset: 4096 + bytesByPath['movie.en.vtt']!.length,
+          },
+        ],
+      };
+      const realSourceSubtitles = new SourceSubtitlesService({
+        prepareSubtitleFiles: async () => {},
+        getMediaFiles: async () => hlsLayout,
+        async streamFile(input: PlaybackTarget, range?: string) {
+          const raw = bytesByPath[input.filePath];
+          if (!raw) throw new Error(`unexpected file ${input.filePath}`);
+          const match = range?.match(/^bytes=(\d+)-(\d*)$/);
+          const start = match ? Number(match[1]) : 0;
+          const end = match?.[2] ? Math.min(raw.length - 1, Number(match[2])) : raw.length - 1;
+          return new Response(new Uint8Array(raw.subarray(start, end + 1)), {
+            status: match ? 206 : 200,
+            headers: {
+              'Content-Length': String(end - start + 1),
+              'Accept-Ranges': 'bytes',
+              ...(match ? { 'Content-Range': `bytes ${start}-${end}/${raw.length}` } : {}),
+            },
+          });
+        },
+      } as never);
+      // The .ts video carries no embedded streams: stub ffprobe, keep ffmpeg extraction real.
+      const runner = realSourceSubtitles as unknown as {
+        run: (...args: unknown[]) => Promise<string>;
+      };
+      const realRun = runner.run.bind(realSourceSubtitles);
+      jest
+        .spyOn(runner, 'run')
+        .mockImplementation(async (...args: unknown[]) =>
+          args[1] === 'ffprobe' ? JSON.stringify({ streams: [] }) : realRun(...args)
+        );
+
+      const grant = {
+        sourceId: 9,
+        userId: 'user',
+        playableKey: 'm:123',
+        playableKind: 'movie',
+        expiresAt: new Date(Date.now() + 60_000),
+      };
+      const target = {
+        source: { id: 9, transport: 'http', hash: 'hash123', url: 'sealed-ref-1' },
+        filePath: 'movie.ts',
+        matchKind: 'movie',
+      };
+      const service = new SubtitlesService({
+        config: {
+          get: () => undefined,
+          getOrThrow: () => directory,
+        } as never,
+        requestService: { request: jest.fn() } as never,
+        playbackSessionService: { verify: jest.fn().mockResolvedValue(grant) } as never,
+        streamService: {
+          resolvePlaybackTarget: jest.fn().mockResolvedValue({
+            target,
+            movie: { id: 12, mediaId: 123, imdbId: 'tt123' },
+          }),
+        } as never,
+        sourceSubtitles: realSourceSubtitles as never,
+        sourcesClient: {
+          resolveHttp: jest.fn().mockResolvedValue({
+            url: 'https://media.example/movie.ts',
+            headers: {},
+            subtitles: [],
+          }),
+        } as never,
+        externalSubtitleFetch: jest.fn() as never,
+      });
+
+      try {
+        const first = await service.search('streaming-key', 'user', 'en', false, true);
+        expect(
+          first.candidates.map(candidate => [
+            candidate.provider,
+            candidate.language,
+            candidate.hearingImpaired,
+            candidate.release,
+          ])
+        ).toEqual([
+          ['torrent', 'en', false, 'movie.en.vtt'],
+          ['torrent', 'en', true, 'movie.en.sdh.vtt'],
+        ]);
+        const [plain, sdh] = first.candidates;
+        const plainBody = await service.getTrack(plain!.id, 'streaming-key');
+        expect(plainBody).toContain('English cue');
+        expect(plainBody).toContain('English continues');
+        expect(plainBody).toContain('00:01.000 --> 00:02.000');
+        const sdhBody = await service.getTrack(sdh!.id, 'streaming-key');
+        expect(sdhBody).toContain('English SDH cue');
+        expect(sdhBody).toContain('English SDH continues');
+
+        // Candidate-cache clear: getTrack reconstructs the record by rediscovery, and a
+        // fresh search reproduces the same candidate ids.
+        (service as unknown as { candidates: Map<string, unknown> }).candidates.clear();
+        expect(await service.getTrack(plain!.id, 'streaming-key')).toContain('English cue');
+        const second = await service.search('streaming-key', 'user', 'en', false, true);
+        expect(second.candidates.map(candidate => candidate.id)).toEqual(
+          first.candidates.map(candidate => candidate.id)
+        );
+      } finally {
+        realSourceSubtitles.close();
+      }
+    }, 30_000);
   });
 });
