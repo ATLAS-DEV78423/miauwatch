@@ -48,9 +48,11 @@ export function httpLink(url: unknown, headers?: unknown, extras?: unknown): Htt
       if (Object.keys(clean).length >= MAX_HEADERS) break;
       if (!HEADER_NAME.test(name) || RESERVED.has(name) || typeof value !== 'string') continue;
       if (value.length > MAX_HEADER_VALUE || /[\r\n\0]/.test(value)) continue;
-      const cost = Buffer.byteLength(name) + Buffer.byteLength(value);
+      // Charged as sealed: JSON escaping inflates quotes, backslashes and C0 controls.
+      const nameCost = Buffer.byteLength(JSON.stringify(name));
+      const cost = nameCost + Buffer.byteLength(JSON.stringify(value));
       const replaced =
-        clean[name] === undefined ? 0 : Buffer.byteLength(name) + Buffer.byteLength(clean[name]);
+        clean[name] === undefined ? 0 : nameCost + Buffer.byteLength(JSON.stringify(clean[name]));
       if (headerBytes - replaced + cost > MAX_HEADER_BYTES) continue;
       headerBytes += cost - replaced;
       clean[name] = value;

@@ -365,7 +365,54 @@ it('keeps headers and mirrors within a cumulative byte budget so the sealed ref 
   });
 });
 
-it('omits the sealed torrent fileRef when the torrent URL would overflow its cap', () => {
+it('bounds the sealed http ref against JSON escaping of headers and URL', () => {
+  const { seal: realSeal, open } = createSeal('unused', 'test');
+  const originOf = (prefix: string, total: number) =>
+    `https://${prefix}${'x'.repeat(total - 8 - 8 - prefix.length)}.example/v`;
+  const mirrors = Array.from({ length: 10 }, (_, i) => originOf(`m${i}`, 500));
+  const httpCandidate = (link: NonNullable<ReturnType<typeof httpLink>>) =>
+    toCandidate(
+      { title: 'Example Movie 2020 1080p', link, size: 1 },
+      provider,
+      'imdb',
+      { kind: 'movie' },
+      { ...movie, acceptHttp: true },
+      realSeal
+    )!;
+  // Quotes double in JSON: the first header alone exceeds the escaped budget, the second fits.
+  const quoted = httpLink(`https://cdn.example/${'a'.repeat(7800)}`, {
+    'x-h0': '"'.repeat(4096),
+    'x-h1': '"'.repeat(3895),
+  })!;
+  expect(Object.keys(quoted.headers)).toEqual(['x-h1']);
+  const quotedCandidate = httpCandidate(quoted);
+  expect(quotedCandidate.transport).toBe('http');
+  expect(quotedCandidate.httpRef!.length).toBeLessThanOrEqual(32000);
+  expect(JSON.parse(open(quotedCandidate.httpRef!)).headers).toEqual({
+    'x-h1': '"'.repeat(3895),
+  });
+  // Other C0 controls expand sixfold in JSON (`\uXXXX`): one such header is dropped at ingestion.
+  const control = httpLink('https://files.example/a', { 'x-h0': '\x01'.repeat(4096) })!;
+  expect(control.headers).toEqual({});
+  expect(httpCandidate(control).httpRef!.length).toBeLessThanOrEqual(32000);
+  // Backslashes double in JSON too: an 8191-byte href of them, saturated ASCII headers (exactly
+  // the escaped budget) and saturated mirrors seal over the guard cap, so the seal site drops
+  // headers longest-first while the media term survives intact.
+  const escaped = httpLink(
+    `https://cdn.example/?q=${'\\'.repeat(8168)}`,
+    { 'x-h0': 'a'.repeat(4096), 'x-h1': 'a'.repeat(3888) },
+    { format: 'hls', mirrors }
+  )!;
+  expect(Object.keys(escaped.headers).sort()).toEqual(['x-h0', 'x-h1']);
+  const escapedCandidate = httpCandidate(escaped);
+  expect(escapedCandidate.httpRef!.length).toBeLessThanOrEqual(31000);
+  const payload = JSON.parse(open(escapedCandidate.httpRef!));
+  expect(payload.headers).toEqual({});
+  expect(payload.url).toBe(escaped.url);
+  expect(payload.mirrors).toEqual(escaped.mirrors);
+});
+
+it('seals the torrent fileRef only when the measured sealed ref fits its cap', () => {
   const { seal: realSeal } = createSeal('unused', 'test');
   const candidate = (torrentUrl: string) =>
     toCandidate(
@@ -378,7 +425,23 @@ it('omits the sealed torrent fileRef when the torrent URL would overflow its cap
     )!;
   const kept = candidate(`https://tracker.example/${'a'.repeat(8000)}`);
   expect(kept.fileRef).toBeDefined();
-  expect(kept.fileRef!.length).toBeLessThanOrEqual(16000);
+  expect(kept.fileRef!.length).toBeLessThanOrEqual(15000);
+  // Exact ASCII boundary for this provider id: 11159 a's seal to exactly 15000, one more drops.
+  const boundary = candidate(`https://tracker.example/${'a'.repeat(11159)}`);
+  expect(boundary.fileRef).toBeDefined();
+  expect(boundary.fileRef!.length).toBeLessThanOrEqual(15000);
+  expect(boundary.fileRef!.length).toBeGreaterThan(14900);
+  const overBoundary = candidate(`https://tracker.example/${'a'.repeat(11160)}`);
+  expect(overBoundary).not.toBeNull();
+  expect(overBoundary.fileRef).toBeUndefined();
+  expect(overBoundary.magnetLink).toContain('magnet:');
+  // Quotes double in JSON, so 11000 raw bytes seal far past the cap.
+  const quoted = candidate('"'.repeat(11000));
+  expect(quoted.fileRef).toBeUndefined();
+  expect(quoted.magnetLink).toContain('magnet:');
+  // Multibyte characters seal by UTF-8 byte length, not character count.
+  expect(candidate('é'.repeat(5000)).fileRef).toBeDefined();
+  expect(candidate('é'.repeat(11000)).fileRef).toBeUndefined();
   const dropped = candidate(`https://tracker.example/${'a'.repeat(20000)}`);
   expect(dropped).not.toBeNull();
   expect(dropped.fileRef).toBeUndefined();

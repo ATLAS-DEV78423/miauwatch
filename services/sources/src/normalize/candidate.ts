@@ -1,5 +1,6 @@
 import { namesSpecial } from '@miauwatch/anime-mapping';
 import type {
+  HttpLink,
   MatchedBy,
   SourceCandidate,
   SourceSearchRequest,
@@ -25,8 +26,42 @@ const normalized = (s: string) =>
     .trim();
 /** Anime releases start with their group: "[SubsPlease] Title - 07". */
 const withoutGroup = (s: string) => s.replace(/^(?:\s*(?:\[[^\]]*\]|【[^】]*】))+/, '');
-/** Longer torrent URLs seal past the fileRef cap (16000); the magnet path stands without one. */
-const MAX_TORRENT_URL_BYTES = 11000;
+// Measured-char caps with margin under the contract caps (httpRef 32000, fileRef 16000).
+const MAX_HTTP_REF = 31000;
+const MAX_FILE_REF = 15000;
+
+/**
+ * Seal an http link, dropping the longest-valued header and re-sealing while the measured
+ * sealed ref exceeds the guard cap. Ingestion budgets bound the normal path; this enforces the
+ * invariant at the seal site regardless. Mirrors are never dropped here: with no headers left,
+ * the media term alone (8192-byte href doubled by JSON escaping + 4000 mirror bytes + provider)
+ * seals to ~27.5k worst case, under the guard cap.
+ */
+function sealHttpRef(providerId: string, link: HttpLink, seal: (value: string) => string): string {
+  const headers = { ...link.headers };
+  let sealed = seal(JSON.stringify({ kind: 'http', provider: providerId, ...link, headers }));
+  while (sealed.length > MAX_HTTP_REF && Object.keys(headers).length) {
+    const longest = Object.keys(headers).reduce((top, name) =>
+      Buffer.byteLength(JSON.stringify(headers[name])) >
+      Buffer.byteLength(JSON.stringify(headers[top]))
+        ? name
+        : top
+    );
+    delete headers[longest];
+    sealed = seal(JSON.stringify({ kind: 'http', provider: providerId, ...link, headers }));
+  }
+  return sealed;
+}
+
+/** A torrent fileRef, sealed only when the measured result fits its cap; the magnet stands without one. */
+function sealFileRef(
+  providerId: string,
+  url: string,
+  seal: (value: string) => string
+): string | undefined {
+  const sealed = seal(JSON.stringify({ provider: providerId, url }));
+  return sealed.length <= MAX_FILE_REF ? sealed : undefined;
+}
 export function toCandidate(
   raw: RawResult,
   provider: Provider,
@@ -208,7 +243,7 @@ export function toCandidate(
           transport: 'http' as const,
           filename,
           // `kind` keeps it apart from a torrent's sealed `fileRef`, which `resolveHttp` refuses.
-          httpRef: seal(JSON.stringify({ kind: 'http', provider: provider.id, ...raw.link })),
+          httpRef: sealHttpRef(provider.id, raw.link, seal),
         }
       : {}),
     releaseName: raw.title,
@@ -243,10 +278,7 @@ export function toCandidate(
     release: raw.release,
     files: raw.files,
     ...(raw.streamFile ? { streamFile: raw.streamFile } : {}),
-    fileRef:
-      raw.torrentUrl && Buffer.byteLength(raw.torrentUrl) <= MAX_TORRENT_URL_BYTES
-        ? seal(JSON.stringify({ provider: provider.id, url: raw.torrentUrl }))
-        : undefined,
+    fileRef: raw.torrentUrl ? sealFileRef(provider.id, raw.torrentUrl, seal) : undefined,
     trailerCode: raw.trailerCode,
   };
 }
