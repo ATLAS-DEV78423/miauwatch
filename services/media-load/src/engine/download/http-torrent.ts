@@ -189,7 +189,7 @@ export class HttpTorrent extends EventEmitter {
     let total: number;
     try {
       if (link.format === 'hls') {
-        this.hls = await this.hlsReader.layout(link, probe);
+        this.hls = await this.hlsReader.layout(link, videoStem(this.name), probe);
         total = this.hls.length;
         this.rangeSupport = true;
       } else {
@@ -560,3 +560,10 @@ const concat = (a: Uint8Array, b: Uint8Array): Uint8Array => {
 };
 
 const fenced = () => new ErrorWithStatus(VPN_REQUIRED_MESSAGE, 'vpn_required');
+
+/** The filename stem naming HLS subtitle sidecars: basename without its last extension. */
+function videoStem(filename: string): string {
+  const base = filename.split(/[\\/]/).pop() ?? filename;
+  const dot = base.lastIndexOf('.');
+  return dot > 0 ? base.slice(0, dot) : base;
+}

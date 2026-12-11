@@ -12,6 +12,7 @@ import {
   segmentAt,
   tsSyncOffset,
 } from '../../src/engine/download/hls-source';
+import { LinkRefusedError } from '../../src/engine/download/http-request';
 import { HTTP_PIECE_LENGTH, HttpTorrent } from '../../src/engine/download/http-torrent';
 
 /** A run of TS packets: sync byte, then a payload derived from `seed`. */
@@ -89,6 +90,87 @@ function host(options: HostOptions = {}) {
   });
   return { url: `http://127.0.0.1:${server.port}`, seen, stop: () => server.stop(true) };
 }
+
+interface SubsRoutes {
+  master: string;
+  playlists?: Record<string, string>;
+  segments?: Record<string, Uint8Array<ArrayBuffer>>;
+  failing?: (path: string) => boolean;
+  refusing?: (path: string) => boolean;
+  noLength?: (path: string) => boolean;
+}
+
+function subsHost(routes: SubsRoutes) {
+  const seen: string[] = [];
+  const video = tsPackets(20, 1);
+  const server = Bun.serve({
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url);
+      seen.push(url.pathname);
+      if (routes.refusing?.(url.pathname)) return new Response('expired', { status: 401 });
+      if (routes.failing?.(url.pathname)) return new Response('down', { status: 500 });
+      if (url.pathname === '/master.m3u8') return new Response(routes.master);
+      if (url.pathname === '/1080/index.m3u8')
+        return new Response('#EXTM3U\n#EXTINF:6,\n/v/seg.ts\n#EXT-X-ENDLIST\n');
+      if (url.pathname === '/v/seg.ts') {
+        const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers.get('range') ?? '');
+        if (!range)
+          return new Response(video, { headers: { 'content-length': String(video.length) } });
+        const start = Number(range[1]);
+        const end = Math.min(Number(range[2]), video.length - 1);
+        return new Response(video.slice(start, end + 1), {
+          status: 206,
+          headers: { 'content-range': `bytes ${start}-${end}/${video.length}` },
+        });
+      }
+      const playlist = routes.playlists?.[url.pathname];
+      if (playlist !== undefined) return new Response(playlist);
+      const body = routes.segments?.[url.pathname];
+      if (body !== undefined) {
+        if (routes.noLength?.(url.pathname)) {
+          // Unknown total (`*`): the sizings see no length to learn, as with a chunked reply.
+          const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers.get('range') ?? '');
+          const start = range ? Number(range[1]) : 0;
+          const end = range ? Math.min(Number(range[2]), body.length - 1) : body.length - 1;
+          return new Response(body.slice(start, end + 1), {
+            status: 206,
+            headers: { 'content-range': `bytes ${start}-${end}/*` },
+          });
+        }
+        const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers.get('range') ?? '');
+        if (!range)
+          return new Response(body, { headers: { 'content-length': String(body.length) } });
+        const start = Number(range[1]);
+        const end = Math.min(Number(range[2]), body.length - 1);
+        return new Response(body.slice(start, end + 1), {
+          status: 206,
+          headers: { 'content-range': `bytes ${start}-${end}/${body.length}` },
+        });
+      }
+      return new Response('missing', { status: 404 });
+    },
+  });
+  return { url: `http://127.0.0.1:${server.port}`, seen, stop: () => server.stop(true) };
+}
+
+const enc = (text: string): Uint8Array<ArrayBuffer> => new TextEncoder().encode(text);
+const subLine = (attrs: string) => `#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",${attrs}`;
+const masterWith = (media: string[], subsAttr = ',SUBTITLES="subs"') =>
+  '#EXTM3U\n' +
+  media.join('\n') +
+  `\n#EXT-X-STREAM-INF:BANDWIDTH=5000${subsAttr}\n1080/index.m3u8\n`;
+const subPlaylist = (segments: string[], extra = '') =>
+  '#EXTM3U\n#EXT-X-VERSION:3\n' +
+  extra +
+  segments.map(segment => `#EXTINF:2,\n${segment}\n`).join('') +
+  '#EXT-X-ENDLIST\n';
+const subsLink = (url: string): HttpLink => ({
+  url: `${url}/master.m3u8`,
+  headers: {},
+  format: 'hls',
+  stripPrefixUntilTsSync: true,
+});
 
 let dir: string;
 let stops: Array<() => void>;
@@ -257,6 +339,7 @@ it('finds where the TS data starts and which segment holds a byte', () => {
   expect(tsSyncOffset(new Uint8Array(1000))).toBe(-1);
   const layout = {
     length: 30,
+    subtitles: [],
     segments: [0, 10, 20].map(offset => ({
       url: new URL('https://x.example'),
       skip: 0,
@@ -278,7 +361,7 @@ describe('HlsReader', () => {
       stripPrefixUntilTsSync: true,
     };
     const hls = reader();
-    const layout = await hls.layout(link);
+    const layout = await hls.layout(link, 'Episode 01');
     expect(layout.length).toBe(FILE.length);
     expect(layout.segments.map(segment => segment.skip)).toEqual([
       PREFIX.length,
@@ -287,7 +370,7 @@ describe('HlsReader', () => {
     ]);
     // Again: the layout is cached, nothing is asked.
     const asked = server.seen.length;
-    expect(await hls.layout(link)).toBe(layout);
+    expect(await hls.layout(link, 'Episode 01')).toBe(layout);
     expect(server.seen).toHaveLength(asked);
 
     const start = SEGMENTS[0]!.length - 100;
@@ -308,7 +391,7 @@ describe('HlsReader', () => {
       stripPrefixUntilTsSync: true,
     };
     const hls = reader();
-    const layout = await hls.layout(link);
+    const layout = await hls.layout(link, 'Episode 01');
     const start = SEGMENTS[0]!.length + 10;
     expect(await readAll(hls.read(layout, link, start, start + 999))).toEqual(
       FILE.slice(start, start + 1000)
@@ -327,7 +410,7 @@ describe('HlsReader', () => {
       mirrors: [mirror.url.replace('127.0.0.1', 'localhost'), 'ftp://nope.example'],
     };
     const hls = reader();
-    const layout = await hls.layout(link);
+    const layout = await hls.layout(link, 'Episode 01');
     expect(await readAll(hls.read(layout, link, 0, FILE.length - 1))).toEqual(FILE);
     expect(mirror.seen.length).toBeGreaterThan(0);
     expect(mirror.seen.every(request => request.path === '/s/seg_1.ts.jpg')).toBe(true);
@@ -339,15 +422,268 @@ describe('HlsReader', () => {
     });
     stops.push(server.stop);
     const error = await reader()
-      .layout({
-        url: `${server.url}/1080/index.m3u8`,
-        headers: {},
-        format: 'hls',
-        stripPrefixUntilTsSync: true,
-      })
+      .layout(
+        {
+          url: `${server.url}/1080/index.m3u8`,
+          headers: {},
+          format: 'hls',
+          stripPrefixUntilTsSync: true,
+        },
+        'Episode 01'
+      )
       .catch(error => error);
     // The segment is missing (404): the host's own status surfaces.
     expect(error.message).toContain('404');
+  });
+});
+
+describe('HlsReader subtitle rendition learning', () => {
+  it('learns two renditions, named from language/tags with segment offsets', async () => {
+    const en0 = enc('WEBVTT\n\n00:00.000 --> 00:01.000\nHello\n');
+    const en1 = enc('WEBVTT\n\n00:01.000 --> 00:02.000\nWorld\n');
+    const server = subsHost({
+      master: masterWith([
+        subLine('LANGUAGE="EN",NAME="English",DEFAULT=YES,URI="subs/en.m3u8"'),
+        subLine('LANGUAGE="es",NAME="Spanish SDH",FORCED=YES,URI="subs/es.m3u8"'),
+      ]),
+      playlists: {
+        '/subs/en.m3u8': subPlaylist(['/subs/en0.vtt', '/subs/en1.vtt']),
+        '/subs/es.m3u8':
+          '#EXTM3U\n#EXTINF:2,\n#EXT-X-BYTERANGE:100@0\n/subs/all.vtt\n' +
+          '#EXTINF:2,\n#EXT-X-BYTERANGE:50\n/subs/all.vtt\n#EXT-X-ENDLIST\n',
+      },
+      segments: { '/subs/en0.vtt': en0, '/subs/en1.vtt': en1 },
+    });
+    stops.push(server.stop);
+    const link = subsLink(server.url);
+    const layout = await reader().layout(link, 'Episode 01');
+    // Video layout untouched by the renditions.
+    expect(layout.length).toBe(20 * 188);
+    expect(layout.segments).toHaveLength(1);
+    expect(layout.subtitles).toEqual([
+      {
+        name: 'Episode 01.en.vtt',
+        language: 'en',
+        length: en0.length + en1.length,
+        segments: [
+          { url: new URL(`${server.url}/subs/en0.vtt`), skip: 0, length: en0.length, offset: 0 },
+          {
+            url: new URL(`${server.url}/subs/en1.vtt`),
+            skip: 0,
+            length: en1.length,
+            offset: en0.length,
+          },
+        ],
+      },
+      {
+        name: 'Episode 01.es.sdh.forced.vtt',
+        language: 'es',
+        length: 150,
+        segments: [
+          {
+            url: new URL(`${server.url}/subs/all.vtt`),
+            range: { offset: 0, length: 100 },
+            skip: 0,
+            length: 100,
+            offset: 0,
+          },
+          {
+            url: new URL(`${server.url}/subs/all.vtt`),
+            range: { offset: 100, length: 50 },
+            skip: 0,
+            length: 50,
+            offset: 100,
+          },
+        ],
+      },
+    ]);
+  });
+
+  it('drops encrypted, live and MAP renditions individually and caches the result', async () => {
+    const en0 = enc('WEBVTT\n\nhi\n');
+    const server = subsHost({
+      master: masterWith([
+        subLine('LANGUAGE="en",NAME="English",URI="subs/en.m3u8"'),
+        subLine('LANGUAGE="fr",NAME="French",URI="subs/fr.m3u8"'),
+        subLine('LANGUAGE="de",NAME="German",URI="subs/de.m3u8"'),
+        subLine('LANGUAGE="it",NAME="Italian",URI="subs/it.m3u8"'),
+      ]),
+      playlists: {
+        '/subs/en.m3u8': subPlaylist(['/subs/en0.vtt']),
+        '/subs/fr.m3u8': subPlaylist(['/subs/fr0.vtt'], '#EXT-X-KEY:METHOD=AES-128,URI="k"\n'),
+        '/subs/de.m3u8': '#EXTM3U\n#EXTINF:2,\n/subs/de0.vtt\n',
+        '/subs/it.m3u8': subPlaylist(['/subs/it0.vtt'], '#EXT-X-MAP:URI="init.mp4"\n'),
+      },
+      segments: { '/subs/en0.vtt': en0 },
+    });
+    stops.push(server.stop);
+    const hls = reader();
+    const layout = await hls.layout(subsLink(server.url), 'Episode 01');
+    expect(layout.subtitles.map(subtitle => subtitle.name)).toEqual(['Episode 01.en.vtt']);
+    // All drops were policy refusals: the layout is cached, nothing is asked again.
+    const asked = server.seen.length;
+    expect(await hls.layout(subsLink(server.url), 'Episode 01')).toBe(layout);
+    expect(server.seen).toHaveLength(asked);
+  });
+
+  it('keeps other renditions when one rendition host is dead, and retries it next attach', async () => {
+    let esDown = true;
+    const en0 = enc('WEBVTT\n\nhi\n');
+    const es0 = enc('WEBVTT\n\nhola\n');
+    const server = subsHost({
+      master: masterWith([
+        subLine('LANGUAGE="en",NAME="English",URI="subs/en.m3u8"'),
+        subLine('LANGUAGE="es",NAME="Spanish",URI="subs/es.m3u8"'),
+      ]),
+      playlists: {
+        '/subs/en.m3u8': subPlaylist(['/subs/en0.vtt']),
+        '/subs/es.m3u8': subPlaylist(['/subs/es0.vtt']),
+      },
+      segments: { '/subs/en0.vtt': en0, '/subs/es0.vtt': es0 },
+      failing: path => esDown && path.startsWith('/subs/es'),
+    });
+    stops.push(server.stop);
+    const hls = reader();
+    const link = subsLink(server.url);
+    const first = await hls.layout(link, 'Episode 01');
+    expect(first.subtitles.map(subtitle => subtitle.name)).toEqual(['Episode 01.en.vtt']);
+    // A transient failure must not poison the cache: the next layout retries the rendition.
+    esDown = false;
+    const second = await hls.layout(link, 'Episode 01');
+    expect(second).not.toBe(first);
+    expect(second.subtitles.map(subtitle => subtitle.name)).toEqual([
+      'Episode 01.en.vtt',
+      'Episode 01.es.vtt',
+    ]);
+  });
+
+  it('propagates a refused rendition playlist as LinkRefusedError', async () => {
+    const server = subsHost({
+      master: masterWith([
+        subLine('LANGUAGE="en",NAME="English",URI="subs/en.m3u8"'),
+        subLine('LANGUAGE="es",NAME="Spanish",URI="subs/es.m3u8"'),
+      ]),
+      playlists: {
+        '/subs/en.m3u8': subPlaylist(['/subs/en0.vtt']),
+        '/subs/es.m3u8': subPlaylist(['/subs/es0.vtt']),
+      },
+      segments: { '/subs/en0.vtt': enc('WEBVTT\n\nhi\n') },
+      refusing: path => path === '/subs/es.m3u8',
+    });
+    stops.push(server.stop);
+    const error = await reader()
+      .layout(subsLink(server.url), 'Episode 01')
+      .catch(error => error);
+    expect(error).toBeInstanceOf(LinkRefusedError);
+  });
+
+  it('drops oversize and zero-length renditions', async () => {
+    const en0 = enc('WEBVTT\n\nhi\n');
+    const server = subsHost({
+      master: masterWith([
+        subLine('LANGUAGE="en",NAME="English",URI="subs/en.m3u8"'),
+        subLine('LANGUAGE="fr",NAME="French",URI="subs/fr.m3u8"'),
+        subLine('LANGUAGE="de",NAME="German",URI="subs/de.m3u8"'),
+      ]),
+      playlists: {
+        '/subs/en.m3u8': subPlaylist(['/subs/en0.vtt']),
+        '/subs/fr.m3u8': subPlaylist(['/subs/fr0.vtt']),
+        '/subs/de.m3u8': subPlaylist(['/subs/de0.vtt']),
+      },
+      segments: {
+        '/subs/en0.vtt': en0,
+        '/subs/fr0.vtt': new Uint8Array(2 * 1024 * 1024 + 1),
+        '/subs/de0.vtt': new Uint8Array(0),
+      },
+    });
+    stops.push(server.stop);
+    const layout = await reader().layout(subsLink(server.url), 'Episode 01');
+    expect(layout.subtitles.map(subtitle => subtitle.name)).toEqual(['Episode 01.en.vtt']);
+  });
+
+  it('drops a rendition whose segments report no length', async () => {
+    const en0 = enc('WEBVTT\n\nhi\n');
+    const server = subsHost({
+      master: masterWith([
+        subLine('LANGUAGE="en",NAME="English",URI="subs/en.m3u8"'),
+        subLine('LANGUAGE="es",NAME="Spanish",URI="subs/es.m3u8"'),
+      ]),
+      playlists: {
+        '/subs/en.m3u8': subPlaylist(['/subs/en0.vtt']),
+        '/subs/es.m3u8': subPlaylist(['/subs/es0.vtt']),
+      },
+      segments: { '/subs/en0.vtt': en0, '/subs/es0.vtt': enc('WEBVTT\n\nhola\n') },
+      noLength: path => path === '/subs/es0.vtt',
+    });
+    stops.push(server.stop);
+    const hls = reader();
+    const layout = await hls.layout(subsLink(server.url), 'Episode 01');
+    expect(layout.subtitles.map(subtitle => subtitle.name)).toEqual(['Episode 01.en.vtt']);
+    // Unknown length is a policy refusal: cached, not retried.
+    const asked = server.seen.length;
+    expect(await hls.layout(subsLink(server.url), 'Episode 01')).toBe(layout);
+    expect(server.seen).toHaveLength(asked);
+  });
+
+  it('keeps the DEFAULT rendition when names collide, and at most one undetermined', async () => {
+    const first = enc('WEBVTT\n\nfirst\n');
+    const second = enc('WEBVTT\n\nsecond-default\n');
+    const und = enc('WEBVTT\n\nund\n');
+    const server = subsHost({
+      master: masterWith([
+        subLine('LANGUAGE="en",NAME="English",URI="subs/en-a.m3u8"'),
+        subLine('LANGUAGE="en",NAME="English",DEFAULT=YES,URI="subs/en-b.m3u8"'),
+        subLine('URI="subs/und-a.m3u8"'),
+        subLine('URI="subs/und-b.m3u8"'),
+      ]),
+      playlists: {
+        '/subs/en-a.m3u8': subPlaylist(['/subs/en-a.vtt']),
+        '/subs/en-b.m3u8': subPlaylist(['/subs/en-b.vtt']),
+        '/subs/und-a.m3u8': subPlaylist(['/subs/und-a.vtt']),
+        '/subs/und-b.m3u8': subPlaylist(['/subs/und-b.vtt']),
+      },
+      segments: {
+        '/subs/en-a.vtt': first,
+        '/subs/en-b.vtt': second,
+        '/subs/und-a.vtt': und,
+        '/subs/und-b.vtt': enc('WEBVTT\n\nund-second\n'),
+      },
+    });
+    stops.push(server.stop);
+    const layout = await reader().layout(subsLink(server.url), 'Episode 01');
+    expect(layout.subtitles.map(subtitle => subtitle.name)).toEqual([
+      'Episode 01.en.vtt',
+      'Episode 01.vtt',
+    ]);
+    // The DEFAULT en rendition (second) wins over the first en rendition.
+    expect(layout.subtitles[0]!.length).toBe(second.length);
+    expect(layout.subtitles[0]!.segments[0]!.url.pathname).toBe('/subs/en-b.vtt');
+    // Neither und rendition is DEFAULT: the first wins.
+    expect(layout.subtitles[1]!.segments[0]!.url.pathname).toBe('/subs/und-a.vtt');
+    expect(layout.subtitles[1]!.language).toBeUndefined();
+  });
+
+  it('keeps at most ten renditions', async () => {
+    const languages = ['en', 'es', 'fr', 'de', 'it', 'pt', 'nl', 'sv', 'no', 'da', 'fi', 'pl'];
+    const playlists: Record<string, string> = {};
+    const segments: Record<string, Uint8Array<ArrayBuffer>> = {};
+    for (const language of languages) {
+      playlists[`/subs/${language}.m3u8`] = subPlaylist([`/subs/${language}.vtt`]);
+      segments[`/subs/${language}.vtt`] = enc(`WEBVTT\n\n${language}\n`);
+    }
+    const server = subsHost({
+      master: masterWith(
+        languages.map(language =>
+          subLine(`LANGUAGE="${language}",NAME="${language}",URI="subs/${language}.m3u8"`)
+        )
+      ),
+      playlists,
+      segments,
+    });
+    stops.push(server.stop);
+    const layout = await reader().layout(subsLink(server.url), 'Episode 01');
+    expect(layout.subtitles).toHaveLength(10);
+    expect(layout.subtitles.map(subtitle => subtitle.language)).toEqual(languages.slice(0, 10));
   });
 });
 
