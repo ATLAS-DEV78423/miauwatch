@@ -1,3 +1,5 @@
+import { spawnSync } from 'node:child_process';
+
 import type { ContentSource } from '@entities/content-source.entity';
 import type { EncryptedStorageLayout } from '@entities/storage.entity';
 import type { PlaybackTarget } from '@services/playback/playback-target';
@@ -155,4 +157,95 @@ describe('torrent subtitle matching', () => {
     );
     service.close();
   });
+});
+
+// CP3.1 spike (outcome a): a raw concatenation of encoder-style HLS WebVTT segments — each
+// with its own WEBVTT header and X-TIMESTAMP-MAP (LOCAL = segment start on the continuing
+// cue timeline, MPEGTS = LOCAL*90k + 900000, i.e. the TS clock's base offset) — served
+// through the whole-file sidecar path (ffmpeg extraction -> toWebVtt) keeps every cue's
+// text and timestamp. Mid-file headers must not leak into cues or retime them.
+const ffmpegAvailable =
+  spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0 ? describe : describe.skip;
+
+ffmpegAvailable('HLS WebVTT segment concatenation (CP3.1)', () => {
+  it('serves raw concatenated segments with correct cue texts and timestamps', async () => {
+    const segments = [
+      'WEBVTT\n' +
+        'REGION id:fred\n' +
+        'X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:900000\n' +
+        '\n' +
+        'cue-1\n' +
+        '00:00:01.000 --> 00:00:02.500\n' +
+        'First segment cue\n' +
+        '\n' +
+        '00:00:03.000 --> 00:00:04.000\n' +
+        'Opening continues\n' +
+        '\n',
+      'WEBVTT\n' +
+        'X-TIMESTAMP-MAP=LOCAL:00:00:06.000,MPEGTS:1440000\n' +
+        '\n' +
+        '00:00:07.000 --> 00:00:08.500\n' +
+        'Second segment cue\n' +
+        '\n',
+      'WEBVTT\n' +
+        'NOTE encoder segment\n' +
+        'X-TIMESTAMP-MAP=LOCAL:00:00:12.000,MPEGTS:1980000\n' +
+        '\n' +
+        '00:00:13.000 --> 00:00:14.500\n' +
+        'Third segment cue\n' +
+        '\n',
+    ];
+    // Exactly what CP2.2 stores as the sidecar file: the segments concatenated raw.
+    const raw = Buffer.from(segments.join(''), 'utf8');
+    const sidecarPath = 'Show.S01E02.en.vtt';
+    const layoutWithSidecar: EncryptedStorageLayout = {
+      storeName: 'fixture',
+      filenameSalt: 'salt',
+      pieceLength: 1024,
+      files: [file(VIDEO), { path: sidecarPath, length: raw.length, offset: 100 }],
+    };
+    const track = matchingSubtitleFiles(layoutWithSidecar, VIDEO)[0]!;
+    expect(track.path).toBe(sidecarPath);
+    const service = new SourceSubtitlesService({
+      prepareSubtitleFiles: async () => {},
+      getMediaFiles: async () => layoutWithSidecar,
+      async streamFile(input: PlaybackTarget, range?: string) {
+        if (input.filePath !== sidecarPath) throw new Error(`unexpected file ${input.filePath}`);
+        const match = range?.match(/^bytes=(\d+)-(\d*)$/);
+        const start = match ? Number(match[1]) : 0;
+        const end = match?.[2] ? Math.min(raw.length - 1, Number(match[2])) : raw.length - 1;
+        return new Response(new Uint8Array(raw.subarray(start, end + 1)), {
+          status: match ? 206 : 200,
+          headers: {
+            'Content-Length': String(end - start + 1),
+            'Accept-Ranges': 'bytes',
+            ...(match ? { 'Content-Range': `bytes ${start}-${end}/${raw.length}` } : {}),
+          },
+        });
+      },
+    } as never);
+    try {
+      const served = await service.getTrack(target(), track);
+      expect(served).toMatch(/^WEBVTT\n\n/);
+      expect(served.match(/^WEBVTT$/gm)).toHaveLength(1);
+      expect(served).not.toContain('X-TIMESTAMP-MAP');
+      expect(served).not.toContain('REGION');
+      expect(served).not.toContain('NOTE');
+      const lines = served.split('\n');
+      expect(lines.filter(line => line.includes('-->'))).toEqual([
+        '00:01.000 --> 00:02.500',
+        '00:03.000 --> 00:04.000',
+        '00:07.000 --> 00:08.500',
+        '00:13.000 --> 00:14.500',
+      ]);
+      expect(lines.filter(line => line && line !== 'WEBVTT' && !line.includes('-->'))).toEqual([
+        'First segment cue',
+        'Opening continues',
+        'Second segment cue',
+        'Third segment cue',
+      ]);
+    } finally {
+      service.close();
+    }
+  }, 30_000);
 });
