@@ -15,7 +15,7 @@ export type SubtitleSearchRequest = z.infer<typeof subtitleSearchRequestSchema>;
 
 export interface SubtitleCandidateDto {
   id: string;
-  provider: 'embedded' | 'opensubtitles' | 'torrent';
+  provider: 'embedded' | 'http-source' | 'opensubtitles' | 'torrent';
   fileId: number | string;
   language: string;
   languageLabel: string;
