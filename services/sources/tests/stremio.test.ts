@@ -337,6 +337,116 @@ it('merges miauwatch subtitles over standard ones sharing a URL', () => {
   expect(result?.link?.skip).toEqual({ intro: { start: 5, end: 65 } });
 });
 
+it('never lets malformed subtitles kill the media stream', () => {
+  const malformed: Array<{ subtitles: unknown }> = [
+    { subtitles: [{ id: 42, url: 'https://subs.example/en.srt' }] },
+    { subtitles: 'en' },
+    { subtitles: ['en'] },
+    { subtitles: [{ url: 'https://subs.example/en.srt', headers: [] }] },
+    { subtitles: [{ id: 'en', url: 42 }] },
+    { subtitles: [null, 42, []] },
+  ];
+  for (const extra of malformed) {
+    const http = streamToResult(
+      { title: 'Example.Movie.2020', url: 'https://debrid.example/movie.mkv', ...extra },
+      'tt0000001',
+      'movie'
+    );
+    expect(http?.link?.url).toBe('https://debrid.example/movie.mkv');
+    const torrent = streamToResult(
+      { title: 'Example.Movie.2020', infoHash: HASH_A, ...extra },
+      'tt0000001',
+      'movie'
+    );
+    expect(torrent?.hash).toBe(HASH_A);
+  }
+  // A well-formed track beside malformed headers is still carried.
+  const mixed = streamToResult(
+    {
+      title: 'Example.Movie.2020',
+      url: 'https://debrid.example/movie.mkv',
+      subtitles: [{ id: 'en', url: 'https://subs.example/en.srt', headers: [] }],
+    },
+    'tt0000001',
+    'movie'
+  );
+  expect(mixed?.link?.subtitles).toHaveLength(1);
+});
+
+it('dedupes standard and extension tracks by normalized URL, extension first', () => {
+  const result = streamToResult(
+    {
+      title: 'Example.Movie.2020',
+      url: 'https://debrid.example/movie.mkv',
+      subtitles: [{ id: 'en', url: 'https://s.example/en.srt' }],
+      behaviorHints: {
+        miauwatch: {
+          subtitles: [
+            { language: 'en', label: 'English SDH', url: 'https://S.example:443/en.srt' },
+          ],
+        },
+      },
+    },
+    'tt0000001',
+    'movie'
+  );
+  expect(result?.link?.subtitles).toEqual([
+    {
+      language: 'en',
+      label: 'English SDH',
+      format: 'srt',
+      url: 'https://s.example/en.srt',
+    },
+  ]);
+});
+
+it('does not let an unsupported-format extension track shadow a standard one', () => {
+  const result = streamToResult(
+    {
+      title: 'Example.Movie.2020',
+      url: 'https://debrid.example/movie.mkv',
+      subtitles: [{ id: 'en', url: 'https://subs.example/en.srt' }],
+      behaviorHints: {
+        miauwatch: { subtitles: [{ format: 'ass', url: 'https://subs.example/en.srt' }] },
+      },
+    },
+    'tt0000001',
+    'movie'
+  );
+  expect(result?.link?.subtitles).toEqual([
+    { id: 'en', language: 'en', url: 'https://subs.example/en.srt', format: 'srt' },
+  ]);
+});
+
+it('derives language from the first usable source: language, then lang, then id', () => {
+  const track = (extra: Record<string, unknown>, file: string) => ({
+    url: `https://subs.example/${file}`,
+    ...extra,
+  });
+  const result = streamToResult(
+    {
+      title: 'Example.Movie.2020',
+      url: 'https://debrid.example/movie.mkv',
+      subtitles: [
+        track({ id: 'zh-Hans' }, 'zh.srt'),
+        track({ id: 'es-419' }, 'es.srt'),
+        track({ id: 'en', lang: 'fr', language: 'de' }, 'de.srt'),
+        track({ id: 'en', lang: 'fr', language: '' }, 'fr.srt'),
+        track({ id: ' it ', lang: '', language: '  ' }, 'it.srt'),
+      ],
+    },
+    'tt0000001',
+    'movie'
+  );
+  expect(result?.link?.subtitles?.map(subtitle => subtitle.language)).toEqual([
+    'zh-Hans',
+    'es-419',
+    'de',
+    'fr',
+    'it',
+  ]);
+});
+
 it('leaves torrent streams unchanged by subtitles and skip', () => {
   const result = streamToResult(
     {
