@@ -31,9 +31,11 @@ const MAX_HTTP_REF = 31000;
 const MAX_FILE_REF = 15000;
 
 /**
- * Seal an http link within the guard cap, measured on the actual sealed string: subtitles drop
- * first (enrichment, never the media link), then the longest-valued header at a time. Ingestion
- * budgets bound the normal path; this enforces the invariant at the seal site regardless.
+ * Seal an http link within the guard cap, measured on the actual sealed string: trailing
+ * subtitle tracks drop last-first (earlier tracks survive; skip always kept, never the media
+ * link dropped), then — only with no subtitles left — the longest-valued header at a time.
+ * Ingestion budgets bound the normal path; this enforces the invariant at the seal site
+ * regardless. Loop bounds: ≤ tracks + headers re-seals.
  * Mirrors are never dropped here: with no headers or subtitles left, the media term at its
  * ingestion-bounded worst (href escaped ≤16,384 + mirrors escaped ≤4,000 + provider ≤318 +
  * JSON structure) seals to ~27.8k, under the guard cap (measured 27,634).
@@ -42,9 +44,15 @@ function sealHttpRef(providerId: string, link: HttpLink, seal: (value: string) =
   const headers = { ...link.headers };
   let payload: Record<string, unknown> = { kind: 'http', provider: providerId, ...link, headers };
   let sealed = seal(JSON.stringify(payload));
-  if (sealed.length > MAX_HTTP_REF && link.subtitles?.length) {
-    const { subtitles: _dropped, ...withoutSubtitles } = payload;
-    payload = withoutSubtitles;
+  while (sealed.length > MAX_HTTP_REF) {
+    const current = payload.subtitles as unknown[] | undefined;
+    if (!current?.length) break;
+    const trimmed = current.slice(0, -1);
+    if (trimmed.length) payload = { ...payload, subtitles: trimmed };
+    else {
+      const { subtitles: _dropped, ...withoutSubtitles } = payload;
+      payload = withoutSubtitles;
+    }
     sealed = seal(JSON.stringify(payload));
   }
   while (sealed.length > MAX_HTTP_REF && Object.keys(headers).length) {
