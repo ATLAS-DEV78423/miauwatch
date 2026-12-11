@@ -25,6 +25,8 @@ const normalized = (s: string) =>
     .trim();
 /** Anime releases start with their group: "[SubsPlease] Title - 07". */
 const withoutGroup = (s: string) => s.replace(/^(?:\s*(?:\[[^\]]*\]|【[^】]*】))+/, '');
+/** Longer torrent URLs seal past the fileRef cap (16000); the magnet path stands without one. */
+const MAX_TORRENT_URL_BYTES = 11000;
 export function toCandidate(
   raw: RawResult,
   provider: Provider,
@@ -241,9 +243,10 @@ export function toCandidate(
     release: raw.release,
     files: raw.files,
     ...(raw.streamFile ? { streamFile: raw.streamFile } : {}),
-    fileRef: raw.torrentUrl
-      ? seal(JSON.stringify({ provider: provider.id, url: raw.torrentUrl }))
-      : undefined,
+    fileRef:
+      raw.torrentUrl && Buffer.byteLength(raw.torrentUrl) <= MAX_TORRENT_URL_BYTES
+        ? seal(JSON.stringify({ provider: provider.id, url: raw.torrentUrl }))
+        : undefined,
     trailerCode: raw.trailerCode,
   };
 }

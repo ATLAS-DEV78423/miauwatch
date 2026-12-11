@@ -314,3 +314,73 @@ it('turns an addon HLS stream into a .ts file', () => {
   expect(next.hash).not.toBe(candidate.hash);
   expect(JSON.parse(candidate.httpRef!.slice('sealed:'.length))).toMatchObject({ format: 'hls' });
 });
+
+it('keeps headers and mirrors within a cumulative byte budget so the sealed ref fits its cap', () => {
+  const { seal: realSeal } = createSeal('unused', 'test');
+  const originOf = (prefix: string, total: number) =>
+    `https://${prefix}${'x'.repeat(total - 8 - 8 - prefix.length)}.example/v`;
+  const headers = Object.fromEntries(
+    Array.from({ length: 20 }, (_, i) => [`x-h${i}`, 'a'.repeat(4096)])
+  );
+  const mirrors = Array.from({ length: 10 }, (_, i) => originOf(`m${i}`, 500));
+  const link = httpLink(`https://cdn.example/${'a'.repeat(7800)}`, headers, {
+    format: 'hls',
+    mirrors,
+  })!;
+  const headerBytes = Object.entries(link.headers).reduce(
+    (sum, [name, value]) => sum + Buffer.byteLength(name) + Buffer.byteLength(value),
+    0
+  );
+  expect(headerBytes).toBeLessThanOrEqual(8000);
+  expect(link.headers['x-h0']).toBe('a'.repeat(4096));
+  expect(Object.keys(link.headers).length).toBeLessThan(20);
+  const mirrorBytes = (link.mirrors ?? []).reduce(
+    (sum, origin) => sum + Buffer.byteLength(origin),
+    0
+  );
+  expect(mirrorBytes).toBeLessThanOrEqual(4000);
+  const sealed = realSeal(JSON.stringify({ kind: 'http', provider: provider.id, ...link }));
+  expect(sealed.length).toBeLessThanOrEqual(32000);
+  // A single oversized origin is dropped; a short one after it is kept.
+  const mixed = httpLink(
+    'https://cdn.example/v/index.m3u8',
+    {},
+    {
+      mirrors: [originOf('big', 600), 'https://short.example/v'],
+    }
+  )!;
+  expect(mixed.mirrors).toEqual(['https://short.example']);
+  // Budgets count bytes, not characters: 4050 two-byte chars overflow past a small first header.
+  const multibyte = httpLink('https://files.example/a', {
+    'x-a': 'a'.repeat(20),
+    'x-b': 'é'.repeat(4050),
+    'x-c': 'ok',
+  })!;
+  expect(multibyte.headers).toEqual({ 'x-a': 'a'.repeat(20), 'x-c': 'ok' });
+  // The URL cap applies to the stored href, which percent-encoding expands several-fold.
+  expect(httpLink(`https://cdn.example/${'é'.repeat(8000)}`)).toBeNull();
+  expect(httpLink('https://files.example/café')).toEqual({
+    url: 'https://files.example/caf%C3%A9',
+    headers: {},
+  });
+});
+
+it('omits the sealed torrent fileRef when the torrent URL would overflow its cap', () => {
+  const { seal: realSeal } = createSeal('unused', 'test');
+  const candidate = (torrentUrl: string) =>
+    toCandidate(
+      { title: 'Example Movie 2020 1080p', hash: 'a'.repeat(40), torrentUrl },
+      provider,
+      'imdb',
+      { kind: 'movie' },
+      movie,
+      realSeal
+    )!;
+  const kept = candidate(`https://tracker.example/${'a'.repeat(8000)}`);
+  expect(kept.fileRef).toBeDefined();
+  expect(kept.fileRef!.length).toBeLessThanOrEqual(16000);
+  const dropped = candidate(`https://tracker.example/${'a'.repeat(20000)}`);
+  expect(dropped).not.toBeNull();
+  expect(dropped.fileRef).toBeUndefined();
+  expect(dropped.magnetLink).toContain('magnet:');
+});
