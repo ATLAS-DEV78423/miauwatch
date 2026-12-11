@@ -160,6 +160,11 @@ const MAX_CONVERSION_ALTERNATIVES = 3;
 const STAND_IN_PROBE_MS = 10_000;
 /** How long the whole look for a stand-in may take before the source is converted instead. */
 const STAND_IN_SEARCH_MS = 20_000;
+/**
+ * How long resolving provider skip times may stall session creation. The normal resolve is an
+ * in-memory unseal in the sources service; past this, chapters stand and playback proceeds.
+ */
+const SKIP_RESOLVE_TIMEOUT_MS = 2_000;
 
 interface LiveSession {
   /** Hash of the session's streaming key, to tell which playback a stream request serves. */
@@ -399,13 +404,18 @@ export class PlaybackSessionService {
 
   /**
    * Provider-supplied skip times for an http source, from its resolved link. Undefined for
-   * torrent sources and whenever the resolve fails: skip metadata never blocks playback, so
-   * the chapter-derived windows stand. The sealed reference is never logged.
+   * torrent sources and whenever the resolve fails or stalls past
+   * `SKIP_RESOLVE_TIMEOUT_MS`: skip metadata never blocks playback, so the chapter-derived
+   * windows stand. The returned promise is what `create()` caches per source, so a timed-out
+   * resolve is never re-waited. The sealed reference is never logged.
    */
   private async resolveExternalSkip(source: ContentSource): Promise<ExternalSkip | undefined> {
     if (source.transport !== 'http' || !source.url || !this.sourcesClient) return undefined;
     try {
-      const link = await this.sourcesClient.resolveHttp(source.url);
+      const link = await beforeDeadline(
+        this.sourcesClient.resolveHttp(source.url),
+        Date.now() + SKIP_RESOLVE_TIMEOUT_MS
+      );
       if (!link.skip?.intro && !link.skip?.credits) return undefined;
       const externalSkip: ExternalSkip = {
         ...(link.skip.intro
