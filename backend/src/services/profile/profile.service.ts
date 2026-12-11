@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { z } from 'zod';
 
 import type { Database } from '@database/database';
-import type { User } from '@entities/user.entity';
+import type { PlaybackMode, User } from '@entities/user.entity';
 import type { AvatarLook } from '@mytypes/avatar.types';
 import type { ConfigService } from '@mytypes/configuration';
 import {
@@ -105,6 +105,11 @@ export class ProfileService {
   @traced('ProfileService')
   async updateWatchOnce(userId: string, watchOnce: boolean): Promise<User | null> {
     return this.userRepository.update(userId, { watchOnce });
+  }
+
+  @traced('ProfileService')
+  async updatePlaybackMode(userId: string, playbackMode: PlaybackMode): Promise<User | null> {
+    return this.userRepository.update(userId, { playbackMode });
   }
 
   @traced('ProfileService')

@@ -18,6 +18,11 @@ export const preferences = {
   'preferences.watchOnce': 'Watch-once downloads',
   'preferences.watchOnceDescription':
     'Download the whole file before playing and delete it when playback finishes.',
+  'preferences.playbackMode': 'Playback mode',
+  'preferences.playbackModeDescription':
+    'Torrents download from other viewers. Streaming plays direct links and only shows sources that play that way.',
+  'preferences.playbackModeTorrent': 'Torrents',
+  'preferences.playbackModeStreaming': 'Streaming',
   'preferences.audio': 'Audio',
   'preferences.subtitles': 'Subtitles',
   'preferences.moviesAndShows': 'Movies and TV shows',

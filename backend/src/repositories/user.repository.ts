@@ -24,6 +24,11 @@ export class UserRepository {
     return this.repository.findOne({ select: { watchOnce: true }, where: { id } });
   }
 
+  /** Only the playback mode, for paths that offer sources to a viewer (no relations loaded). */
+  async findPlaybackModeById(id: string): Promise<Pick<User, 'playbackMode'> | null> {
+    return this.repository.findOne({ select: { playbackMode: true }, where: { id } });
+  }
+
   async findByEmail(email: string): Promise<User | null> {
     return this.repository.findOne({
       where: { email },

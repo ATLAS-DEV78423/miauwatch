@@ -1,5 +1,6 @@
 import {
   useUpdateLanguagePreferencesMutation,
+  useUpdatePlaybackModeMutation,
   useUpdateWatchOnceMutation,
 } from '@features/profiles/api/profiles.api';
 import {
@@ -7,7 +8,7 @@ import {
   supportsAutoSubtitles,
 } from '@features/profiles/lib/language-preferences';
 import type { LanguagePreferences } from '@miauwatch/backend';
-import { List, Message, Section, Select, SettingRow } from '@shared/design-system';
+import { List, Message, RadioGroup, Section, Select, SettingRow } from '@shared/design-system';
 import type { SelectItems } from '@shared/design-system/option-list/selectItems';
 import {
   INTERFACE_LANGUAGES,
@@ -36,6 +37,7 @@ const NAV = {
   autoSubtitles: 'preferences-auto-subtitles',
   animeSubtitles: 'preferences-anime-subtitles',
   watchOnce: 'preferences-watch-once',
+  playbackMode: 'preferences-playback-mode',
 } as const;
 
 type Kind = 'audio' | 'subtitles';
@@ -63,6 +65,7 @@ export default function PreferencesPage({ onDismiss }: { onDismiss: () => void }
   const session = useAppSelector(selectCurrentSessionId);
   const [save, saving] = useUpdateLanguagePreferencesMutation();
   const [updateWatchOnce] = useUpdateWatchOnceMutation();
+  const [updatePlaybackMode] = useUpdatePlaybackModeMutation();
   const [changed, setChanged] = useState(false);
   // Choices not yet saved. Each save replaces every preference, so later choices build on these
   // rather than on the stored profile; kept after a failure, so the next choice retries them.
@@ -155,6 +158,19 @@ export default function PreferencesPage({ onDismiss }: { onDismiss: () => void }
             }}
           />
         </List>
+        <RadioGroup
+          label={t('preferences.playbackMode')}
+          description={t('preferences.playbackModeDescription')}
+          navId={NAV.playbackMode}
+          value={user?.playbackMode ?? 'torrent'}
+          options={[
+            { value: 'torrent', label: t('preferences.playbackModeTorrent') },
+            { value: 'streaming', label: t('preferences.playbackModeStreaming') },
+          ]}
+          onChange={playbackMode => {
+            if (session) void updatePlaybackMode({ session, playbackMode });
+          }}
+        />
       </Section>
       <Section title={t('preferences.audio')}>
         <List>

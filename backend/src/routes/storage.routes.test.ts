@@ -58,7 +58,7 @@ const setupTest = (role: UserRole | null = UserRole.ADMIN) => {
     if (role) {
       c.set('sessionInfo', {
         sessionId: 'session-1',
-        user: { id: 'user-1', email: 'admin@example.com', role },
+        user: { id: 'user-1', email: 'admin@example.com', role, playbackMode: 'torrent' },
       });
     }
     await next();

@@ -36,6 +36,9 @@ export function toCandidate(
 ): SourceCandidate | null {
   // An http source is keyed by its file; it is offered only to callers that can play one.
   if (raw.link && !request.acceptHttp) return null;
+  // A transport search takes only that transport, even from a provider serving both.
+  if (request.transport === 'http' && !raw.link) return null;
+  if (request.transport === 'torrent' && raw.link) return null;
   const filename = raw.link ? (raw.files?.[0] ?? raw.title) : undefined;
   // An http source's key names its episode too, which is known further down.
   let hash = raw.link ? 'http' : (normalizeHash(raw.hash ?? '') ?? magnetHash(raw.magnet));

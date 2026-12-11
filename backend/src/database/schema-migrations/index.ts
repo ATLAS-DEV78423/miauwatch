@@ -2,6 +2,7 @@ import type { MigrationInterface } from 'typeorm';
 
 import { AddLanguagePreferences1795286483967 } from './AddLanguagePreferences1795286483967';
 import { AddMediaProbeVersion1795936251934 } from './AddMediaProbeVersion1795936251934';
+import { AddPlaybackMode1796947200000 } from './AddPlaybackMode1796947200000';
 import { AddMediaVariant1794649236030 } from './AddMediaVariant1794649236030';
 import { AddProviderLanguageStats1796835683659 } from './AddProviderLanguageStats1796835683659';
 import { AddSourceLanguages1796515200000 } from './AddSourceLanguages1796515200000';
@@ -25,4 +26,5 @@ export const schemaMigrations: SchemaMigration[] = [
   AddSourceLanguages1796515200000,
   AddProviderLanguageStats1796835683659,
   AddSourceTransport1796860800000,
+  AddPlaybackMode1796947200000,
 ];

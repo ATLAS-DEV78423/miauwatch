@@ -168,6 +168,28 @@ export const profilesApi = createApi({
       },
     }),
 
+    /** Save the session profile's playback mode; every copy of the profile picks it up. */
+    updatePlaybackMode: builder.mutation<
+      UserDto,
+      { session: string; playbackMode: NonNullable<UserDto['playbackMode']> }
+    >({
+      async queryFn({ session, playbackMode }, { dispatch }) {
+        const updated = await authenticatedRequest<UserDto>({
+          requestFn: () =>
+            backendClient.api.auth.session['playback-mode'].$put(
+              { json: { playbackMode } },
+              { headers: sessionHeaders(session) }
+            ),
+          session,
+          errorContext: t('api.failedToSaveThePreferences'),
+          onInvalidSession: onInvalidSession(dispatch, session),
+        });
+        if ('error' in updated) return updated;
+        dispatch(profileUpdated(updated.data));
+        return { data: updated.data };
+      },
+    }),
+
     /** Turn watch-once downloads on or off for the session's profile. */
     updateWatchOnce: builder.mutation<UserDto, { session: string; watchOnce: boolean }>({
       async queryFn({ session, watchOnce }, { dispatch }) {
@@ -194,6 +216,7 @@ export const {
   useUpdateProfileMutation,
   useUpdateLanguagePreferencesMutation,
   useUpdateWatchOnceMutation,
+  useUpdatePlaybackModeMutation,
 } = profilesApi;
 
 const avatarImages = new Map<string, Promise<string | null>>();

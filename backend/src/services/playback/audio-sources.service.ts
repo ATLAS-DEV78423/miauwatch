@@ -1,4 +1,5 @@
 import type { ContentSource } from '@entities/content-source.entity';
+import type { PlaybackMode } from '@entities/user.entity';
 import type { PlayableRef } from '@mytypes/playable.types';
 import type { EpisodeSourceRepository } from '@repositories/episode-source.repository';
 import type { MediaProbeRepository } from '@repositories/media-probe.repository';
@@ -61,26 +62,39 @@ export class AudioSourcesService {
   ) {}
 
   /** The playable's known sources: those that may hold video, the best swarm first. */
-  async list(playable: PlayableRef): Promise<AudioSourcesResponse> {
-    return this.describe(await this.find(playable));
+  async list(playable: PlayableRef, playbackMode?: PlaybackMode): Promise<AudioSourcesResponse> {
+    return this.describe(await this.find(playable, undefined, playbackMode));
   }
 
   /** Look for the playable's releases in `language` (ISO 639-1), then list its sources. */
-  async search(playable: PlayableRef, language: string): Promise<AudioSourcesResponse> {
-    return this.describe(await this.find(playable, language));
+  async search(
+    playable: PlayableRef,
+    language: string,
+    playbackMode?: PlaybackMode
+  ): Promise<AudioSourcesResponse> {
+    return this.describe(await this.find(playable, language, playbackMode));
   }
 
   private async find(
     playable: PlayableRef,
-    language?: string
+    language?: string,
+    playbackMode?: PlaybackMode
   ): Promise<Array<{ source: ContentSource; filePath?: string }>> {
     if (playable.kind === 'movie') {
       const movie = await this.media.getMovieByMediaId(playable.mediaId);
       if (!movie) return [];
       const sources = language
-        ? await this.sources.searchMovieSourcesInLanguage(movie.local.id, language)
-        : await this.sources.getSourcesForMovie(movie.local.id);
-      return sources.map(source => ({ source }));
+        ? await this.sources.searchMovieSourcesInLanguage(
+            movie.local.id,
+            language,
+            undefined,
+            playbackMode
+          )
+        : await this.sources.getSourcesForMovie(movie.local.id, playbackMode);
+      return this.allowed(
+        sources.map(source => ({ source })),
+        playbackMode
+      );
     }
     const show = await this.media.getTVShowByMediaId(playable.showMediaId);
     if (!show) return [];
@@ -102,11 +116,27 @@ export class AudioSourcesService {
           providerEpisodeNumber: episode.providerEpisodeNumber,
           airDate: episode.airDate,
           language,
+          ...(playbackMode ? { playbackMode } : {}),
         })
       : await this.episodeSources.findByEpisodeId(episode.id);
-    return matches
-      .filter(match => match.source && match.videoFilePath)
-      .map(match => ({ source: match.source, filePath: match.videoFilePath ?? undefined }));
+    return this.allowed(
+      matches
+        .filter(match => match.source && match.videoFilePath)
+        .map(match => ({ source: match.source, filePath: match.videoFilePath ?? undefined })),
+      playbackMode
+    );
+  }
+
+  /** The sources a viewer in this mode may be offered; no mode offers both transports. */
+  private allowed<T extends { source: ContentSource }>(
+    found: T[],
+    playbackMode?: PlaybackMode
+  ): T[] {
+    if (playbackMode === 'streaming')
+      return found.filter(({ source }) => source.transport === 'http');
+    if (playbackMode === 'torrent')
+      return found.filter(({ source }) => source.transport !== 'http');
+    return found;
   }
 
   private async describe(

@@ -34,13 +34,22 @@ const setupTest = (authenticated = true) => {
       ...storedUser,
       watchOnce,
     })),
+    updatePlaybackMode: jest.fn(async (_userId: string, playbackMode: string) => ({
+      ...storedUser,
+      playbackMode,
+    })),
   };
   const app = new Hono();
   app.use('*', async (c, next) => {
     if (authenticated)
       c.set('sessionInfo', {
         sessionId: 'session-1',
-        user: { id: USER_ID, email: storedUser.email, role: UserRole.USER },
+        user: {
+          id: USER_ID,
+          email: storedUser.email,
+          role: UserRole.USER,
+          playbackMode: 'torrent' as const,
+        },
       });
     await next();
   });
@@ -85,6 +94,7 @@ describe('profile routes', () => {
       avatarVersion: storedUser.avatarRenderedAt.getTime(),
       languagePreferences: DEFAULT_LANGUAGE_PREFERENCES,
       watchOnce: false,
+      playbackMode: 'torrent',
     });
   });
 
@@ -196,6 +206,41 @@ describe('profile routes', () => {
     it('requires a session', async () => {
       const { app } = setupTest(false);
       expect((await putWatchOnce(app, { watchOnce: true })).status).toBe(401);
+    });
+  });
+
+  describe('playback mode', () => {
+    const putPlaybackMode = (app: Hono, body: unknown) =>
+      app.request('/auth/session/playback-mode', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+    it('saves the mode for the signed-in profile and returns its user', async () => {
+      const { app, profileService } = setupTest();
+
+      const response = await putPlaybackMode(app, { playbackMode: 'streaming' });
+
+      expect(response.status).toBe(200);
+      expect(profileService.updatePlaybackMode).toHaveBeenCalledWith(USER_ID, 'streaming');
+      expect(((await response.json()) as { playbackMode: string }).playbackMode).toBe('streaming');
+    });
+
+    it.each([
+      { playbackMode: 'http' },
+      { playbackMode: 'yes' },
+      {},
+      { playbackMode: 'streaming', extra: 1 },
+    ])('rejects %j', async body => {
+      const { app, profileService } = setupTest();
+      expect((await putPlaybackMode(app, body)).status).toBe(400);
+      expect(profileService.updatePlaybackMode).not.toHaveBeenCalled();
+    });
+
+    it('requires a session', async () => {
+      const { app } = setupTest(false);
+      expect((await putPlaybackMode(app, { playbackMode: 'streaming' })).status).toBe(401);
     });
   });
 

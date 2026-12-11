@@ -85,6 +85,7 @@ export const createMovieRoutes = ({
 
       // Include sources if requested
       if (includeSources) {
+        const { user } = c.get('sessionInfo');
         // Use on-demand search if movie has no sources and hasn't been searched yet
         const sources = await sourceService.getSourcesForMovieWithOnDemandSearch(
           {
@@ -95,7 +96,9 @@ export const createMovieRoutes = ({
             title: movie.title,
             contentDirectoriesSearched: movie.contentDirectoriesSearched,
           },
-          1200 // 1.2 second timeout - enough time for an indexer search but still reasonable for users
+          1200, // 1.2 second timeout - enough time for an indexer search but still reasonable for users
+          undefined,
+          user.playbackMode ?? 'torrent'
         );
         response.sources = sources.map(source => ({
           id: source.id,

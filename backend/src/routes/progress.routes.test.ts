@@ -23,7 +23,12 @@ const setupTest = (authenticated = true) => {
     if (authenticated)
       c.set('sessionInfo', {
         sessionId: 'session-1',
-        user: { id: 'user-1', email: 'user@example.com', role: UserRole.USER },
+        user: {
+          id: 'user-1',
+          email: 'user@example.com',
+          role: UserRole.USER,
+          playbackMode: 'torrent',
+        },
       });
     await next();
   });

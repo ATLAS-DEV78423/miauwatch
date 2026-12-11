@@ -7,6 +7,7 @@ import { type Quality, VideoCodec } from '@miauwatch/source-metadata-extractor';
 import type { Database } from '@database/database';
 import type { ContentSource } from '@entities/content-source.entity';
 import type { PlaybackGrant } from '@entities/playback-grant.entity';
+import type { PlaybackMode } from '@entities/user.entity';
 import type { ConfigService } from '@mytypes/configuration';
 import type { PlayableRef } from '@mytypes/playable.types';
 import type { ContentSourceRepository } from '@repositories/content-source.repository';
@@ -382,6 +383,8 @@ export class PlaybackSessionService {
       sourceId?: number;
       deferDownload?: boolean;
       sessionId?: string;
+      /** The viewer's playback mode: fallbacks are held to it too. */
+      playbackMode?: PlaybackMode;
     } = {}
   ): Promise<PlaybackSession | null> {
     // Prefetches never download or download-verify a file, so watch-once does not apply to them.
@@ -420,6 +423,7 @@ export class PlaybackSessionService {
           ? { preferSourceIds: [prefetched] }
           : {}),
         ...(acceptSource ? { acceptSource } : {}),
+        ...(options.playbackMode ? { playbackMode: options.playbackMode } : {}),
         preferences: { ...preferences, allowHevc, decodesHevc },
         workClass: 'interactive',
         ownerKey: this.playableKey(playable),

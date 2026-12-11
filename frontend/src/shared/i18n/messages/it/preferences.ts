@@ -18,6 +18,11 @@ export const preferences: Translation<typeof english> = {
   'preferences.watchOnce': 'Download da guardare una sola volta',
   'preferences.watchOnceDescription':
     'Scarica l’intero file prima della riproduzione e lo elimina al termine.',
+  'preferences.playbackMode': 'Modalità di riproduzione',
+  'preferences.playbackModeDescription':
+    'I torrent si scaricano da altri utenti. Lo streaming usa collegamenti diretti e mostra solo le fonti che si riproducono così.',
+  'preferences.playbackModeTorrent': 'Torrent',
+  'preferences.playbackModeStreaming': 'Streaming',
   'preferences.audio': 'Audio',
   'preferences.subtitles': 'Sottotitoli',
   'preferences.moviesAndShows': 'Film e serie TV',

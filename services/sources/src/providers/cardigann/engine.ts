@@ -53,6 +53,7 @@ export function settingsOf(definition: CardigannDefinition): ProviderSetting[] {
 
 export class CardigannProvider implements Provider {
   readonly kind = 'cardigann' as const;
+  readonly transports: Provider['transports'] = ['torrent'];
   readonly caps: ProviderCaps;
   readonly rate: Provider['rate'];
   readonly requiresFlareSolverr: boolean;

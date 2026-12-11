@@ -95,11 +95,47 @@ describe('AudioSourcesService', () => {
     ]);
   });
 
+  it('lists only http sources for a streaming viewer of a movie', async () => {
+    const { service, sources } = setup();
+    sources.getSourcesForMovie.mockResolvedValue([
+      source(1, { transport: 'torrent', broadcasters: 50 }),
+      source(2, { transport: 'http', broadcasters: 1 }),
+    ]);
+
+    const { sources: listed } = await service.list({ kind: 'movie', mediaId: 10 }, 'streaming');
+
+    expect(sources.getSourcesForMovie).toHaveBeenCalledWith(7, 'streaming');
+    expect(listed.map(item => item.id)).toEqual([2]);
+  });
+
+  it('lists only http sources for a streaming viewer of an episode', async () => {
+    const { service, episodeSources } = setup();
+    episodeSources.findByEpisodeId.mockResolvedValue([
+      { source: source(5, { transport: 'torrent' }), videoFilePath: 'S01E02.mkv' },
+      { source: source(6, { transport: 'http' }), videoFilePath: 'S01E02.mkv' },
+    ]);
+    const episode = {
+      kind: 'episode',
+      showMediaId: 50,
+      seasonNumber: 1,
+      episodeNumber: 2,
+    } as const;
+
+    const { sources: listed } = await service.list(episode, 'streaming');
+
+    expect(listed.map(item => item.id)).toEqual([6]);
+  });
+
   it('searches a movie in a language', async () => {
     const { service, sources } = setup();
     sources.searchMovieSourcesInLanguage.mockResolvedValue([source(4)]);
     const { sources: listed } = await service.search({ kind: 'movie', mediaId: 10 }, 'it');
-    expect(sources.searchMovieSourcesInLanguage).toHaveBeenCalledWith(7, 'it');
+    expect(sources.searchMovieSourcesInLanguage).toHaveBeenCalledWith(
+      7,
+      'it',
+      undefined,
+      undefined
+    );
     expect(listed.map(item => item.id)).toEqual([4]);
   });
 

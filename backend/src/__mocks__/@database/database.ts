@@ -116,6 +116,7 @@ const createMockUser = (overrides: Partial<User> = {}): User => {
     passwordHash: '',
     role: UserRole.USER,
     isEmailVerified: false,
+    playbackMode: 'torrent',
     displayName: null,
     avatar: null,
     avatarRenderedAt: null,

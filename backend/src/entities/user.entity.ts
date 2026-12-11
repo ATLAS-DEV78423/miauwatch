@@ -18,6 +18,9 @@ export enum UserRole {
   ADMIN = 'admin',
 }
 
+/** How sources are offered to a user: torrent downloads (default) or direct http streams only. */
+export type PlaybackMode = 'torrent' | 'streaming';
+
 @Entity('users')
 export class User {
   @PrimaryGeneratedColumn('uuid')
@@ -42,6 +45,10 @@ export class User {
   /** Play a download once, then release its storage when playback completes. */
   @Column({ default: false })
   watchOnce?: boolean;
+
+  /** Sources offered to this user: torrents (default) or http streams only. */
+  @Column({ type: 'varchar', length: 16, default: 'torrent' })
+  playbackMode: PlaybackMode;
 
   @Column({ type: 'varchar', length: 255, nullable: true })
   displayName: string | null;

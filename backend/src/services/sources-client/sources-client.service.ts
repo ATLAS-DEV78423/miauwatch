@@ -24,9 +24,16 @@ export class SourcesClientService extends RemoteService<typeof sources> {
     });
   }
 
-  /** Every search accepts http sources: the backend resolves their links and stores no URL. */
+  /**
+   * A transport search accepts http sources only for the http transport, never for torrent.
+   * Without a transport (background searches) every search accepts them: the backend resolves
+   * their links and stores no URL.
+   */
   search(request: SourceSearchRequest, signal?: AbortSignal): AsyncIterable<SourceSearchItem> {
-    return this.client.search({ ...request, acceptHttp: true }, { signal });
+    return this.client.search(
+      { ...request, acceptHttp: request.transport ? request.transport === 'http' : true },
+      { signal }
+    );
   }
 
   /** The current link of an http source, from its sealed reference (`ContentSource.url`). */

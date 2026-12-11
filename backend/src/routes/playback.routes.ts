@@ -25,7 +25,13 @@ export const createPlaybackRoutes = ({
       rateLimitGuard(30),
       authGuard(),
       zValidator('json', audioSourcesRequestSchema),
-      async c => c.json(await audioSourcesService.list(c.req.valid('json').playable))
+      async c =>
+        c.json(
+          await audioSourcesService.list(
+            c.req.valid('json').playable,
+            c.get('sessionInfo').user.playbackMode
+          )
+        )
     )
     .post(
       '/sources/search',
@@ -34,7 +40,13 @@ export const createPlaybackRoutes = ({
       zValidator('json', audioSourcesSearchSchema),
       async c => {
         const { playable, language } = c.req.valid('json');
-        return c.json(await audioSourcesService.search(playable, language));
+        return c.json(
+          await audioSourcesService.search(
+            playable,
+            language,
+            c.get('sessionInfo').user.playbackMode
+          )
+        );
       }
     )
     .post(
@@ -56,6 +68,7 @@ export const createPlaybackRoutes = ({
               ...(request.avoidSourceIds?.length ? { avoidSourceIds: request.avoidSourceIds } : {}),
               ...(request.sourceId ? { sourceId: request.sourceId } : {}),
               sessionId: session.sessionId,
+              playbackMode: session.user.playbackMode,
             }
           );
         } catch (error) {

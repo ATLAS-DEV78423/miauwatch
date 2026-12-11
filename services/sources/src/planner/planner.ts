@@ -34,7 +34,11 @@ export class Planner {
     ]);
     const isAnime = !!(request.media.isAnime || anime);
     const kind = request.media.kind === 'movie' ? 'movie' : 'tv';
-    const providers = all.filter(p => p.caps[kind].length || (isAnime && p.caps.anime.length));
+    const providers = all.filter(
+      p =>
+        (p.caps[kind].length || (isAnime && p.caps.anime.length)) &&
+        (!request.transport || (p.transports ?? ['torrent']).includes(request.transport))
+    );
     const seen = new Map<string, SourceCandidate>();
     const searched = new Set<string>(),
       failed = new Set<string>(),
