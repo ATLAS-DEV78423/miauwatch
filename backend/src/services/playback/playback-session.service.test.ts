@@ -440,6 +440,91 @@ describe('PlaybackSessionService', () => {
         })
       );
     });
+
+    it('does not stall session creation when resolving skip times hangs', async () => {
+      jest.useFakeTimers();
+      try {
+        const resolveHttp = jest.fn(() => new Promise<never>(() => undefined));
+        const knownDelivery = jest.fn(async (_target: unknown, prefs: never) =>
+          deliveryFromProbe(probe, prefs)
+        );
+        const service = sessionWith(
+          { id: 1, transport: 'http', url: 'sealed-ref' },
+          resolveHttp,
+          knownDelivery
+        );
+        const pending = service.create(
+          'user',
+          { kind: 'movie', mediaId: 1 },
+          { quality: 'auto', allowHevc: false }
+        );
+        let settled = false;
+        void pending.then(
+          () => (settled = true),
+          () => (settled = true)
+        );
+        await jest.advanceTimersByTimeAsync(2_000);
+        await jest.advanceTimersByTimeAsync(0);
+        expect(settled).toBe(true);
+        const session = await pending;
+        expect(resolveHttp).toHaveBeenCalledTimes(1);
+        expect(session?.delivery).toMatchObject(chapterSkip);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('resolves skip again for the fallback source after an HEVC switch, without leaking the first source skip', async () => {
+      const hevc = { id: 1, transport: 'http', url: 'sealed-a', videoCodec: VideoCodec.X265 };
+      const h264 = { id: 2, transport: 'http', url: 'sealed-b', videoCodec: VideoCodec.X264 };
+      const skipFor = (intro: [number, number], credits: [number, number]) => ({
+        url: 'https://example.invalid/movie.mkv',
+        headers: {},
+        skip: {
+          intro: { start: intro[0], end: intro[1] },
+          credits: { start: credits[0], end: credits[1] },
+        },
+      });
+      const resolveHttp = jest.fn(async (ref: string) =>
+        ref === 'sealed-a' ? skipFor([5, 35], [3500, 9999]) : skipFor([100, 130], [3400, 3550])
+      );
+      const preparation = {
+        prepare: jest
+          .fn()
+          .mockResolvedValueOnce({ source: hevc, target: movie(hevc), state: 'cold' })
+          .mockResolvedValueOnce({ source: h264, target: movie(h264), state: 'cold' }),
+      };
+      const knownDelivery = jest.fn(async (target: { source: { id: number } }, prefs: never) => {
+        if (target.source.id === 1)
+          throw new AudioConversionRequiredError(
+            'Audio conversion requires an H.264 video source.'
+          );
+        return deliveryFromProbe(probe, prefs);
+      });
+      const service = new PlaybackSessionService({
+        db: { getPlaybackGrantRepository: () => ({ create: jest.fn() }) } as never,
+        preparation: preparation as never,
+        config: { getOrThrow: () => 60000 } as never,
+        audioPlaybackService: { knownDelivery } as never,
+        sources: { resolveHttp } as never,
+      });
+
+      const session = await service.create(
+        'user',
+        { kind: 'movie', mediaId: 1 },
+        { quality: 'auto', allowHevc: true }
+      );
+
+      expect(resolveHttp).toHaveBeenCalledWith('sealed-a');
+      expect(resolveHttp).toHaveBeenCalledWith('sealed-b');
+      expect(session?.source.id).toBe(2);
+      expect(session?.delivery).toMatchObject({
+        introStartSeconds: 100,
+        introEndSeconds: 130,
+        creditsStartSeconds: 3400,
+        creditsEndSeconds: 3550,
+      });
+    });
   });
 
   it('moves live sessions off a source that stalls, and only those sessions', async () => {
