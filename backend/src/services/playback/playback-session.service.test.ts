@@ -571,7 +571,7 @@ describe('PlaybackSessionService', () => {
   });
 
   describe('source health monitor', () => {
-    const setupMonitor = () => {
+    const setupMonitor = (ceilingTransport?: 'http' | 'torrent') => {
       jest.useFakeTimers();
       jest.setSystemTime(100_000);
       const health = {
@@ -588,10 +588,17 @@ describe('PlaybackSessionService', () => {
       };
       const backup = { id: 2 };
       const preparation = {
-        prepare: jest.fn(async (_playable: unknown, options: { resolveOnly?: boolean }) =>
-          options.resolveOnly
-            ? { source: backup, target: movie(backup), state: 'cold' }
-            : { source: { id: 1 }, target: movie({ id: 1 }), state: 'ready' }
+        prepare: jest.fn(
+          async (
+            _playable: unknown,
+            options: {
+              resolveOnly?: boolean;
+              acceptSource?: (source: { transport?: string }) => boolean;
+            }
+          ) =>
+            options.resolveOnly
+              ? { source: backup, target: movie(backup), state: 'cold' }
+              : { source: { id: 1 }, target: movie({ id: 1 }), state: 'ready' }
         ),
       };
       const downloads = {
@@ -612,6 +619,9 @@ describe('PlaybackSessionService', () => {
         sourceHealth,
         downloads,
         playedSources,
+        ...(ceilingTransport
+          ? { sources: { effectiveTransport: () => ceilingTransport } as never }
+          : {}),
       });
       const start = () =>
         service.create(
@@ -701,6 +711,18 @@ describe('PlaybackSessionService', () => {
         0
       );
       expect(sourceHealth.markFailed).not.toHaveBeenCalled();
+    });
+
+    it('keeps the backup to the server transport under a streaming-only ceiling', async () => {
+      const { preparation, start, tick } = setupMonitor('http');
+      await start();
+      await tick(2_000);
+
+      const [, options] = preparation.prepare.mock.calls.find(([, o]) => o.resolveOnly)!;
+      expect(options.acceptSource).toBeDefined();
+      expect(options.acceptSource!({ transport: 'torrent' })).toBe(false);
+      expect(options.acceptSource!({ transport: 'http' })).toBe(true);
+      expect(options.acceptSource!({})).toBe(false);
     });
 
     it('does not judge a deferred session nobody streams yet', async () => {
@@ -1564,7 +1586,10 @@ describe('PlaybackSessionService', () => {
 
   describe('a TV that avoids converted audio', () => {
     /** Sources 1..n ranked in order; preparation picks the first one not avoided. */
-    const setupTest = (deliveries: Record<number, { mode: string } | null>) => {
+    const setupTest = (
+      deliveries: Record<number, { mode: string } | null>,
+      { ceilingTransport }: { ceilingTransport?: 'http' | 'torrent' } = {}
+    ) => {
       const grants = { create: jest.fn() };
       const ids = Object.keys(deliveries).map(Number);
       const preparation = {
@@ -1599,6 +1624,9 @@ describe('PlaybackSessionService', () => {
         warmup: { promote: jest.fn() } as never,
         audioPlaybackService: audio as never,
         downloads: downloads as never,
+        ...(ceilingTransport
+          ? { sources: { effectiveTransport: () => ceilingTransport } as never }
+          : {}),
       });
       const create = () =>
         service.create(
@@ -1676,6 +1704,33 @@ describe('PlaybackSessionService', () => {
       expect(lookup.acceptSource({ quality: Quality.SD, languages: null })).toBe(false);
       expect(lookup.acceptSource({ quality: Quality.HD, languages: null })).toBe(true);
       expect(lookup.signal).toBeInstanceOf(AbortSignal);
+    });
+
+    it('keeps the stand-in lookup to the server transport under a streaming-only ceiling', async () => {
+      const { create, preparation } = setupTest(
+        {
+          1: { mode: 'audio-transcode' },
+          2: { mode: 'direct' },
+        },
+        { ceilingTransport: 'http' }
+      );
+      await create();
+      const calls = preparation.prepare.mock.calls as unknown as [
+        unknown,
+        { resolveOnly?: boolean; acceptSource: (source: unknown) => boolean },
+      ][];
+      const lookup = calls.find(([, options]) => options.resolveOnly)![1];
+      // HD named stand-ins pass `namedStandIn`, so only the transport scopes these out.
+      expect(
+        lookup.acceptSource({ quality: Quality.HD, languages: null, transport: 'torrent' })
+      ).toBe(false);
+      expect(lookup.acceptSource({ quality: Quality.HD, languages: null, transport: 'http' })).toBe(
+        true
+      );
+      // The named filter still applies within the allowed transport.
+      expect(lookup.acceptSource({ quality: Quality.SD, languages: null, transport: 'http' })).toBe(
+        false
+      );
     });
 
     it('converts when every other source needs conversion too', async () => {
