@@ -65,21 +65,8 @@ const streamSchema = z
     fileIdx: z.number().optional(),
     sources: z.array(z.string()).optional(),
     // Standard Stremio subtitles (`{id, url, lang}`): read only for http streams, below.
-    subtitles: z
-      .array(
-        z
-          .object({
-            id: z.string().optional(),
-            url: z.string().optional(),
-            lang: z.string().optional(),
-            language: z.string().optional(),
-            label: z.string().optional(),
-            format: z.string().optional(),
-            headers: z.record(z.string(), z.unknown()).optional(),
-          })
-          .passthrough()
-      )
-      .optional(),
+    // `unknown` on purpose: a malformed subtitle must drop alone downstream, never this stream.
+    subtitles: z.unknown().optional(),
     behaviorHints: z
       .object({ filename: z.string().optional(), videoSize: z.number().optional() })
       .passthrough()
@@ -266,58 +253,85 @@ export function streamToResult(
   };
 }
 
-const LANGUAGE_ID = /^[a-z]{2,3}(-[a-z]{2})?$/i;
+const LANGUAGE_ID = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/;
 
-/** A standard subtitle as an `httpLink` extra: its language, or its slug-shaped id as one. */
-function standardSubtitle(track: {
-  id?: string;
-  url?: string;
-  lang?: string;
-  language?: string;
-  label?: string;
-  format?: string;
-  headers?: Record<string, unknown>;
-}): Record<string, unknown> | null {
+/**
+ * A standard subtitle as an `httpLink` extra, or null when it carries no usable URL. Every field
+ * is read defensively: wrong-typed values drop (the schema leaves subtitles `unknown`).
+ * Language is the first trimmed, BCP47-shaped candidate of `language`, `lang`, then `id`.
+ */
+function standardSubtitle(entry: unknown): Record<string, unknown> | null {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+  const track = entry as Record<string, unknown>;
   if (typeof track.url !== 'string') return null;
-  const language =
-    track.language ?? track.lang ?? (track.id && LANGUAGE_ID.test(track.id) ? track.id : undefined);
+  const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
+  const language = [track.language, track.lang, track.id].map(text).find(v => LANGUAGE_ID.test(v));
+  const headers =
+    track.headers && typeof track.headers === 'object' && !Array.isArray(track.headers)
+      ? track.headers
+      : undefined;
+  const id = typeof track.id === 'string' && track.id ? track.id : undefined;
+  const label = typeof track.label === 'string' && track.label ? track.label : undefined;
+  const format = typeof track.format === 'string' && track.format ? track.format : undefined;
   return {
-    ...(track.id ? { id: track.id } : {}),
+    ...(id ? { id } : {}),
     ...(language ? { language } : {}),
-    ...(track.label ? { label: track.label } : {}),
-    ...(track.format ? { format: track.format } : {}),
+    ...(label ? { label } : {}),
+    ...(format ? { format } : {}),
     url: track.url,
-    ...(track.headers ? { headers: track.headers } : {}),
+    ...(headers ? { headers } : {}),
   };
 }
 
+/** The dedupe key `httpLink` will see: the normalized href, or the raw string when unparsable. */
+function urlKey(url: string): string {
+  try {
+    return new URL(url).href;
+  } catch {
+    return url;
+  }
+}
+
 /**
- * Standard tracks plus the extension's, deduped by URL with the extension winning a shared one.
- * Entries without a string URL pass through untouched; `httpLink` drops them.
+ * A declared format `httpLink` drops outright (anything but vtt/webvtt/srt). Such an extension
+ * track must not shadow a standard one at the same URL, so the merge skips it.
  */
-function mergeSubtitles(
-  standard: z.infer<typeof streamSchema>['subtitles'],
-  extension: unknown
-): unknown[] {
+function unsupportedFormat(track: unknown): boolean {
+  if (!track || typeof track !== 'object') return false;
+  const format = (track as { format?: unknown }).format;
+  return (
+    typeof format === 'string' &&
+    format.trim() !== '' &&
+    !['vtt', 'webvtt', 'srt'].includes(format.trim().toLowerCase())
+  );
+}
+
+/**
+ * Extension tracks first, then standard ones, deduped by normalized URL (first wins, so the
+ * extension wins a shared URL). Entries without a string URL pass through untouched;
+ * `httpLink` drops them.
+ */
+function mergeSubtitles(standard: unknown, extension: unknown): unknown[] {
   const merged: unknown[] = [];
-  const at = new Map<string, number>();
-  const add = (track: unknown, overwrite: boolean) => {
+  const seen = new Set<string>();
+  const add = (track: unknown) => {
     const url = track && typeof track === 'object' ? (track as { url?: unknown }).url : undefined;
     if (typeof url !== 'string') {
       merged.push(track);
       return;
     }
-    const index = at.get(url);
-    if (index === undefined) {
-      at.set(url, merged.length);
-      merged.push(track);
-    } else if (overwrite) merged[index] = track;
+    const key = urlKey(url);
+    if (seen.has(key)) return;
+    seen.add(key);
+    merged.push(track);
   };
-  for (const track of standard ?? []) {
-    const mapped = standardSubtitle(track);
-    if (mapped) add(mapped, false);
-  }
-  if (Array.isArray(extension)) for (const track of extension) add(track, true);
+  if (Array.isArray(extension))
+    for (const track of extension) if (!unsupportedFormat(track)) add(track);
+  if (Array.isArray(standard))
+    for (const track of standard) {
+      const mapped = standardSubtitle(track);
+      if (mapped) add(mapped);
+    }
   return merged;
 }
 
