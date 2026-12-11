@@ -57,6 +57,7 @@ export const swatch = styleVariants({
   anime: { backgroundColor: color.warning },
   unknown: { backgroundColor: color.textSecondary },
   remux: { backgroundColor: color.success },
+  database: { backgroundColor: color.text },
   other: { backgroundColor: color.borderControl },
   free: { backgroundColor: color.control, boxShadow: `inset 0 0 0 1px ${color.borderControl}` },
 });
@@ -122,6 +123,32 @@ export const legendValue = style({
   color: color.text,
 });
 
+export const legendAction = style({
+  marginLeft: space.xs,
+});
+
 export const note = style({
   marginTop: space.xs,
+});
+
+/** The databases under the bar, set off from the disk's legend by a rule. */
+export const databases = style({
+  marginTop: space.lg,
+  paddingTop: space.md,
+  borderTop: `1px solid ${color.borderSubtle}`,
+});
+
+export const databaseList = style([legend, { marginTop: 0 }]);
+
+export const databaseTables = style({
+  marginTop: space.md,
+});
+
+/** The file's size and free pages, with Refresh beside them. */
+export const tablesSummary = style({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  marginBottom: space.sm,
 });

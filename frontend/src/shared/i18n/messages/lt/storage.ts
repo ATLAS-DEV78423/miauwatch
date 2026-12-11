@@ -10,6 +10,7 @@ export const storage: Translation<typeof english> = {
   'storage.category.anime': 'Anime',
   'storage.category.unknown': 'Neatpažinti atsisiuntimai',
   'storage.category.remux': 'TV skirtos „remux“ kopijos',
+  'storage.category.database': 'Duomenų bazės',
   'storage.category.other': 'Kiti duomenys',
   'storage.unavailable': 'Nepasiekiama',
   'storage.sort.size': 'Dydis (nuo didžiausio)',
@@ -119,4 +120,59 @@ export const storage: Translation<typeof english> = {
   'storage.aheadStop':
     'Išankstiniams atsisiuntimams „Miauwatch“ naudoja iki {size}. Likusi vieta skirta atkūrimui.',
   'storage.checkValues': 'Patikrinkite šias reikšmes: {keys}.',
+  'storage.databases': 'Duomenų bazės',
+  'storage.database.server': 'Serverio duomenų bazė',
+  'storage.database.backups': {
+    one: '{count} serverio duomenų bazės atsarginė kopija',
+    few: '{count} serverio duomenų bazės atsarginės kopijos',
+    other: '{count} serverio duomenų bazės atsarginių kopijų',
+  },
+  'storage.database.media-load': 'Atsisiuntimų duomenų bazė',
+  'storage.databasesNote':
+    'Juostoje laikoma, kad duomenų bazės saugomos tame pačiame diske kaip atsisiuntimai.',
+  'storage.deleteBackups': 'Ištrinti atsargines kopijas',
+  'storage.deleteBackupsTitle': {
+    one: 'Ištrinti duomenų bazės atsarginę kopiją?',
+    few: 'Ištrinti {count} duomenų bazės atsargines kopijas?',
+    other: 'Ištrinti {count} duomenų bazės atsarginių kopijų?',
+  },
+  'storage.deleteBackupsDescription':
+    'Bus atlaisvinta {size}. Atsarginės kopijos yra serverio duomenų bazės kopijos, padarytos prieš atnaujinimus; kitas duomenų bazę keičiantis atnaujinimas sukurs naują.',
+  'storage.backupsDeleted': 'Atlaisvinta {size}, kurią užėmė duomenų bazės atsarginės kopijos.',
+  'storage.deleteBackupsFailed': 'Nepavyko ištrinti atsarginių kopijų. Bandykite dar kartą.',
+  'storage.databaseTables': 'Serverio duomenų bazės lentelės',
+  'storage.databaseTablesDescription':
+    'Kiek užima kiekviena lentelė ir jos indeksai. Matavimas trunka akimirką.',
+  'storage.databaseTablesLoading': 'Matuojama duomenų bazė…',
+  'storage.databaseTablesFailed': 'Nepavyko išmatuoti duomenų bazės. Bandykite dar kartą.',
+  'storage.databaseTablesRefresh': 'Matuoti dar kartą',
+  'storage.databaseFile':
+    'Duomenų bazės failas {size}, iš jų {free} – laisva vieta, likusi ištrynus duomenis.',
+  'storage.tableRows': { one: '{rows} eilutė', few: '{rows} eilutės', other: '{rows} eilučių' },
+  'storage.tableData': 'duomenys {size}',
+  'storage.tableIndexes': {
+    one: '{count} indeksas {size}',
+    few: '{count} indeksai {size}',
+    other: '{count} indeksų {size}',
+  },
+  'storage.tableUnused': '{size} nenaudojama',
+  'storage.field.DUPLICATE_DOWNLOAD_GRACE': 'Ištrinti papildomas kopijas po',
+  'storage.duplicateGraceDescription':
+    'Kai filmas ar serija atsisiųsti kelis kartus ir viena kopija yra baigta, Miauwatch palieka paskutinę žiūrėtą baigtą kopiją, o kitas ištrina, kai jų niekas nenaudojo tiek laiko.',
+  'storage.field.DOWNLOAD_ABANDONED_AFTER': 'Ištrinti nežiūrimus atsisiuntimus po',
+  'storage.abandonedDescription':
+    'Atsisiuntimas ištrinamas, kai niekas tiek laiko nežiūrėjo nė vieno jo pavadinimo ar jo serialo serijos. Pavadinimų, esančių žiūrėjimo sąraše, atsisiuntimai lieka.',
+  'storage.field.WATCH_ONCE_ABANDONED_HOURS':
+    'Ištrinti vienkartinio žiūrėjimo atsisiuntimus po (valandų)',
+  'storage.watchOnceAbandonedDescription':
+    'Vienkartinio žiūrėjimo atsisiuntimas ištrinamas, kai jis baigtas arba kai niekas jo nežiūrėjo tiek valandų.',
+  'storage.field.SOURCE_FILES_ENGAGED': '„Torrent“ failai žiūrimiems pavadinimams',
+  'storage.field.SOURCE_FILES_NOT_STARTED': '„Torrent“ failai nepradėtiems pavadinimams',
+  'storage.field.SOURCE_FILES_UNLIKELY': '„Torrent“ failai kitiems pavadinimams',
+  'storage.sourceFilesDescription.SOURCE_FILES_ENGAGED':
+    'Kiek geriausių šaltinių laiko savo „torrent“ failą filmams ir serijoms, kurie buvo paleisti per pastarąsias 30 dienų ir dar nebaigti žiūrėti, žiūrimų serialų kitoms serijoms ir tam, ką naudotojai išsaugojo savo norimų žiūrėti sąraše. Kiti jį atsisiunčia iš naujo, kai paleidžiami, o tai užtrunka kelias sekundes.',
+  'storage.sourceFilesDescription.SOURCE_FILES_NOT_STARTED':
+    'Kiek geriausių šaltinių laiko savo „torrent“ failą filmams ir serijoms, kurių niekas nepradėjo, bet kas nors gali pažiūrėti: esantiems sąrašuose, vėlesnėms žiūrimo serialo serijoms ir pavadinimams, nebaigtiems žiūrėti daugiau nei prieš 30 dienų.',
+  'storage.sourceFilesDescription.SOURCE_FILES_UNLIKELY':
+    'Kiek geriausių šaltinių laiko savo „torrent“ failą visiems kitiems filmams ir serijoms, įskaitant jau pažiūrėtus. Nustatykite 0, kad nebūtų laikomas nė vienas.',
 };

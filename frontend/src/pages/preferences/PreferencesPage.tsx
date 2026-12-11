@@ -62,7 +62,11 @@ export default function PreferencesPage({ onDismiss }: { onDismiss: () => void }
   const user = useAppSelector(selectCurrentUser);
   const session = useAppSelector(selectCurrentSessionId);
   const [save, saving] = useUpdateLanguagePreferencesMutation();
-  const [updateWatchOnce] = useUpdateWatchOnceMutation();
+  const [updateWatchOnce, savingWatchOnce] = useUpdateWatchOnceMutation();
+  // The watch-once choice until its save lands, and the newest one, which a late save of an
+  // older choice must not override
+  const [watchOnceDraft, setWatchOnceDraft] = useState<boolean | null>(null);
+  const latestWatchOnce = useRef<{ watchOnce: boolean } | null>(null);
   const [changed, setChanged] = useState(false);
   // Choices not yet saved. Each save replaces every preference, so later choices build on these
   // rather than on the stored profile; kept after a failure, so the next choice retries them.
@@ -71,6 +75,7 @@ export default function PreferencesPage({ onDismiss }: { onDismiss: () => void }
   const queue = useRef<Promise<void>>(Promise.resolve());
   const preferences = draft ?? languagePreferencesOf(user);
   const autoSubtitlesSupported = supportsAutoSubtitles(user);
+  const failed = saving.isError || savingWatchOnce.isError;
 
   const update = (next: LanguagePreferences) => {
     if (!session) return;
@@ -91,6 +96,24 @@ export default function PreferencesPage({ onDismiss }: { onDismiss: () => void }
         if (latest.current === next) setDraft(null);
       } catch {
         // The message reports the failure; the draft stays for the next choice to retry
+      }
+    });
+  };
+  const changeWatchOnce = (watchOnce: boolean) => {
+    if (!session) return;
+    setChanged(true);
+    setWatchOnceDraft(watchOnce);
+    const choice = { watchOnce };
+    latestWatchOnce.current = choice;
+    // In the same queue as the languages: the saves land in the order they were made
+    queue.current = queue.current.then(async () => {
+      // Superseded: only the newest choice is saved
+      if (latestWatchOnce.current !== choice) return;
+      try {
+        await updateWatchOnce({ session, watchOnce }).unwrap();
+        if (latestWatchOnce.current === choice) setWatchOnceDraft(null);
+      } catch {
+        // The message reports the failure; the switch shows the choice until a later one
       }
     });
   };
@@ -148,10 +171,8 @@ export default function PreferencesPage({ onDismiss }: { onDismiss: () => void }
             description={t('preferences.watchOnceDescription')}
             toggle={{
               navId: NAV.watchOnce,
-              checked: user?.watchOnce ?? false,
-              onCheckedChange: watchOnce => {
-                if (session) void updateWatchOnce({ session, watchOnce });
-              },
+              checked: watchOnceDraft ?? user?.watchOnce ?? false,
+              onCheckedChange: changeWatchOnce,
             }}
           />
         </List>
@@ -181,13 +202,13 @@ export default function PreferencesPage({ onDismiss }: { onDismiss: () => void }
       </Section>
       {changed && (
         <Message
-          tone={saving.isError ? 'danger' : 'success'}
-          toneLabel={saving.isError ? t('common.error') : undefined}
-          live={saving.isError ? 'assertive' : 'polite'}
+          tone={failed ? 'danger' : 'success'}
+          toneLabel={failed ? t('common.error') : undefined}
+          live={failed ? 'assertive' : 'polite'}
         >
-          {saving.isLoading
+          {saving.isLoading || savingWatchOnce.isLoading
             ? t('preferences.saving')
-            : saving.isError
+            : failed
               ? t('preferences.saveFailed')
               : t('preferences.saved')}
         </Message>

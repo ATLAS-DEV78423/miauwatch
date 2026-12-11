@@ -19,17 +19,36 @@ export class ClamAvUnavailableError extends Error {
 
 /** A connected clamd peer. A `node:net` Socket, or a test double. */
 export type ClamAvSocket = Duplex;
-export type ClamAvConnect = (host: string, port: number) => Promise<ClamAvSocket>;
+export type ClamAvConnect = (
+  host: string,
+  port: number,
+  signal?: AbortSignal
+) => Promise<ClamAvSocket>;
 export type ClamAvFetch = (url: string) => Promise<Response>;
 
-const connectSocket = (host: string, port: number): Promise<ClamAvSocket> =>
+/** Connect to clamd; an abort (the scan timed out) destroys a connection still being made. */
+const connectSocket = (host: string, port: number, signal?: AbortSignal): Promise<ClamAvSocket> =>
   new Promise((resolve, reject) => {
     const socket = netConnect({ host, port });
+    const abort = () => {
+      socket.destroy();
+      reject(new ClamAvUnavailableError('ClamAV scan timed out'));
+    };
+    const settle = () => {
+      signal?.removeEventListener('abort', abort);
+      socket.off('error', fail);
+    };
+    const fail = (error: Error) => {
+      settle();
+      reject(error);
+    };
     socket.once('connect', () => {
-      socket.off('error', reject);
+      settle();
       resolve(socket);
     });
-    socket.once('error', reject);
+    socket.once('error', fail);
+    if (signal?.aborted) abort();
+    else signal?.addEventListener('abort', abort, { once: true });
   });
 
 /** clamd answers `stream: OK` / `stream: <signature> FOUND`; older peers answer bare `OK` / `FOUND`. */
@@ -72,7 +91,7 @@ export class ClamAvService {
         const response = await this.fetchFn(input.url);
         if (!response.ok || !response.body)
           throw new ClamAvUnavailableError(`Could not read the source: HTTP ${response.status}`);
-        socket = await this.connect(this.options.host, this.options.port);
+        socket = await this.connect(this.options.host, this.options.port, controller.signal);
         // A connect that lands after the timeout has already run the outer finally: destroy it here.
         if (controller.signal.aborted) {
           socket.destroy();

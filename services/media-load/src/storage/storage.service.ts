@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, open, readdir, rm, stat, statfs, unlink } from 'node:fs/promises';
+import { mkdir, open, readdir, readFile, rm, stat, statfs, unlink } from 'node:fs/promises';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 
 import { EventEmitter } from 'events';
@@ -19,6 +19,9 @@ import { logger } from '../lib/logger';
 import type { StorageRepository } from './storage.repository';
 import type { StorageFileRepository } from './storage-file.repository';
 import { StorageImporter } from './storage-import';
+
+/** The running kernel's boot id (Linux): containers on one host share it. */
+const BOOT_ID_PATH = '/proc/sys/kernel/random/boot_id';
 import {
   CLAIM_RANK,
   type ClaimInput,
@@ -30,9 +33,12 @@ import {
   type StorageFileClaim,
 } from './types';
 
-export type StorageRemovalResult =
+/** What removing a storage did, the claim check aside. */
+type RemovalOutcome =
   | { status: 'active_playback' | 'cleanup_failed' | 'not_found' }
   | { status: 'removed'; bytes: number };
+
+export type StorageRemovalResult = RemovalOutcome | { status: 'claimed' | 'recently_used' };
 
 export type StorageReclaimResult =
   | { status: 'active_playback' | 'cleanup_failed' | 'kept_last' | 'not_found' | 'nothing' }
@@ -53,6 +59,16 @@ export interface ReclaimHandler {
   reclaim(storage: Storage, paths: string[], pieces: PieceRange[]): Promise<Uint8Array | void>;
   /** Called after the lock is released: reapply selection and refetch what claimed files lost. */
   reselect(storage: Storage): Promise<void>;
+}
+
+/** Conditions a removal is checked against, under the source and admission locks. */
+export interface RemovalConditions {
+  /** Claim kinds the removal may ignore; another live claim refuses it (`claimed`). */
+  allowClaims?: readonly ClaimKind[];
+  /** Refuse (`recently_used`) when the storage was used after this time. */
+  unusedSince?: Date;
+  /** Refuse (`claimed`) when the storage was created or claimed (new or renewed) after this. */
+  unclaimedSince?: Date;
 }
 
 /** Disk space admission always leaves free. */
@@ -86,12 +102,18 @@ function chargeOf(
 }
 
 export interface StorageInventory {
-  items: Array<Storage & { requestedFiles: string[] }>;
+  items: Array<Storage & { requestedFiles: string[]; claimKinds: ClaimKind[] }>;
   physicalBytes: number | null;
   storageBudgetBytes: number;
   reservedBytes: number;
   chargedBytes: number;
-  filesystem: { totalBytes: number; freeBytes: number } | null;
+  /** The disk holding the downloads; `device` is its id (`st_dev`), on the host `host` (boot id). */
+  filesystem: {
+    totalBytes: number;
+    freeBytes: number;
+    device?: number;
+    host?: string | null;
+  } | null;
 }
 
 /**
@@ -279,38 +301,49 @@ export class StorageService extends (EventEmitter as new () => TypedEmitter<{
     const reselects: Storage[] = [];
     try {
       return await this.withAdmission(async () => {
-        const current = await this.storageRepository.findBySourceId(sourceId);
-        const currentCharge = current ? chargeOf(current) : 0;
-        const nextReservation = Math.max(current?.reservedBytes ?? 0, reservation);
-        const nextCharge = current
-          ? chargeOf({ ...current, reservedBytes: nextReservation })
-          : nextReservation;
-        const delta = nextCharge - currentCharge;
+        for (;;) {
+          const current = await this.storageRepository.findBySourceId(sourceId);
+          const currentCharge = current ? chargeOf(current) : 0;
+          const nextReservation = Math.max(current?.reservedBytes ?? 0, reservation);
+          const nextCharge = current
+            ? chargeOf({ ...current, reservedBytes: nextReservation })
+            : nextReservation;
+          const delta = nextCharge - currentCharge;
 
-        if (delta > 0) {
-          await this.cleanupWithinAdmission(
-            true,
-            delta,
-            sourceId,
-            speculative,
-            speculative ? SPECULATIVE_EVICTION_RANK : RETAINED_EVICTION_RANK,
-            reselects
-          );
-          await this.assertCapacity(delta, speculative);
-        }
+          if (delta > 0) {
+            await this.cleanupWithinAdmission(
+              true,
+              delta,
+              sourceId,
+              speculative,
+              speculative ? SPECULATIVE_EVICTION_RANK : RETAINED_EVICTION_RANK,
+              reselects
+            );
+            await this.assertCapacity(delta, speculative);
+          }
 
-        if (current) {
-          await this.storageRepository.update(current.id, {
-            reservedBytes: nextReservation,
-            lastInterestAt: new Date(),
+          // A removal checks the claims under this lock (it holds no global admission), so the
+          // row is read again here, and a claim recorded here is never on a row a removal has
+          // already judged unclaimed. A row removed (or created) since it was read was admitted
+          // against the wrong charge: admit it again, outside this lock.
+          const admitted = await this.withAdmissionLock(sourceId, async () => {
+            const latest = await this.storageRepository.findBySourceId(sourceId);
+            if ((latest?.id ?? null) !== (current?.id ?? null)) return null;
+            if (latest) {
+              await this.storageRepository.update(latest.id, {
+                reservedBytes: nextReservation,
+                lastInterestAt: new Date(),
+              });
+              if (claim) await this.storageFiles.upsertClaim(latest.id, claim.path, claim.input);
+              return (await this.storageRepository.findBySourceId(sourceId)) ?? latest;
+            }
+
+            const created = await this.storageRepository.create(storageData);
+            if (claim) await this.storageFiles.upsertClaim(created.id, claim.path, claim.input);
+            return created;
           });
-          if (claim) await this.storageFiles.upsertClaim(current.id, claim.path, claim.input);
-          return (await this.storageRepository.findBySourceId(sourceId)) ?? current;
+          if (admitted) return admitted;
         }
-
-        const created = await this.storageRepository.create(storageData);
-        if (claim) await this.storageFiles.upsertClaim(created.id, claim.path, claim.input);
-        return created;
       });
     } finally {
       this.reselectAfterAdmission(reselects);
@@ -467,7 +500,8 @@ export class StorageService extends (EventEmitter as new () => TypedEmitter<{
 
   /**
    * Record one owner's claim on a file. Claiming an incomplete file reopens a completed source,
-   * which cancels its seeding window and lets the torrent attach again.
+   * which cancels its seeding window and lets the torrent attach again. Under the admission lock,
+   * like every claim write, so a conditional removal judges the claims it sees as final.
    */
   async claimFile(
     sourceId: number,
@@ -475,11 +509,16 @@ export class StorageService extends (EventEmitter as new () => TypedEmitter<{
     claim: ClaimInput,
     fileComplete: boolean
   ): Promise<Storage | null> {
-    const storage = await this.storageRepository.findBySourceId(sourceId);
-    if (!storage) return null;
-    await this.storageFiles.upsertClaim(storage.id, path, claim);
-    if (fileComplete || (!storage.videoCompletedAt && !storage.localOnly)) return storage;
-    return this.storageRepository.update(storage.id, { videoCompletedAt: null, localOnly: false });
+    return this.withAdmissionLock(sourceId, async () => {
+      const storage = await this.storageRepository.findBySourceId(sourceId);
+      if (!storage) return null;
+      await this.storageFiles.upsertClaim(storage.id, path, claim);
+      if (fileComplete || (!storage.videoCompletedAt && !storage.localOnly)) return storage;
+      return this.storageRepository.update(storage.id, {
+        videoCompletedAt: null,
+        localOnly: false,
+      });
+    });
   }
 
   async releaseClaims(
@@ -502,8 +541,10 @@ export class StorageService extends (EventEmitter as new () => TypedEmitter<{
 
   /** Subtitle sidecars follow the retention of the video they belong to. */
   async copyClaims(sourceId: number, fromPath: string, toPaths: string[]): Promise<void> {
-    const storage = await this.storageRepository.findBySourceId(sourceId);
-    if (storage) await this.storageFiles.copyClaims(storage.id, fromPath, toPaths);
+    await this.withAdmissionLock(sourceId, async () => {
+      const storage = await this.storageRepository.findBySourceId(sourceId);
+      if (storage) await this.storageFiles.copyClaims(storage.id, fromPath, toPaths);
+    });
   }
 
   /** Drop expired claims (or every claim of a kind); returns the source ids whose claims changed. */
@@ -571,13 +612,48 @@ export class StorageService extends (EventEmitter as new () => TypedEmitter<{
     return result.status === 'removed' ? result.bytes : 0;
   }
 
-  async removeStorageWithResult(sourceId: number): Promise<StorageRemovalResult> {
+  /**
+   * Remove a source's storage unless it is playing. With `allowClaims`, also unless it has a
+   * live claim of another kind; with `unusedSince`, also unless it was used after that time;
+   * with `unclaimedSince`, also unless it was created or got a live claim (new or renewed) after
+   * that time. Claims and admissions are written under the same locks, so an admission that
+   * started after the caller decided either shows here or waits for the removal to finish.
+   */
+  async removeStorageWithResult(
+    sourceId: number,
+    conditions: RemovalConditions = {}
+  ): Promise<StorageRemovalResult> {
+    const { allowClaims, unusedSince, unclaimedSince } = conditions;
     return this.withSourceLock(sourceId, () =>
-      this.withAdmissionLock(sourceId, () => this.removeStorageLocked(sourceId))
+      this.withAdmissionLock(sourceId, async () => {
+        const storage =
+          allowClaims || unusedSince || unclaimedSince
+            ? await this.storageRepository.findBySourceIdWithRelation(sourceId)
+            : null;
+        if (storage && unusedSince) {
+          const used = [storage.lastInterestAt, storage.lastAccessAt, storage.lastWriteAt].some(
+            at => at instanceof Date && at.getTime() > unusedSince.getTime()
+          );
+          if (used) return { status: 'recently_used' };
+        }
+        if (storage && (allowClaims || unclaimedSince)) {
+          const live = await this.storageFiles.findLiveClaims(storage.id);
+          if (allowClaims && live.some(claim => !allowClaims.includes(claim.kind)))
+            return { status: 'claimed' };
+          if (
+            unclaimedSince &&
+            // Same-millisecond writes count as after: the caller's decision may not have seen them.
+            (storage.createdAt.getTime() >= unclaimedSince.getTime() ||
+              live.some(claim => claim.updatedAt.getTime() >= unclaimedSince.getTime()))
+          )
+            return { status: 'claimed' };
+        }
+        return this.removeStorageLocked(sourceId);
+      })
     );
   }
 
-  private async removeStorageLocked(sourceId: number): Promise<StorageRemovalResult> {
+  private async removeStorageLocked(sourceId: number): Promise<RemovalOutcome> {
     const storage = await this.storageRepository.findBySourceIdWithRelation(sourceId);
     if (!storage) {
       logger.warn('StorageService', `Storage record not found for movie source ${sourceId}`);
@@ -856,21 +932,38 @@ export class StorageService extends (EventEmitter as new () => TypedEmitter<{
   async getInventory(): Promise<StorageInventory> {
     const storages = await this.storageRepository.findAll();
     const claimed = new Map<number, Set<string>>();
+    const kinds = new Map<number, Set<ClaimKind>>();
     for (const claim of await this.storageFiles.findLiveClaims()) {
       const paths = claimed.get(claim.storageId) ?? new Set<string>();
       paths.add(claim.path);
       claimed.set(claim.storageId, paths);
+      const storageKinds = kinds.get(claim.storageId) ?? new Set<ClaimKind>();
+      storageKinds.add(claim.kind);
+      kinds.set(claim.storageId, storageKinds);
     }
     const items = storages.map(storage =>
-      Object.assign(storage, { requestedFiles: [...(claimed.get(storage.id) ?? [])] })
+      Object.assign(storage, {
+        requestedFiles: [...(claimed.get(storage.id) ?? [])],
+        claimKinds: [...(kinds.get(storage.id) ?? [])],
+      })
     );
 
-    let filesystem: { totalBytes: number; freeBytes: number } | null = null;
+    let filesystem: StorageInventory['filesystem'] = null;
     try {
-      const result = await statfs(this.config.getOrThrow('DOWNLOAD_PATH'));
+      const downloadPath = this.config.getOrThrow('DOWNLOAD_PATH');
+      const [result, { dev }, host] = await Promise.all([
+        statfs(downloadPath),
+        stat(downloadPath),
+        readFile(BOOT_ID_PATH, 'utf8').then(
+          id => id.trim() || null,
+          () => null
+        ),
+      ]);
       filesystem = {
         totalBytes: Number(BigInt(result.blocks) * BigInt(result.bsize)),
         freeBytes: Number(BigInt(result.bavail) * BigInt(result.bsize)),
+        device: dev,
+        host,
       };
     } catch {
       filesystem = null;
@@ -927,6 +1020,11 @@ export class StorageService extends (EventEmitter as new () => TypedEmitter<{
         measured?.remux ?? storage.remuxBytes ?? 0
       );
     });
+  }
+
+  /** The storages still holding a reservation, with their sources. */
+  findReservedStorages(): Promise<Storage[]> {
+    return this.storageRepository.findReserved();
   }
 
   async setPlaybackActive(sourceId: number, active: boolean): Promise<boolean> {

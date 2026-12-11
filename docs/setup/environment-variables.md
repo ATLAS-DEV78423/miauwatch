@@ -217,13 +217,21 @@ DISABLE_VPN_CHECK=false
 SOURCE_SECURITY_KEY=base64-encoded-256-bit-key
 CONTENT_CONNECTION_LIMIT=100
 CONTENT_CONNECTION_BUDGET=200
-DOWNLOAD_ALL_SOURCE_FILES=false
+SOURCE_FILES_ENGAGED=4
+SOURCE_FILES_NOT_STARTED=2
+SOURCE_FILES_UNLIKELY=1
+DUPLICATE_DOWNLOAD_GRACE=3d
+DOWNLOAD_ABANDONED_AFTER=14d
+WATCH_ONCE_ABANDONED_HOURS=48
 ```
 
 - **SOURCE_SECURITY_KEY**: AES-256 encryption key for source metadata, downloaded media and media-load's records (auto-generated)
 - **CONTENT_CONNECTION_LIMIT** (media-load): Max peer-to-peer connections per torrent
 - **CONTENT_CONNECTION_BUDGET** (media-load): Peer connections shared by all torrents (default 200). Each torrent's share follows its priority, so a stream gets most of it. Once the budget is used up, a torrent at its share takes no new peers, and no torrent loses the peers it has
-- **DOWNLOAD_ALL_SOURCE_FILES**: Reserved setting; currently has no effect
+- **SOURCE_FILES_ENGAGED**, **SOURCE_FILES_NOT_STARTED**, **SOURCE_FILES_UNLIKELY**: How many sources per movie or episode keep their torrent file, ranked by streaming score, by how likely the title is to be watched (0 or more each). Engaged (default 4): played in the last 30 days and not finished, the next episodes of a show being watched (the rest of its season and the next one), and what users saved to their watchlist. Not started (default 2): titles in the other lists (a show's first season), later episodes, and titles left unfinished more than 30 days ago. Unlikely (default 1): everything else, finished titles and already watched episodes included. Torrent files are most of the database's size, so the others are not fetched in the background, and a periodic cleanup drops theirs (and the files of sources judged to hold no video). Playback fetches a missing file again when it reaches that source. Downloaded sources and sources that played well keep their file
+- **DUPLICATE_DOWNLOAD_GRACE**: How long an extra download of a movie or episode waits unused before it is deleted (default `3d`, hours or days). When a title has a complete download of that title alone (a season pack does not count for its episodes), it keeps that copy, preferring a complete download of the title alone over a complete pack and then the copy played last (else the one used last, else the best ranked); the others go once nothing streams or has used them for this long. A copy held for a viewer's watched or watchlist titles can still go; one with any other claim (playback, warmup) stays. Titles with only partial downloads keep them all
+- **DOWNLOAD_ABANDONED_AFTER**: How long a download waits with nobody playing it before it is deleted (default `14d`, hours or days). A download goes once none of its movies or episodes (for an episode, no episode of its show) was played or started for this long, media-load saw no use of it, and nothing streams or claims it but a past watch. Downloads of titles on a watchlist stay. Checked hourly, after the duplicate copies
+- **WATCH_ONCE_ABANDONED_HOURS**: Hours without a new grant or progress update before a watch-once download is deleted (default `48`). Set on the Storage screen; it moved from the server settings, and a saved value carries over
 
 #### Playback compatibility and subtitles
 

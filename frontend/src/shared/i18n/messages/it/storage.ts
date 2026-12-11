@@ -10,6 +10,7 @@ export const storage: Translation<typeof english> = {
   'storage.category.anime': 'Anime',
   'storage.category.unknown': 'Download non riconosciuti',
   'storage.category.remux': 'Remux per TV',
+  'storage.category.database': 'Database',
   'storage.category.other': 'Altri dati',
   'storage.unavailable': 'Non disponibile',
   'storage.sort.size': 'Dimensione (dalla più grande)',
@@ -99,4 +100,52 @@ export const storage: Translation<typeof english> = {
   'storage.aheadStop':
     'Miauwatch scarica in anticipo fino a {size} e riserva lo spazio restante alla riproduzione.',
   'storage.checkValues': 'Controlla questi valori: {keys}.',
+  'storage.databases': 'Database',
+  'storage.database.server': 'Database del server',
+  'storage.database.backups': {
+    one: '{count} backup del database del server',
+    other: '{count} backup del database del server',
+  },
+  'storage.database.media-load': 'Database dei download',
+  'storage.databasesNote':
+    'La barra conta i database come salvati sullo stesso disco dei download.',
+  'storage.deleteBackups': 'Elimina backup',
+  'storage.deleteBackupsTitle': {
+    one: 'Eliminare il backup del database?',
+    other: 'Eliminare {count} backup del database?',
+  },
+  'storage.deleteBackupsDescription':
+    'Libera {size}. I backup sono copie del database del server fatte prima degli aggiornamenti; il prossimo aggiornamento che modifica il database ne crea uno nuovo.',
+  'storage.backupsDeleted': 'Liberati {size} occupati dai backup del database.',
+  'storage.deleteBackupsFailed': 'Impossibile eliminare i backup. Riprova.',
+  'storage.databaseTables': 'Tabelle del database del server',
+  'storage.databaseTablesDescription':
+    'Quanto occupano ogni tabella e i suoi indici. La misura richiede qualche istante.',
+  'storage.databaseTablesLoading': 'Misurazione del database…',
+  'storage.databaseTablesFailed': 'Impossibile misurare il database. Riprova.',
+  'storage.databaseTablesRefresh': 'Misura di nuovo',
+  'storage.databaseFile':
+    'File del database {size}, di cui {free} è spazio libero lasciato da dati eliminati.',
+  'storage.tableRows': { one: '{rows} riga', other: '{rows} righe' },
+  'storage.tableData': 'dati {size}',
+  'storage.tableIndexes': { one: '{count} indice {size}', other: '{count} indici {size}' },
+  'storage.tableUnused': '{size} inutilizzati',
+  'storage.field.DUPLICATE_DOWNLOAD_GRACE': 'Elimina le copie in più dopo',
+  'storage.duplicateGraceDescription':
+    'Quando un film o un episodio è stato scaricato più volte e una copia è completa, Miauwatch tiene la copia completa riprodotta per ultima ed elimina le altre quando nessuno le usa da così tanto tempo.',
+  'storage.field.DOWNLOAD_ABANDONED_AFTER': 'Elimina i download non guardati dopo',
+  'storage.abandonedDescription':
+    'Un download viene eliminato quando nessuno ha riprodotto nessuno dei suoi titoli, o nessun episodio della sua serie, da così tanto tempo. I download dei titoli in una watchlist restano.',
+  'storage.field.WATCH_ONCE_ABANDONED_HOURS': 'Elimina i download da guardare una volta dopo (ore)',
+  'storage.watchOnceAbandonedDescription':
+    'Un download da guardare una volta viene eliminato quando è finito, o quando nessuno lo riproduce da questo numero di ore.',
+  'storage.field.SOURCE_FILES_ENGAGED': 'File torrent per i titoli in visione',
+  'storage.field.SOURCE_FILES_NOT_STARTED': 'File torrent per i titoli non iniziati',
+  'storage.field.SOURCE_FILES_UNLIKELY': 'File torrent per gli altri titoli',
+  'storage.sourceFilesDescription.SOURCE_FILES_ENGAGED':
+    'Quante delle fonti migliori conservano il file torrent per i film e gli episodi riprodotti negli ultimi 30 giorni e non ancora finiti, i prossimi episodi delle serie in visione e ciò che gli utenti hanno salvato nella loro watchlist. Le altre lo scaricano di nuovo quando vengono riprodotte, il che richiede qualche secondo.',
+  'storage.sourceFilesDescription.SOURCE_FILES_NOT_STARTED':
+    'Quante delle fonti migliori conservano il file torrent per i film e gli episodi che nessuno ha iniziato ma che qualcuno potrebbe guardare: quelli nelle liste, gli episodi successivi di una serie in visione e i titoli lasciati a metà da più di 30 giorni.',
+  'storage.sourceFilesDescription.SOURCE_FILES_UNLIKELY':
+    'Quante delle fonti migliori conservano il file torrent per tutti gli altri film ed episodi, compresi quelli già finiti. Imposta 0 per non conservarne nessuno.',
 };

@@ -1,3 +1,4 @@
+import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import type {
@@ -25,11 +26,12 @@ import { TransferStats } from './engine/transfer-stats';
 import { Encryption } from './lib/encryption';
 import { ErrorWithStatus } from './lib/errors';
 import { logger } from './lib/logger';
+import { sqliteFileBytes } from './lib/sqlite-size';
 import { RemuxService } from './remux/remux.service';
 import { encodeBitfield, PieceUpdates } from './storage/piece-updates';
 import { StorageService } from './storage/storage.service';
 import { StorageImporter } from './storage/storage-import';
-import type { ContentSource, PlaybackTarget } from './storage/types';
+import type { ContentSource, PlaybackTarget, Storage } from './storage/types';
 
 /** Settings read once, when the WebTorrent client is created; changing them needs a restart. */
 const RESTART_KEYS = [
@@ -55,6 +57,16 @@ export interface Engine {
  * The engine's lifecycle: it starts once the host has sent both the key (`attach`) and the
  * settings (`applyConfig`), and later settings apply in place.
  */
+/** The latest of a storage's interest, read and write times, as an ISO date. */
+function lastActiveAt(
+  storage: Pick<Storage, 'lastAccessAt' | 'lastInterestAt' | 'lastWriteAt'>
+): string | null {
+  const times = [storage.lastInterestAt, storage.lastAccessAt, storage.lastWriteAt]
+    .filter((date): date is Date => date instanceof Date)
+    .map(date => date.getTime());
+  return times.length ? new Date(Math.max(...times)).toISOString() : null;
+}
+
 export class MediaLoadRuntime {
   private securityKey: string | null = null;
   private settings: EngineSettings | null = null;
@@ -316,10 +328,19 @@ export class MediaLoadRuntime {
 
   async inventory(): Promise<StorageInventory> {
     const { storage, downloads, transfers } = this.running;
-    const inventory = await storage.getInventory();
+    const [inventory, databaseBytes, databaseDevice] = await Promise.all([
+      storage.getInventory(),
+      sqliteFileBytes(this.databasePath),
+      stat(this.databasePath).then(
+        found => found.dev,
+        () => null
+      ),
+    ]);
     const transfer = transfers.states();
     return {
       ...inventory,
+      databaseBytes,
+      databaseDevice,
       items: inventory.items.map(item => {
         const activity = downloads.getStorageActivity(item);
         return {
@@ -333,6 +354,8 @@ export class MediaLoadRuntime {
           videoComplete: activity.videoComplete,
           torrentLoaded: activity.torrentLoaded,
           seedEndsAt: activity.seedEndsAt?.toISOString() ?? null,
+          lastActiveAt: lastActiveAt(item),
+          claimKinds: item.claimKinds,
           transfer: transfer.get(item.sourceId) ?? {
             ...transfers.liveFor(item.sourceId),
             totalDownloaded: 0,

@@ -52,6 +52,24 @@ describe('progress routes', () => {
     expect(service.update).toHaveBeenCalledWith('user-1', update);
   });
 
+  it("passes the session's streaming key through and rejects an empty one", async () => {
+    const { app, service } = setupTest();
+    const post = (body: object) =>
+      app.request('/progress', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+    expect((await post({ ...update, streamingKey: 'session-key' })).status).toBe(204);
+    expect(service.update).toHaveBeenCalledWith('user-1', {
+      ...update,
+      streamingKey: 'session-key',
+    });
+    expect((await post({ ...update, streamingKey: '' })).status).toBe(400);
+    expect(service.update).toHaveBeenCalledTimes(1);
+  });
+
   it('returns service progress in the existing response shape', async () => {
     const { app, service } = setupTest();
     const progress = [{ ...update, updatedAt: '2026-10-04T10:00:00Z' }];

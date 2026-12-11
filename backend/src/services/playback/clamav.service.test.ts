@@ -82,7 +82,7 @@ describe('ClamAvService', () => {
   it('returns ok for an OK verdict', async () => {
     const { service, close, written, connect, fetchFn } = setup(Buffer.from('OK\0'));
     expect(await service.scan(target)).toBe('ok');
-    expect(connect).toHaveBeenCalledWith('clamav', 3310);
+    expect(connect).toHaveBeenCalledWith('clamav', 3310, expect.any(AbortSignal));
     expect(fetchFn).toHaveBeenCalledWith(url);
     expect(streamedBytes(written)).toEqual(Buffer.from(bytes));
     expect(close).toHaveBeenCalledTimes(1);

@@ -1,13 +1,13 @@
 jest.mock('@logger', () => ({ logger: { warn: jest.fn() } }));
 
-import type { StorageRemovalResult } from '@miauwatch/service-contracts';
-
 import type { Database } from '@database/database';
 import type { PlaybackGrant } from '@entities/playback-grant.entity';
 import type { Progress } from '@entities/progress.entity';
 import type { ProgressUpdateRequest } from '@mytypes/progress.types';
 import type { ListClientService } from '@services/list/list-client.service';
 import type { EpisodeNumberingService } from '@services/media/episode-numbering.service';
+import type { WatchOnceReleaseResult } from '@services/playback/watch-once.service';
+import { hashToken } from '@utils/token-hash.util';
 
 import { ProgressService } from './progress.service';
 
@@ -157,264 +157,155 @@ describe('ProgressService', () => {
   });
 });
 
-const completed: ProgressUpdateRequest = { ...update, state: 'completed' };
+const streamingKey = 'session-key';
+const completed: ProgressUpdateRequest = { ...update, state: 'completed', streamingKey };
 
-const watchOnceGrant = (matchKind: PlaybackGrant['matchKind'] = 'single'): PlaybackGrant => ({
+const watchOnceGrant = (overrides: Partial<PlaybackGrant> = {}): PlaybackGrant => ({
   id: 7,
-  keyHash: 'hash',
+  keyHash: hashToken(streamingKey),
   userId: 'user-1',
   sourceId: 42,
   playableKind: 'movie',
   playableKey: 'm:123',
   expiresAt: new Date('2099-12-01T00:00:00Z'),
   watchOnce: true,
-  matchKind,
+  matchKind: 'single',
+  completedAt: null,
   createdAt: new Date('2026-11-28T00:00:00Z'),
+  ...overrides,
 });
 
-const setupCompletionTest = (
-  grant: PlaybackGrant | null,
-  sourceGrants: PlaybackGrant[] = grant ? [grant] : [],
-  userGrants: PlaybackGrant[] = grant ? [grant] : []
-) => {
+const setupCompletionTest = (grants: PlaybackGrant[]) => {
   const repository = {
     upsert: jest.fn().mockResolvedValue({}),
     findByUser: jest.fn().mockResolvedValue([]),
   };
   const database = { getProgressRepository: () => repository } as unknown as Database;
-  let active = grant;
-  const grants = {
-    findWatchOnceForCompletion: jest.fn(async (): Promise<PlaybackGrant | null> => active),
-    findActiveForCompletion: jest.fn(
-      async (_userId: string, _kind: string, _key: string, sourceId: number) =>
-        userGrants.filter(item => item.sourceId === sourceId)
+  const grantRepository = {
+    findByHash: jest.fn(
+      async (keyHash: string) => grants.find(item => item.keyHash === keyHash) ?? null
     ),
-    findAllForSource: jest.fn(async (): Promise<PlaybackGrant[]> => sourceGrants),
-    deleteByIds: jest.fn(async (ids: number[]) => {
-      if (active && ids.includes(active.id)) active = null;
-    }),
+    markCompleted: jest.fn(async (_id: number, _at: Date) => undefined),
   };
-  const watchOnce = {
-    release: jest.fn(
-      async (): Promise<StorageRemovalResult> => ({ status: 'removed', bytes: 100 })
+  const reclaim = {
+    reclaimSource: jest.fn(
+      async (): Promise<WatchOnceReleaseResult> => ({ status: 'removed', bytes: 100 })
     ),
-    hasSiblingVideoFiles: jest.fn(async (): Promise<boolean> => false),
-    hasInFlight: jest.fn((): boolean => false),
   };
-  const service = new ProgressService(database, undefined, undefined, grants, watchOnce);
-  return { service, repository, grants, watchOnce };
+  const listClient = {
+    isReady: jest.fn().mockReturnValue(true),
+    syncPlayback: jest.fn().mockResolvedValue(undefined),
+  };
+  const service = new ProgressService(
+    database,
+    listClient as unknown as ListClientService,
+    undefined,
+    grantRepository,
+    reclaim
+  );
+  return { service, repository, grants: grantRepository, reclaim, listClient };
 };
 
 describe('watch-once completion', () => {
-  it('releases the grant source and consumes the grant when playback completes', async () => {
-    const { service, repository, grants, watchOnce } = setupCompletionTest(watchOnceGrant());
+  it("marks the session's own grant completed and reclaims its source", async () => {
+    const { service, repository, grants, reclaim } = setupCompletionTest([watchOnceGrant()]);
 
     await expect(service.update('user-1', completed)).resolves.toBeUndefined();
 
     expect(repository.upsert).toHaveBeenCalledWith('user-1', completed);
-    expect(grants.findWatchOnceForCompletion).toHaveBeenCalledWith(
-      'user-1',
-      'movie',
-      'm:123',
-      expect.any(Date)
-    );
-    expect(grants.deleteByIds).toHaveBeenCalledWith([7]);
-    expect(watchOnce.release).toHaveBeenCalledWith(42);
+    expect(grants.findByHash).toHaveBeenCalledWith(hashToken(streamingKey));
+    expect(grants.markCompleted).toHaveBeenCalledWith(7, expect.any(Date));
+    expect(reclaim.reclaimSource).toHaveBeenCalledWith(42);
   });
 
-  it('consumes the user stale grants for the released source when release succeeds', async () => {
-    const mine = watchOnceGrant();
-    const stale = { ...mine, id: 8 };
-    const { service, grants, watchOnce } = setupCompletionTest(mine, [mine], [mine, stale]);
+  it("marks only the reporting session's grant, not the same title's other session", async () => {
+    // Two tabs (or a leave-and-return) on one title: progress is shared, grants are not.
+    const other = watchOnceGrant({ id: 8, keyHash: hashToken('other-tab') });
+    const mine = watchOnceGrant({ createdAt: new Date('2026-11-27T00:00:00Z') });
+    const { service, grants } = setupCompletionTest([other, mine]);
 
     await service.update('user-1', completed);
 
-    expect(grants.findActiveForCompletion).toHaveBeenCalledWith(
-      'user-1',
-      'movie',
-      'm:123',
-      42,
-      expect.any(Date)
-    );
-    expect(grants.deleteByIds).toHaveBeenCalledWith([7, 8]);
-    expect(watchOnce.release).toHaveBeenCalledWith(42);
+    expect(grants.markCompleted).toHaveBeenCalledTimes(1);
+    expect(grants.markCompleted).toHaveBeenCalledWith(7, expect.any(Date));
   });
 
-  it('leaves the user grants for other sources of the same title intact', async () => {
-    const mine = watchOnceGrant();
-    const other = { ...mine, id: 8, sourceId: 43 };
-    const { service, grants } = setupCompletionTest(mine, [mine], [mine, other]);
+  it('accepts a grant that expired before the title was finished', async () => {
+    const { service, grants, reclaim } = setupCompletionTest([
+      watchOnceGrant({ expiresAt: new Date('2026-11-28T01:00:00Z') }),
+    ]);
 
     await service.update('user-1', completed);
 
-    expect(grants.deleteByIds).toHaveBeenCalledWith([7]);
+    expect(grants.markCompleted).toHaveBeenCalledWith(7, expect.any(Date));
+    expect(reclaim.reclaimSource).toHaveBeenCalledWith(42);
   });
 
-  it('preserves another still-active grant for the source while a marker is kept', async () => {
-    const mine = watchOnceGrant();
-    const stillStreaming = { ...mine, id: 8 };
-    const { service, grants, watchOnce } = setupCompletionTest(
-      mine,
-      [mine],
-      [mine, stillStreaming]
-    );
-    watchOnce.release.mockResolvedValueOnce({ status: 'active_playback' });
+  it.each([
+    ['another user', { userId: 'user-2' }],
+    ['another title', { playableKey: 'm:999' }],
+    ['a grant without watch-once', { watchOnce: false }],
+  ])('ignores a streaming key naming %s', async (_name, overrides) => {
+    const { service, repository, grants, reclaim } = setupCompletionTest([
+      watchOnceGrant(overrides),
+    ]);
 
     await service.update('user-1', completed);
 
-    // The older grant may belong to a session that is still streaming: deleting it would 401
-    // that player, so it is left for the sweep to reclaim once it expires.
-    expect(grants.deleteByIds).not.toHaveBeenCalled();
-    expect(watchOnce.release).toHaveBeenCalledWith(42);
+    expect(repository.upsert).toHaveBeenCalled();
+    expect(grants.markCompleted).not.toHaveBeenCalled();
+    expect(reclaim.reclaimSource).not.toHaveBeenCalled();
   });
 
-  it('keeps the marker while another profile is still verifying the source', async () => {
-    const mine = watchOnceGrant();
-    const { service, grants, watchOnce } = setupCompletionTest(mine, [mine], [mine]);
-    watchOnce.hasInFlight.mockReturnValueOnce(true);
+  it('leaves the file to the sweep when the completion names no session', async () => {
+    const { service, grants, reclaim } = setupCompletionTest([watchOnceGrant()]);
 
-    await service.update('user-1', completed);
+    await service.update('user-1', { ...completed, streamingKey: undefined });
 
-    // The claim has no grant yet, so releasing would delete the file under that verification.
-    expect(watchOnce.hasInFlight).toHaveBeenCalledWith(42);
-    expect(watchOnce.release).not.toHaveBeenCalled();
-    expect(grants.deleteByIds).not.toHaveBeenCalled();
+    expect(grants.findByHash).not.toHaveBeenCalled();
+    expect(reclaim.reclaimSource).not.toHaveBeenCalled();
   });
 
-  it.each(['removed', 'not_found'] as const)(
-    'consumes the grant when release is terminal (%s)',
-    async status => {
-      const { service, grants, watchOnce } = setupCompletionTest(watchOnceGrant());
-      watchOnce.release.mockResolvedValueOnce(
-        status === 'removed' ? { status, bytes: 100 } : { status }
-      );
-
-      await service.update('user-1', completed);
-
-      expect(grants.deleteByIds).toHaveBeenCalledWith([7]);
-    }
-  );
-
-  it.each(['active_playback', 'cleanup_failed'] as const)(
-    'keeps the grant for a later completed report when release is non-terminal (%s)',
-    async status => {
-      const { service, grants, watchOnce } = setupCompletionTest(watchOnceGrant());
-      watchOnce.release.mockResolvedValueOnce({ status });
-
-      await service.update('user-1', completed);
-
-      expect(grants.deleteByIds).not.toHaveBeenCalled();
-      await service.update('user-1', completed);
-      expect(watchOnce.release).toHaveBeenCalledTimes(2);
-      expect(grants.deleteByIds).toHaveBeenCalledWith([7]);
-    }
-  );
-
-  it('releases only once for two consecutive completed reports', async () => {
-    const { service, grants, watchOnce } = setupCompletionTest(watchOnceGrant());
-
-    await service.update('user-1', completed);
-    await service.update('user-1', completed);
-
-    expect(grants.deleteByIds).toHaveBeenCalledTimes(1);
-    expect(watchOnce.release).toHaveBeenCalledTimes(1);
-  });
-
-  it('consumes a combined grant without releasing shared storage', async () => {
-    const { service, grants, watchOnce } = setupCompletionTest(watchOnceGrant('combined'));
+  it('marks a season-pack grant without reclaiming the shared storage', async () => {
+    const { service, grants, reclaim } = setupCompletionTest([
+      watchOnceGrant({ matchKind: 'combined' }),
+    ]);
 
     await service.update('user-1', completed);
 
-    expect(grants.deleteByIds).toHaveBeenCalledWith([7]);
-    expect(watchOnce.release).not.toHaveBeenCalled();
+    expect(grants.markCompleted).toHaveBeenCalledWith(7, expect.any(Date));
+    expect(reclaim.reclaimSource).not.toHaveBeenCalled();
   });
 
   it('does not look up a grant for paused progress', async () => {
-    const { service, grants, watchOnce } = setupCompletionTest(watchOnceGrant());
+    const { service, grants } = setupCompletionTest([watchOnceGrant()]);
 
-    await service.update('user-1', update);
+    await service.update('user-1', { ...completed, state: 'paused' });
 
-    expect(grants.findWatchOnceForCompletion).not.toHaveBeenCalled();
-    expect(grants.deleteByIds).not.toHaveBeenCalled();
-    expect(watchOnce.release).not.toHaveBeenCalled();
+    expect(grants.findByHash).not.toHaveBeenCalled();
   });
 
-  it('still saves progress when no watch-once grant matches', async () => {
-    const { service, repository, watchOnce } = setupCompletionTest(null);
+  it('keeps progress saved when the reclaim fails', async () => {
+    const { service, repository, reclaim } = setupCompletionTest([watchOnceGrant()]);
+    reclaim.reclaimSource.mockRejectedValueOnce(new Error('media-load down'));
 
     await expect(service.update('user-1', completed)).resolves.toBeUndefined();
 
-    expect(repository.upsert).toHaveBeenCalledWith('user-1', completed);
-    expect(watchOnce.release).not.toHaveBeenCalled();
+    expect(repository.upsert).toHaveBeenCalled();
   });
 
-  it('keeps progress saved when release fails', async () => {
-    const { service, repository, watchOnce } = setupCompletionTest(watchOnceGrant());
-    watchOnce.release.mockRejectedValueOnce(new Error('media-load offline'));
-
-    await expect(service.update('user-1', completed)).resolves.toBeUndefined();
-
-    expect(repository.upsert).toHaveBeenCalledWith('user-1', completed);
-    expect(watchOnce.release).toHaveBeenCalledWith(42);
-  });
-
-  it('keeps a marker grant while another profile holds the same source', async () => {
-    const mine = watchOnceGrant();
-    const other = { ...mine, id: 8, userId: 'user-2' };
-    const { service, grants, watchOnce } = setupCompletionTest(mine, [mine, other], [mine]);
+  it('never sends the streaming key to the list service', async () => {
+    const { service, listClient } = setupCompletionTest([watchOnceGrant()]);
 
     await service.update('user-1', completed);
 
-    expect(grants.findAllForSource).toHaveBeenCalledWith(42);
-    expect(watchOnce.release).not.toHaveBeenCalled();
-    expect(grants.deleteByIds).not.toHaveBeenCalled();
-  });
-
-  it('keeps a marker grant while a viewer without watch-once holds the same source', async () => {
-    const mine = watchOnceGrant();
-    const other = { ...mine, id: 8, userId: 'user-2', watchOnce: false };
-    const { service, grants, watchOnce } = setupCompletionTest(mine, [mine, other], [mine]);
-
-    await service.update('user-1', completed);
-
-    expect(watchOnce.release).not.toHaveBeenCalled();
-    expect(grants.deleteByIds).not.toHaveBeenCalled();
-  });
-
-  it('releases when the other grant for the title points at a different source', async () => {
-    const mine = watchOnceGrant();
-    const other = { ...mine, id: 8, sourceId: 43 };
-    const { service, grants, watchOnce } = setupCompletionTest(mine, [mine], [mine, other]);
-
-    await service.update('user-1', completed);
-
-    expect(watchOnce.release).toHaveBeenCalledWith(42);
-    expect(grants.deleteByIds).toHaveBeenCalledWith([7]);
-  });
-
-  it('releases when the only other grant for the source has expired', async () => {
-    const mine = watchOnceGrant();
-    const expired = {
-      ...mine,
-      id: 8,
-      userId: 'user-2',
-      expiresAt: new Date('2026-11-20T00:00:00Z'),
-    };
-    const { service, watchOnce } = setupCompletionTest(mine, [mine, expired]);
-
-    await service.update('user-1', completed);
-
-    expect(watchOnce.release).toHaveBeenCalledWith(42);
-  });
-
-  it('keeps a season-pack source when sibling video files are still present', async () => {
-    const { service, grants, watchOnce } = setupCompletionTest(watchOnceGrant());
-    watchOnce.hasSiblingVideoFiles.mockResolvedValueOnce(true);
-
-    await service.update('user-1', completed);
-
-    expect(watchOnce.hasSiblingVideoFiles).toHaveBeenCalledWith(42);
-    expect(watchOnce.release).not.toHaveBeenCalled();
-    expect(grants.deleteByIds).toHaveBeenCalledWith([7]);
+    expect(listClient.syncPlayback).toHaveBeenCalledWith(
+      'user-1',
+      expect.not.objectContaining({ streamingKey: expect.anything() })
+    );
+    expect(listClient.syncPlayback).toHaveBeenCalledWith(
+      'user-1',
+      expect.objectContaining({ state: 'completed', positionSeconds: 30 })
+    );
   });
 });

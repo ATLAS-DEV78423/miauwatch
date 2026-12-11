@@ -1,4 +1,5 @@
 jest.unmock('@database/database');
+jest.unmock('parse-torrent');
 
 import { createTestDatabase } from '@__test-utils__/database.helpers';
 import { TestDataFactory } from '@__test-utils__/test-data.factory';
@@ -9,7 +10,7 @@ import { Episode } from '@entities/episode.entity';
 import { MovieSource } from '@entities/movie-source.entity';
 import { Season } from '@entities/season.entity';
 import { TVShow } from '@entities/tvshow.entity';
-import type { ContentSourceInput } from '@repositories/content-source.repository';
+import { type ContentSourceInput, flatFileQuota } from '@repositories/content-source.repository';
 
 const UPPERCASE_HASH = 'ABCDEF1234567890ABCDEF1234567890ABCDEF12';
 
@@ -164,7 +165,7 @@ describe('ContentSourceRepository', () => {
       sourceInput({ hash: '0000000000000000000000000000000000000001', quality: Quality.FHD })
     );
 
-    const queued = await repository.getNextSourcesToProcess(10);
+    const queued = await repository.getNextSourcesToProcess(10, flatFileQuota(4));
 
     expect(queued.map(source => source.id)).toEqual([shared.id]);
   });
@@ -387,5 +388,205 @@ describe('ContentSourceRepository', () => {
 
     expect(refreshed.audioLangEstimate).toEqual(['ja', 'en']);
     expect(kept.audioLangEstimate).toEqual(['ja', 'en']);
+  });
+
+  describe('torrent files kept per title', () => {
+    /** A `.torrent` file parse-torrent reads, announcing `tracker`. */
+    const torrentFile = (tracker = 'udp://tracker.example:1337/announce') => {
+      const str = (value: string) => `${Buffer.byteLength(value)}:${value}`;
+      return Buffer.from(
+        `d8:announce${str(tracker)}4:infod6:lengthi1e4:name${str('a.mkv')}` +
+          `12:piece lengthi16384e6:pieces${str('x'.repeat(20))}ee`
+      );
+    };
+
+    /** A movie with sources scored `scores` (best first is not assumed), each with a file. */
+    const movieWithSources = async (
+      setup: Awaited<ReturnType<typeof setupTest>>,
+      scores: number[]
+    ) => {
+      const movie = await setup.factory.createTestMovie();
+      const sources: ContentSource[] = [];
+      for (const score of scores) {
+        const source = await setup.factory.createTestContentSource(movie.id, {
+          file: torrentFile(),
+        });
+        await setup.database.getRepository(ContentSource).update(source.id, {
+          streamingScore: score,
+        });
+        sources.push(source);
+      }
+      return { movie, sources };
+    };
+
+    it('finds the files outside each title’s best ranked sources', async () => {
+      const setup = await setupTest();
+      const {
+        sources: [low, best, mid, second],
+      } = await movieWithSources(setup, [100, 900, 500, 800]);
+
+      expect(await setup.repository.findSurplusFileIds(flatFileQuota(2))).toEqual([low.id, mid.id]);
+      expect(await setup.repository.isAmongKeptFiles(best.id, flatFileQuota(2))).toBe(true);
+      expect(await setup.repository.isAmongKeptFiles(second.id, flatFileQuota(2))).toBe(true);
+      expect(await setup.repository.isAmongKeptFiles(mid.id, flatFileQuota(2))).toBe(false);
+      expect(await setup.repository.isAmongKeptFiles(mid.id, flatFileQuota(3))).toBe(true);
+    });
+
+    it('gives the place of a source judged to hold no video to the next one', async () => {
+      const setup = await setupTest();
+      const {
+        sources: [fake, best, next],
+      } = await movieWithSources(setup, [900, 800, 100]);
+      await setup.database.getRepository(ContentSource).update(fake.id, { hasVideo: false });
+
+      expect(await setup.repository.findSurplusFileIds(flatFileQuota(2))).toEqual([fake.id]);
+      expect(await setup.repository.isAmongKeptFiles(fake.id, flatFileQuota(2))).toBe(false);
+      expect(await setup.repository.isAmongKeptFiles(next.id, flatFileQuota(2))).toBe(true);
+      expect(await setup.repository.isAmongKeptFiles(best.id, flatFileQuota(2))).toBe(true);
+    });
+
+    it('keeps a source that is among the best of any of its titles', async () => {
+      const setup = await setupTest();
+      const {
+        sources: [shared],
+      } = await movieWithSources(setup, [100, 900, 800]);
+      const other = await setup.factory.createTestMovie();
+      await setup.repository.linkMovie(other.id, shared.id);
+
+      expect(await setup.repository.findSurplusFileIds(flatFileQuota(2))).toEqual([]);
+      expect(await setup.repository.isAmongKeptFiles(shared.id, flatFileQuota(2))).toBe(true);
+    });
+
+    it('ranks the sources of an episode, and drops the files of sources of no title', async () => {
+      const setup = await setupTest();
+      const { episode } = await createEpisode(setup.database);
+      const episodeSources = setup.database.getEpisodeSourceRepository();
+      const sources: ContentSource[] = [];
+      for (const [index, score] of [300, 200, 100].entries()) {
+        const source = await setup.factory.createTestContentSource(null, { file: torrentFile() });
+        await setup.database
+          .getRepository(ContentSource)
+          .update(source.id, { streamingScore: score });
+        // Two files of one source count it once.
+        await episodeSources.associate(episode.id, source.id, `E01-${index}.mkv`, 'single');
+        await episodeSources.associate(episode.id, source.id, `E01-${index}b.mkv`, 'single');
+        sources.push(source);
+      }
+      const orphan = await setup.factory.createTestContentSource(null, { file: torrentFile() });
+
+      expect(await setup.repository.findSurplusFileIds(flatFileQuota(2))).toEqual([
+        sources[2].id,
+        orphan.id,
+      ]);
+      expect(await setup.repository.isAmongKeptFiles(sources[1].id, flatFileQuota(2))).toBe(true);
+      expect(await setup.repository.isAmongKeptFiles(orphan.id, flatFileQuota(2))).toBe(false);
+    });
+
+    it('keeps the files of downloaded sources and of sources that played well', async () => {
+      const setup = await setupTest();
+      const {
+        sources: [, downloaded, played],
+      } = await movieWithSources(setup, [900, 100, 50]);
+      await setup.database
+        .getRepository(ContentSource)
+        .update(played.id, { lastPlayedOn: '2026-12-01' });
+
+      expect(await setup.repository.findSurplusFileIds(flatFileQuota(1))).toEqual([downloaded.id]);
+      expect(await setup.repository.findSurplusFileIds(flatFileQuota(1), [downloaded.id])).toEqual(
+        []
+      );
+    });
+
+    it('drops surplus files, giving the sources a magnet link with their trackers', async () => {
+      const setup = await setupTest();
+      const {
+        sources: [best, surplus],
+      } = await movieWithSources(setup, [900, 100]);
+      // Storing the file cleared the link the source came with.
+      await setup.database.getRepository(ContentSource).update(surplus.id, { magnetLink: '' });
+
+      expect(await setup.repository.dropSurplusFiles(flatFileQuota(1))).toBe(1);
+
+      const sources = setup.database.getRepository(ContentSource);
+      const dropped = await sources.findOneByOrFail({ id: surplus.id });
+      expect(dropped.file).toBeUndefined();
+      expect(dropped.magnetLink).toContain(`xt=urn:btih:${surplus.hash.toLowerCase()}`);
+      expect(dropped.magnetLink).toContain(
+        `tr=${encodeURIComponent('udp://tracker.example:1337/announce')}`
+      );
+      expect((await sources.findOneByOrFail({ id: best.id })).file).toEqual(torrentFile());
+      expect(await setup.repository.dropSurplusFiles(flatFileQuota(1))).toBe(0);
+    });
+
+    it('ranks the sources never fetched in the background, 3D and unknown quality, last', async () => {
+      const setup = await setupTest();
+      const {
+        sources: [threeD, unknown, flat],
+      } = await movieWithSources(setup, [900, 800, 100]);
+      const sources = setup.database.getRepository(ContentSource);
+      await sources.update(threeD.id, { quality: '3D' });
+      await sources.query('UPDATE content_source SET quality = NULL WHERE id = ?', [unknown.id]);
+
+      expect(await setup.repository.isAmongKeptFiles(flat.id, flatFileQuota(1))).toBe(true);
+      expect(await setup.repository.isAmongKeptFiles(threeD.id, flatFileQuota(1))).toBe(false);
+      expect(await setup.repository.isAmongKeptFiles(threeD.id, flatFileQuota(2))).toBe(true);
+      expect(await setup.repository.findSurplusFileIds(flatFileQuota(1))).toEqual([
+        threeD.id,
+        unknown.id,
+      ]);
+      await sources.query('UPDATE content_source SET file = NULL WHERE id = ?', [flat.id]);
+      const queued = await setup.repository.getNextSourcesToProcess(10, flatFileQuota(1));
+      expect(queued.map(source => source.id)).toEqual([flat.id]);
+    });
+
+    it('keeps the file of a source picked as surplus that played well since', async () => {
+      const setup = await setupTest();
+      const {
+        sources: [, surplus],
+      } = await movieWithSources(setup, [900, 100]);
+      expect(await setup.repository.findSurplusFileIds(flatFileQuota(1))).toEqual([surplus.id]);
+      await setup.database
+        .getRepository(ContentSource)
+        .update(surplus.id, { lastPlayedOn: '2026-12-01' });
+
+      expect(await setup.repository.clearSourceFiles([surplus.id])).toBe(0);
+      const kept = await setup.database
+        .getRepository(ContentSource)
+        .findOneByOrFail({ id: surplus.id });
+      expect(kept.file).toEqual(torrentFile());
+    });
+
+    it('keeps the file of a source picked as surplus that became a kept one since', async () => {
+      const setup = await setupTest();
+      const {
+        sources: [best, surplus],
+      } = await movieWithSources(setup, [900, 100]);
+      expect(await setup.repository.findSurplusFileIds(flatFileQuota(1))).toEqual([surplus.id]);
+      // The best source turns out to hold no video: the other takes its place.
+      await setup.database.getRepository(ContentSource).update(best.id, { hasVideo: false });
+
+      expect(await setup.repository.clearSourceFiles([surplus.id], flatFileQuota(1))).toBe(0);
+      // Without a quota (an explicit clearing) it still goes.
+      expect(await setup.repository.clearSourceFiles([surplus.id])).toBe(1);
+    });
+
+    it('queues metadata only for the sources that keep a file', async () => {
+      const setup = await setupTest();
+      const movie = await setup.factory.createTestMovie();
+      const scored = async (score: number) => {
+        const source = await setup.factory.createTestContentSource(movie.id);
+        await setup.database
+          .getRepository(ContentSource)
+          .update(source.id, { streamingScore: score });
+        return source;
+      };
+      const best = await scored(900);
+      const second = await scored(800);
+      await scored(100);
+
+      const queued = await setup.repository.getNextSourcesToProcess(10, flatFileQuota(2));
+
+      expect(queued.map(source => source.id).sort()).toEqual([best.id, second.id].sort());
+    });
   });
 });

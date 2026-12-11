@@ -2,6 +2,7 @@ import { logger } from '@logger';
 
 import type { Database } from '@database/database';
 import { MigrationVersion } from '@entities/migration-version.entity';
+import type { ConfigService } from '@mytypes/configuration';
 
 import { migrations as allMigrations } from './index';
 import type { Migration } from './migration.types';
@@ -16,7 +17,8 @@ const VERSION_ROW_ID = 1;
 export class MigrationService {
   constructor(
     private readonly db: Database,
-    private readonly migrations: readonly Migration[] = allMigrations
+    private readonly migrations: readonly Migration[] = allMigrations,
+    private readonly config?: Pick<ConfigService, 'get'>
   ) {}
 
   /** Returns the version the database is at afterwards. */
@@ -38,7 +40,7 @@ export class MigrationService {
       const name = migration.name || `migration ${version + 1}`;
       logger.info('Migrations', `Running ${version + 1}/${this.migrations.length}: ${name}`);
       // A failure propagates and stops startup; the saved version still points at this step.
-      await migration({ db: this.db, logger });
+      await migration({ db: this.db, logger, config: this.config });
       await versions.save({ id: VERSION_ROW_ID, version: version + 1 });
     }
     return version;

@@ -12,3 +12,10 @@ export const useGetStorageInventoryQuery = fn().mockReturnValue({
   refetch: fn(),
 });
 export const useRemoveStorageMutation = fn().mockReturnValue([fn(), { isLoading: false }]);
+export const useRemoveBackupsMutation = fn().mockReturnValue([fn(), { isLoading: false }]);
+export const useGetDatabaseSpaceQuery = fn().mockReturnValue({
+  data: undefined,
+  isLoading: true,
+  isFetching: true,
+  refetch: fn(),
+});

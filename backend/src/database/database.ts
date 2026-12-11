@@ -29,12 +29,14 @@ import { QrLoginRequestRepository } from '@repositories/qr-login-request.reposit
 import { RefreshTokenRepository } from '@repositories/refresh-token.repository';
 import { StorageRepository } from '@repositories/storage.repository';
 import { StorageFileRepository } from '@repositories/storage-file.repository';
+import { TitleEngagementRepository } from '@repositories/title-engagement.repository';
 import { TVShowRepository } from '@repositories/tvshow.repository';
 import { UserRepository } from '@repositories/user.repository';
 import type { ConfigurationService } from '@services/configuration/configuration.service';
 import { EncryptionService } from '@services/encryption/encryption.service';
 import { EncryptedColumns } from '@utils/encrypted-column.util';
 
+import { describeDatabaseSpace } from './database-space';
 import { ENTITIES } from './entities';
 import { schemaMigrations } from './schema-migrations';
 import { SCHEMA_MIGRATIONS_TABLE, upgradeSchema } from './schema-upgrade';
@@ -125,6 +127,7 @@ export class Database {
   private storageRepository: StorageRepository;
   private storageFileRepository: StorageFileRepository;
   private progressRepository: ProgressRepository;
+  private titleEngagementRepository: TitleEngagementRepository;
   private playbackGrantRepository: PlaybackGrantRepository;
   private mediaProbeRepository: MediaProbeRepository;
   private mediaVariantRepository: MediaVariantRepository;
@@ -176,10 +179,21 @@ export class Database {
     this.storageFileRepository = new StorageFileRepository(this);
     await this.storageRepository.resetActiveStreams();
     this.progressRepository = new ProgressRepository(this);
+    this.titleEngagementRepository = new TitleEngagementRepository(this);
     this.playbackGrantRepository = new PlaybackGrantRepository(this);
     this.mediaProbeRepository = new MediaProbeRepository(this);
     this.mediaVariantRepository = new MediaVariantRepository(this);
     this.providerStatsRepository = new ProviderStatsRepository(this);
+  }
+
+  /**
+   * Where the database's space goes, table by table (reads every page: about 1 s per GB). One
+   * transaction in the write lane, so a write can't grow the file between the measurements.
+   */
+  public describeSpace() {
+    return this.transaction(manager =>
+      describeDatabaseSpace((sql, parameters) => manager.query(sql, parameters))
+    );
   }
 
   public async close(): Promise<void> {
@@ -273,6 +287,10 @@ export class Database {
 
   public getProgressRepository() {
     return this.progressRepository;
+  }
+
+  public getTitleEngagementRepository() {
+    return this.titleEngagementRepository;
   }
 
   public getPlaybackGrantRepository() {

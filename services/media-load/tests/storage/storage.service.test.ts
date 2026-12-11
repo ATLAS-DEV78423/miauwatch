@@ -257,9 +257,11 @@ describe('StorageService', () => {
 
       const inventory = await storageService.getInventory();
 
-      expect(inventory.items.find(item => item.sourceId === sourceId)?.requestedFiles).toEqual([
-        'Movie/movie.mkv',
-      ]);
+      const item = inventory.items.find(entry => entry.sourceId === sourceId);
+      expect(item?.requestedFiles).toEqual(['Movie/movie.mkv']);
+      // Each kind once, however many claims of it.
+      expect(item?.claimKinds).toContain('watched');
+      expect(new Set(item!.claimKinds).size).toBe(item!.claimKinds.length);
     });
 
     it('lists sources wanted only speculatively', async () => {
@@ -561,6 +563,145 @@ describe('StorageService', () => {
         status: 'cleanup_failed',
       });
       expect(await storageService.getStorageById(storage.id)).not.toBeNull();
+    });
+
+    it('removes only storage claimed for the allowed kinds, when asked to', async () => {
+      const { storageService } = setupTest();
+      const movie = await testDataFactory.createTestMovie();
+      const source = await testDataFactory.createTestContentSource(movie.id);
+      await storageService.createStorage({
+        sourceId: source.id,
+        location: '/tmp/test/claimed-delete',
+        size: 100,
+      });
+      await claim(storageService, source.id, 'watched');
+      await claim(storageService, source.id, 'warmup');
+
+      await expect(
+        storageService.removeStorageWithResult(source.id, { allowClaims: ['watched'] })
+      ).resolves.toEqual({ status: 'claimed' });
+      await storageService.releaseClaims(source.id, { ownerKey: 'warmup-owner', kind: 'warmup' });
+      await expect(
+        storageService.removeStorageWithResult(source.id, { allowClaims: ['watched'] })
+      ).resolves.toEqual({ status: 'removed', bytes: 100 });
+    });
+
+    it('keeps storage used after the time a removal names', async () => {
+      const { storageService } = setupTest();
+      const movie = await testDataFactory.createTestMovie();
+      const source = await testDataFactory.createTestContentSource(movie.id);
+      const before = new Date(Date.now() - 60_000);
+      await storageService.createStorage({
+        sourceId: source.id,
+        location: '/tmp/test/recent-delete',
+        size: 100,
+      });
+
+      await expect(
+        storageService.removeStorageWithResult(source.id, { unusedSince: before })
+      ).resolves.toEqual({ status: 'recently_used' });
+      await expect(
+        storageService.removeStorageWithResult(source.id, {
+          unusedSince: new Date(Date.now() + 1000),
+        })
+      ).resolves.toEqual({ status: 'removed', bytes: 100 });
+    });
+
+    it('keeps storage claimed or created after the decision a removal names', async () => {
+      const { storageService } = setupTest();
+      const movie = await testDataFactory.createTestMovie();
+      const source = await testDataFactory.createTestContentSource(movie.id);
+      const created = new Date(Date.now() - 1);
+      await storageService.createStorage({
+        sourceId: source.id,
+        location: '/tmp/test/admitted-after-decision',
+        size: 100,
+      });
+      // Created after the decision: an admission the decision never saw.
+      await expect(
+        storageService.removeStorageWithResult(source.id, { unclaimedSince: created })
+      ).resolves.toEqual({ status: 'claimed' });
+
+      await new Promise(resolve => setTimeout(resolve, 5));
+      const decidedAt = new Date();
+      await new Promise(resolve => setTimeout(resolve, 5));
+      await claim(storageService, source.id, 'watched');
+      // A claim made (or renewed) after the decision refuses the removal.
+      await expect(
+        storageService.removeStorageWithResult(source.id, { unclaimedSince: decidedAt })
+      ).resolves.toEqual({ status: 'claimed' });
+
+      await new Promise(resolve => setTimeout(resolve, 5));
+      await expect(
+        storageService.removeStorageWithResult(source.id, { unclaimedSince: new Date() })
+      ).resolves.toEqual({ status: 'removed', bytes: 100 });
+    });
+
+    it('records an admission claim only after a removal of the same source', async () => {
+      const { storageService } = setupTest();
+      const movie = await testDataFactory.createTestMovie();
+      const source = await testDataFactory.createTestContentSource(movie.id);
+      await storageService.createStorage({
+        sourceId: source.id,
+        location: '/tmp/test/admitted-delete',
+        size: 100,
+      });
+      let release!: () => void;
+      const held = new Promise<void>(resolve => (release = resolve));
+      storageService.registerDeleteHandler(() => held);
+
+      const removal = storageService.removeStorageWithResult(source.id, {
+        allowClaims: ['watched'],
+      });
+      const admission = storageService.createStorage({
+        sourceId: source.id,
+        location: '/tmp/test/admitted-delete',
+        size: 100,
+        claim: {
+          path: 'movie.mkv',
+          input: { ownerKey: 'viewer', kind: 'playback', expiresAt: new Date(Date.now() + 60_000) },
+        },
+      });
+      await new Promise(resolve => setTimeout(resolve, 20));
+      release();
+
+      await expect(removal).resolves.toEqual({ status: 'removed', bytes: 100 });
+      // The admission found the row gone and created it again, with its claim.
+      const created = await admission;
+      expect(created.sourceId).toBe(source.id);
+      expect(await storageService.getLiveClaims(source.id)).toHaveLength(1);
+    });
+
+    it('writes a file claim only after a removal of the same source', async () => {
+      const { storageService } = setupTest();
+      const movie = await testDataFactory.createTestMovie();
+      const source = await testDataFactory.createTestContentSource(movie.id);
+      await storageService.createStorage({
+        sourceId: source.id,
+        location: '/tmp/test/claimed-delete',
+        size: 100,
+      });
+      let release!: () => void;
+      const held = new Promise<void>(resolve => (release = resolve));
+      storageService.registerDeleteHandler(() => held);
+
+      const removal = storageService.removeStorageWithResult(source.id, {
+        allowClaims: ['watched'],
+      });
+      // The removal has read the claims and is deleting the files.
+      await new Promise(resolve => setTimeout(resolve, 10));
+      const claimed = storageService.claimFile(
+        source.id,
+        'movie.mkv',
+        { ownerKey: 'viewer', kind: 'playback', expiresAt: new Date(Date.now() + 60_000) },
+        true
+      );
+      await new Promise(resolve => setTimeout(resolve, 20));
+      release();
+
+      await expect(removal).resolves.toEqual({ status: 'removed', bytes: 100 });
+      // The claim waited for the removal: it found no storage, rather than a claim removed with it.
+      await expect(claimed).resolves.toBeNull();
     });
 
     it('serializes concurrent deletion requests for the same source', async () => {

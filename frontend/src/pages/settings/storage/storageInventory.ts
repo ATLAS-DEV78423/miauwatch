@@ -1,7 +1,14 @@
 import type { StorageInventoryResponse, StorageItemView } from '@miauwatch/backend';
 import { t, type Translate } from '@shared/i18n';
 
-export type UsageCategory = 'movie' | 'episode' | 'anime' | 'unknown' | 'remux' | 'other';
+export type UsageCategory =
+  | 'movie'
+  | 'episode'
+  | 'anime'
+  | 'unknown'
+  | 'remux'
+  | 'database'
+  | 'other';
 
 /** One kind of used space; its label is translated where it is shown (`categoryLabel`). */
 export interface UsageSegment {
@@ -72,6 +79,8 @@ const videoBytes = (item: StorageItemView) =>
 export interface UsageDraft {
   limitBytes: number | null;
   reserveBytes: number | null;
+  /** Whether the limit is an edit not saved yet; without it, a limit unlike the saved one is. */
+  limitEdited?: boolean;
 }
 
 export function computeUsage(
@@ -89,10 +98,28 @@ export function computeUsage(
   const { filesystem } = summary;
   if (filesystem) {
     const diskUsed = Math.max(0, filesystem.totalBytes - filesystem.freeBytes);
-    // Everything on the disk that isn't Miauwatch's: the system, other apps, their files
-    add('other', Math.max(0, diskUsed - miauwatchBytes));
+    const outsideDownloads = Math.max(0, diskUsed - miauwatchBytes);
+    // The databases on the downloads' disk: drawn out of the rest of its used space, never more
+    // than it, so the bar still adds up to the disk's use. Ones on another disk aren't on the bar
+    const databaseBytes = Math.min(
+      outsideDownloads,
+      (summary.databases ?? [])
+        .filter(database => database.onDownloadsDisk !== false)
+        .reduce((sum, database) => sum + database.bytes, 0)
+    );
+    add('database', databaseBytes);
+    // Everything else on the disk: the system, other apps, their files
+    add('other', outsideDownloads - databaseBytes);
   }
-  const order: UsageCategory[] = ['movie', 'episode', 'anime', 'unknown', 'remux', 'other'];
+  const order: UsageCategory[] = [
+    'movie',
+    'episode',
+    'anime',
+    'unknown',
+    'remux',
+    'database',
+    'other',
+  ];
   const segments = order
     .map(category => ({
       category,
@@ -120,7 +147,7 @@ export function computeUsage(
     usedBytes,
     freeBytes: filesystem ? filesystem.freeBytes : null,
     limitBytes,
-    limitDraft: draftLimit !== null && draftLimit !== savedLimit,
+    limitDraft: draftLimit !== null && (draft?.limitEdited ?? draftLimit !== savedLimit),
     reserveBytes,
     capacityBytes: filesystem ? filesystem.freeBytes + miauwatchBytes : null,
     chargedBytes: summary.chargedBytes,

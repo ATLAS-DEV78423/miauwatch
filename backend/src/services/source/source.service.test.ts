@@ -1289,6 +1289,66 @@ describe('SourceService', () => {
     expect(mockContentSourceRepository.updateSourceFile).not.toHaveBeenCalled();
   });
 
+  it('fetches a queued source file only for a source that keeps one', async () => {
+    const { service, mockContentSource1, mockContentSourceRepository, mockConfigService } =
+      setupTest();
+    mockConfigService.get.mockImplementation(((key: string) =>
+      key === 'SOURCE_FILES_ENGAGED' ? 3 : undefined) as never);
+    mockContentSourceRepository.findById.mockResolvedValue({
+      ...mockContentSource1,
+      file: Buffer.from('stored file'),
+    });
+    mockContentSourceRepository.isAmongKeptFiles
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+
+    await service.processQueuedSourceMetadata(mockContentSource1.id);
+    expect(mockContentSourceRepository.isAmongKeptFiles).toHaveBeenCalledWith(
+      mockContentSource1.id,
+      { engaged: 3, notStarted: 2, unlikely: 1, engagedTitles: [], notStartedTitles: [] }
+    );
+    expect(mockContentSourceRepository.findById).not.toHaveBeenCalled();
+
+    await service.processQueuedSourceMetadata(mockContentSource1.id);
+    expect(mockContentSourceRepository.findById).toHaveBeenCalledWith(mockContentSource1.id);
+  });
+
+  it('prunes surplus files and seeds metadata with the default files per title level', async () => {
+    const { service, mockContentSourceRepository, mockDatabase } = setupTest();
+    const levels = { engagedTitles: ['m:1'], notStartedTitles: ['e:2'] };
+    const findTitleLevels = jest.mocked(
+      mockDatabase.getTitleEngagementRepository().findTitleLevels
+    );
+    findTitleLevels.mockClear().mockResolvedValueOnce(levels);
+    mockContentSourceRepository.dropSurplusFiles.mockResolvedValue(5);
+    const quota = { engaged: 4, notStarted: 2, unlikely: 1, ...levels };
+
+    expect(await service.pruneSourceFiles()).toBe(5);
+    expect(mockContentSourceRepository.dropSurplusFiles).toHaveBeenCalledWith(quota, []);
+    await service.seedSourceMetadataJobs();
+    expect(mockContentSourceRepository.getNextSourcesToProcess).toHaveBeenCalledWith(2, quota);
+    // The levels are read once and reused for a while.
+    expect(findTitleLevels).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the files of media-load's downloads when pruning", async () => {
+    const mocks = setupTest();
+    const service = new SourceService({
+      db: mocks.mockDatabase,
+      peers: mocks.mockPeers,
+      sourcesClient: mocks.mockSourcesClient as never,
+      magnetService: mocks.mockSourceMetadataFileService,
+      config: mocks.mockConfigService,
+      ...sourceServiceDependencies(),
+      storage: { getInventory: jest.fn().mockResolvedValue({ items: [{ sourceId: 7 }] }) },
+    });
+    await service.pruneSourceFiles();
+    expect(mocks.mockContentSourceRepository.dropSurplusFiles).toHaveBeenCalledWith(
+      expect.anything(),
+      [7]
+    );
+  });
+
   it('aborts a still-draining search only on service shutdown', async () => {
     const { service, mockSourcesClient } = setupTest();
     await service.searchSourcesForMovies();

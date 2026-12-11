@@ -172,6 +172,14 @@ export class StorageRepository {
       .map(row => this.toStorage(row, true));
   }
 
+  /** Every storage still holding a reservation, with its source. */
+  async findReserved(): Promise<Storage[]> {
+    return this.db
+      .query<StorageRow, []>('SELECT * FROM storage WHERE reservedBytes > 0 ORDER BY id ASC')
+      .all()
+      .map(row => this.toStorage(row, true));
+  }
+
   async findStoragesWithCompletion(): Promise<Storage[]> {
     return this.db
       .query<StorageRow, []>('SELECT * FROM storage WHERE videoCompletedAt IS NOT NULL')

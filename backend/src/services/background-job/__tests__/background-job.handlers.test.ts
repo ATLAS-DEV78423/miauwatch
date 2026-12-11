@@ -92,6 +92,7 @@ const setupTest = () => {
     playbackTargets,
     watchOnceCleanup: { cleanup: jest.fn() } as never,
     notificationService,
+    storageCleanup: { cleanup: jest.fn() },
     worker,
   });
 

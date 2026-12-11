@@ -14,6 +14,7 @@ const progressSchema = z
     positionSeconds: z.number().finite().nonnegative(),
     durationSeconds: z.number().finite().positive(),
     state: z.enum(['playing', 'paused', 'completed']),
+    streamingKey: z.string().min(1).max(256).optional(),
   })
   .strict()
   .refine(value => value.positionSeconds <= value.durationSeconds, {

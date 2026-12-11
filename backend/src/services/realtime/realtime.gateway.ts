@@ -481,6 +481,7 @@ export class RealtimeGateway {
               positionSeconds: message.positionSeconds,
               durationSeconds: message.durationSeconds,
               state: message.state,
+              ...(message.streamingKey ? { streamingKey: message.streamingKey } : {}),
             });
             this.send(state, {
               type: 'progress-ack',
@@ -991,7 +992,11 @@ export class RealtimeGateway {
       Number.isFinite(value.durationSeconds) &&
       value.durationSeconds > 0 &&
       value.positionSeconds <= value.durationSeconds &&
-      (value.state === 'playing' || value.state === 'paused' || value.state === 'completed')
+      (value.state === 'playing' || value.state === 'paused' || value.state === 'completed') &&
+      (value.streamingKey === undefined ||
+        (typeof value.streamingKey === 'string' &&
+          value.streamingKey.length > 0 &&
+          value.streamingKey.length <= 256))
     );
   }
 

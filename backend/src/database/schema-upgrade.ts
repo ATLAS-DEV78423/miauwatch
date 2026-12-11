@@ -1,5 +1,5 @@
 import { logger } from '@logger';
-import { mkdir, mkdtemp, readdir, rm } from 'fs/promises';
+import { mkdir, mkdtemp, readdir, rm, stat } from 'fs/promises';
 import os from 'os';
 import path from 'path';
 import type { MigrationInterface } from 'typeorm';
@@ -8,8 +8,13 @@ import { DataSource } from 'typeorm';
 import { renameColumns } from './migrations/column-renames';
 
 export const SCHEMA_MIGRATIONS_TABLE = 'schema_migrations';
-/** Backups taken before schema changes; older ones are deleted. */
-const BACKUPS_KEPT = 3;
+/**
+ * Backups taken before schema changes; older ones are deleted. Each is a full copy of the
+ * database, which holds every stored torrent file, so more than the newest fills the disk.
+ */
+const BACKUPS_KEPT = 1;
+/** The backups' file names in `<dataDir>/backups`. */
+export const BACKUP_FILE_PATTERN = /^database-.*\.sqlite$/;
 
 /**
  * Bring the schema up to date with the schema migrations, never with `synchronize()`, which
@@ -213,9 +218,45 @@ export async function backupDatabase(
   await dataSource.query('VACUUM INTO ?', [file]);
   logger.info('Database', `Backed up the database to ${file}`);
 
-  const backups = (await readdir(dir)).filter(name => /^database-.*\.sqlite$/.test(name)).sort();
+  const backups = (await readdir(dir)).filter(name => BACKUP_FILE_PATTERN.test(name)).sort();
   for (const old of backups.slice(0, Math.max(0, backups.length - BACKUPS_KEPT))) {
     await rm(path.join(dir, old), { force: true });
   }
   return file;
+}
+
+/**
+ * Delete every backup in `<dataDir>/backups`. Returns how many files went and the bytes they
+ * held. A backup is only written while the server starts, so none is being written now.
+ */
+export async function deleteBackups(dataDir: string): Promise<{ files: number; bytes: number }> {
+  const dir = path.join(dataDir, 'backups');
+  // Only a missing folder means no backups; any other failure (permissions) is reported.
+  const missing = (error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  };
+  const names = ((await readdir(dir).catch(missing)) ?? []).filter(name =>
+    BACKUP_FILE_PATTERN.test(name)
+  );
+  let files = 0;
+  let bytes = 0;
+  for (const name of names) {
+    const file = path.join(dir, name);
+    const size = await stat(file).then(found => found.size, missing);
+    if (size === null) continue;
+    // A deletion running at the same time may have taken it since.
+    const removed = await rm(file).then(
+      () => true,
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return false;
+        throw error;
+      }
+    );
+    if (!removed) continue;
+    files++;
+    bytes += size;
+  }
+  if (files) logger.info('Database', `Deleted ${files} database backups (${bytes} bytes)`);
+  return { files, bytes };
 }

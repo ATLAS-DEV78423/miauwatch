@@ -26,6 +26,25 @@ export function allSourceSchedules(config: ConfigService): BackgroundJobSchedule
       runOnStart: true,
     },
     {
+      // New sources move into a title's best ranked and others drop out; the startup migration
+      // made the first pass.
+      job: 'source.files.prune',
+      id: 'source-files-prune',
+      intervalSeconds: 6 * 60 * 60,
+      payload: {},
+      priority: 5,
+      runOnStart: false,
+    },
+    {
+      // Extra downloads of a title wait out DUPLICATE_DOWNLOAD_GRACE; an hour late is fine.
+      job: 'storage.duplicates.prune',
+      id: 'storage-duplicates-prune',
+      intervalSeconds: 60 * 60,
+      payload: {},
+      priority: 5,
+      runOnStart: false,
+    },
+    {
       // Sources stored before their languages were estimated, or while the catalog was down.
       job: 'source.languages',
       id: 'source-languages-seed',

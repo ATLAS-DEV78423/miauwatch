@@ -1,5 +1,9 @@
 import { noRateLimit } from '@__test-utils__/routes';
+import { existsSync } from 'fs';
+import { mkdir, mkdtemp, rm, stat, writeFile } from 'fs/promises';
 import { Hono } from 'hono';
+import os from 'os';
+import path from 'path';
 
 import { UserRole } from '@entities/user.entity';
 import { handleError } from '@middleware/error-handler.middleware';
@@ -9,7 +13,12 @@ import { StorageInventoryService } from '@services/storage/storage-inventory.ser
 
 import { createStorageRoutes } from './storage.routes';
 
-const setupTest = (role: UserRole | null = UserRole.ADMIN) => {
+const setupTest = (
+  role: UserRole | null = UserRole.ADMIN,
+  dataDir?: string,
+  describeSpace?: jest.Mock,
+  bootIdPath?: string
+) => {
   const storage = {
     sourceId: 2,
     allocatedBytes: 80,
@@ -71,6 +80,9 @@ const setupTest = (role: UserRole | null = UserRole.ADMIN) => {
       storageInventoryService: new StorageInventoryService({
         mediaLoadClient: mediaLoadClient as unknown as MediaLoadClientService,
         contentSources: contentSourceRepository as unknown as ContentSourceRepository,
+        dataDir,
+        database: describeSpace ? { describeSpace } : undefined,
+        bootIdPath,
       }),
     })
   );
@@ -99,6 +111,7 @@ describe('storage routes', () => {
         reservedBytes: 100,
         chargedBytes: 100,
         filesystem: null,
+        databases: [],
       },
       items: [
         {
@@ -124,6 +137,156 @@ describe('storage routes', () => {
     expect(mediaLoadClient.getInventory).toHaveBeenCalledTimes(1);
     expect(contentSourceRepository.findWithMedia).toHaveBeenCalledWith([2]);
     expect(JSON.stringify(payload)).not.toContain('must-not-be-returned');
+  });
+
+  it('reports the server database, its backups and media-load’s database', async () => {
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), 'storage-databases-'));
+    try {
+      await writeFile(path.join(dataDir, 'database.sqlite'), Buffer.alloc(4096));
+      await writeFile(path.join(dataDir, 'database.sqlite-wal'), Buffer.alloc(100));
+      await mkdir(path.join(dataDir, 'backups'));
+      await writeFile(
+        path.join(dataDir, 'backups', 'database-2026-12-09-before-schema-migration.sqlite'),
+        Buffer.alloc(3000)
+      );
+      await writeFile(path.join(dataDir, 'backups', 'notes.txt'), 'not a backup');
+      const { app, mediaLoadClient } = setupTest(UserRole.ADMIN, dataDir);
+      mediaLoadClient.getInventory.mockResolvedValueOnce({
+        items: [],
+        physicalBytes: 0,
+        storageBudgetBytes: 1000,
+        reservedBytes: 0,
+        chargedBytes: 0,
+        filesystem: null,
+        databaseBytes: 512,
+      });
+
+      const payload = (await (await app.request('/storage')).json()) as {
+        summary: { databases: unknown[] };
+      };
+
+      expect(payload.summary.databases).toEqual([
+        { kind: 'server', bytes: 4196, files: 1, onDownloadsDisk: true },
+        { kind: 'backups', bytes: 3000, files: 1, onDownloadsDisk: true },
+        { kind: 'media-load', bytes: 512, files: 1, onDownloadsDisk: true },
+      ]);
+
+      // Media-load names the downloads' disk: the server's data folder is on it, its own
+      // database on another.
+      const { dev } = await stat(dataDir);
+      mediaLoadClient.getInventory.mockResolvedValueOnce({
+        items: [],
+        physicalBytes: 0,
+        storageBudgetBytes: 1000,
+        reservedBytes: 0,
+        chargedBytes: 0,
+        filesystem: { totalBytes: 10_000, freeBytes: 5000, device: dev },
+        databaseBytes: 512,
+        databaseDevice: dev + 1,
+      });
+      const separate = (await (await app.request('/storage')).json()) as {
+        summary: { databases: Array<{ kind: string; onDownloadsDisk: boolean }> };
+      };
+      expect(
+        separate.summary.databases.map(({ kind, onDownloadsDisk }) => [kind, onDownloadsDisk])
+      ).toEqual([
+        ['server', true],
+        ['backups', true],
+        ['media-load', false],
+      ]);
+
+      // On another host the same device id is another disk.
+      const bootId = path.join(dataDir, 'boot_id');
+      await writeFile(bootId, 'host-a\n');
+      const remote = setupTest(UserRole.ADMIN, dataDir, undefined, bootId);
+      remote.mediaLoadClient.getInventory.mockResolvedValueOnce({
+        items: [],
+        physicalBytes: 0,
+        storageBudgetBytes: 1000,
+        reservedBytes: 0,
+        chargedBytes: 0,
+        filesystem: { totalBytes: 10_000, freeBytes: 5000, device: dev, host: 'host-b' },
+        databaseBytes: 512,
+        databaseDevice: dev,
+      });
+      const elsewhere = (await (await remote.app.request('/storage')).json()) as {
+        summary: { databases: Array<{ kind: string; onDownloadsDisk: boolean }> };
+      };
+      expect(
+        elsewhere.summary.databases.map(({ kind, onDownloadsDisk }) => [kind, onDownloadsDisk])
+      ).toEqual([
+        ['server', false],
+        ['backups', false],
+        ['media-load', true],
+      ]);
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('breaks the database down by table for an administrator only', async () => {
+    const space = {
+      fileBytes: 8192,
+      freeBytes: 0,
+      tables: [
+        { name: 'movie', rows: 1, bytes: 4096, unusedBytes: 100, indexBytes: 0, indexes: [] },
+      ],
+    };
+    const describeSpace = jest.fn().mockResolvedValue(space);
+
+    const user = setupTest(UserRole.USER, undefined, describeSpace);
+    expect((await user.app.request('/storage/database')).status).toBe(403);
+    expect(describeSpace).not.toHaveBeenCalled();
+
+    const { app } = setupTest(UserRole.ADMIN, undefined, describeSpace);
+    const response = await app.request('/storage/database');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(space);
+
+    const withoutDatabase = setupTest();
+    expect((await withoutDatabase.app.request('/storage/database')).status).toBe(404);
+  });
+
+  it('deletes the database backups for an administrator only', async () => {
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), 'storage-backups-'));
+    try {
+      const backups = path.join(dataDir, 'backups');
+      await mkdir(backups);
+      const backup = path.join(backups, 'database-2026-12-10-before-schema-migration.sqlite');
+      await writeFile(backup, Buffer.alloc(3000));
+      await writeFile(path.join(backups, 'notes.txt'), 'not a backup');
+      await writeFile(path.join(dataDir, 'database.sqlite'), Buffer.alloc(10));
+
+      const user = setupTest(UserRole.USER, dataDir);
+      expect((await user.app.request('/storage/backups', { method: 'DELETE' })).status).toBe(403);
+      expect(existsSync(backup)).toBe(true);
+
+      const { app, mediaLoadClient } = setupTest(UserRole.ADMIN, dataDir);
+      const response = await app.request('/storage/backups', { method: 'DELETE' });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ success: true, files: 1, bytes: 3000 });
+      expect(existsSync(backup)).toBe(false);
+      expect(existsSync(path.join(backups, 'notes.txt'))).toBe(true);
+      expect(existsSync(path.join(dataDir, 'database.sqlite'))).toBe(true);
+      expect(mediaLoadClient.removeStorageWithResult).not.toHaveBeenCalled();
+
+      // Two deletions at once: the one that finds the backup gone still succeeds.
+      await writeFile(backup, Buffer.alloc(3000));
+      const both = await Promise.all(
+        [1, 2].map(() => app.request('/storage/backups', { method: 'DELETE' }))
+      );
+      expect(both.map(response => response.status)).toEqual([200, 200]);
+      expect(existsSync(backup)).toBe(false);
+
+      // Nothing left: still a success
+      expect(await (await app.request('/storage/backups', { method: 'DELETE' })).json()).toEqual({
+        success: true,
+        files: 0,
+        bytes: 0,
+      });
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
   });
 
   it('tells episodes, anime and unmatched downloads apart', async () => {

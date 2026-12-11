@@ -950,6 +950,7 @@ describe('PlayerView', () => {
       state: 'playing',
       positionSeconds: 100,
       durationSeconds: 200,
+      streamingKey: 'streaming-key',
     });
   });
 
@@ -971,6 +972,7 @@ describe('PlayerView', () => {
         state: 'paused',
         positionSeconds: 50,
         durationSeconds: 200,
+        streamingKey: 'streaming-key',
       });
       video.currentTime = 200;
       fireEvent.ended(video);
@@ -982,6 +984,7 @@ describe('PlayerView', () => {
         state: 'completed',
         positionSeconds: 200,
         durationSeconds: 200,
+        streamingKey: 'streaming-key',
       });
     } finally {
       vi.useRealTimers();
@@ -1257,6 +1260,7 @@ describe('PlayerView', () => {
       state: 'playing',
       positionSeconds: 105,
       durationSeconds: 200,
+      streamingKey: 'streaming-key',
     });
   });
 

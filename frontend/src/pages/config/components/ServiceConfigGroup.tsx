@@ -129,7 +129,9 @@ export const ServiceConfigGroup: FC<ServiceConfigGroupProps> = ({
       />
     ));
   const optionalInline = optionalEntries.length === 1 || showAllOptionalFields;
-  const busy = Boolean(activeAction);
+  // Fields stay editable while a save runs: an edit made meanwhile is saved again from here.
+  const editedSinceSave = activeAction === 'saved' && hasChanges;
+  const busy = Boolean(activeAction) && !editedSinceSave;
 
   return (
     <FocusGroup id={nav.group} layout="vertical">
@@ -199,7 +201,7 @@ export const ServiceConfigGroup: FC<ServiceConfigGroupProps> = ({
             >
               {activeAction === 'saving'
                 ? t('common.saving')
-                : activeAction === 'saved'
+                : activeAction === 'saved' && !editedSinceSave
                   ? t('config.savedShort')
                   : t('common.save')}
             </Button>

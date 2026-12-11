@@ -1,3 +1,5 @@
+import parseTorrent, { toMagnetURI } from 'parse-torrent';
+
 /**
  * Whether bytes are a `.torrent` file: one bencoded dictionary, the whole input, whose top level
  * has an `info` dictionary. Media-load once sent WebTorrent's Uint8Array as its bytes listed in
@@ -68,4 +70,22 @@ const END = 0x65;
 /** The magnet link a source with no torrent file is fetched by again. */
 export function magnetForHash(hash: string): string {
   return `magnet:?xt=urn:btih:${hash.toLowerCase()}`;
+}
+
+/**
+ * The magnet link a source whose torrent file is dropped is fetched by again: its hash, name and
+ * the file's trackers, so the lookup does not rest on DHT alone. A file that cannot be read
+ * gives the bare hash link.
+ */
+export async function magnetForTorrentFile(hash: string, file: Uint8Array): Promise<string> {
+  try {
+    const parsed = await parseTorrent(file);
+    return toMagnetURI({
+      infoHash: hash.toLowerCase(),
+      name: parsed.name,
+      announce: parsed.announce ?? [],
+    });
+  } catch {
+    return magnetForHash(hash);
+  }
 }

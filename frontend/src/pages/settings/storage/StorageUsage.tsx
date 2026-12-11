@@ -1,7 +1,9 @@
-import { Heading, Surface, Text } from '@shared/design-system';
+import type { StorageDatabaseView } from '@miauwatch/backend';
+import { Heading, IconButton, Surface, Text } from '@shared/design-system';
 import { useT } from '@shared/i18n';
 import type { ReactNode } from 'react';
 
+import { DatabaseTables } from './DatabaseTables';
 import {
   categoryLabel,
   formatBytes,
@@ -10,14 +12,31 @@ import {
 } from './storageInventory';
 import * as styles from './storageUsage.css';
 
+import DeleteIcon from '~icons/mdi/delete-outline';
+
+/** The database backups' delete button. */
+export const STORAGE_DELETE_BACKUPS = 'storage-delete-backups';
+
 const percent = (share: number) => `${Math.min(100, Math.max(0, share * 100))}%`;
 
 /**
- * The disk at a glance: what each kind of media takes and Miauwatch's TV remuxes from the start,
+ * The disk at a glance: what each kind of media takes, Miauwatch's TV remuxes and databases from the start,
  * then the room kept for playback and the free space, with Miauwatch's limit marked, and last
  * everything else on the disk, which Miauwatch doesn't control. The bar itself is decorative: the legend says the same in words.
  */
-export function StorageUsage({ usage }: { usage: Usage }) {
+export function StorageUsage({
+  usage,
+  databases = [],
+  onDeleteBackups,
+  deletingBackups = false,
+}: {
+  usage: Usage;
+  /** The databases the server measured, listed under the bar (older servers send none). */
+  databases?: readonly StorageDatabaseView[];
+  /** Asks to delete the database backups; no button without it. */
+  onDeleteBackups?: () => void;
+  deletingBackups?: boolean;
+}) {
   const t = useT();
   const { totalBytes, segments, usedBytes, freeBytes, limitBytes, reserveBytes, chargedBytes } =
     usage;
@@ -112,20 +131,97 @@ export function StorageUsage({ usage }: { usage: Usage }) {
           </Text>
         </div>
       )}
+      {databases.length > 0 && (
+        <Databases
+          databases={databases}
+          onDeleteBackups={onDeleteBackups}
+          deletingBackups={deletingBackups}
+        />
+      )}
     </Surface>
   );
 }
 
-function LegendItem({ swatch, label, bytes }: { swatch: string; label: ReactNode; bytes: number }) {
+/** Each database's size: the bar draws them as one segment, taken out of Other data. */
+function Databases({
+  databases,
+  onDeleteBackups,
+  deletingBackups,
+}: {
+  databases: readonly StorageDatabaseView[];
+  onDeleteBackups?: () => void;
+  deletingBackups: boolean;
+}) {
+  const t = useT();
+  const total = databases.reduce((sum, database) => sum + database.bytes, 0);
+  const label = (database: StorageDatabaseView) =>
+    database.kind === 'backups'
+      ? t('storage.database.backups', { count: database.files })
+      : t(`storage.database.${database.kind}`);
+  return (
+    <div className={styles.databases}>
+      <div className={styles.header}>
+        <Heading level={3} variant="label" id="storage-databases-title">
+          {t('storage.databases')}
+        </Heading>
+        <Text variant="label" tone="secondary">
+          {formatBytes(total)}
+        </Text>
+      </div>
+      <ul className={styles.databaseList} aria-labelledby="storage-databases-title">
+        {databases.map(database => (
+          <LegendItem
+            key={database.kind}
+            label={label(database)}
+            bytes={database.bytes}
+            action={
+              database.kind === 'backups' && onDeleteBackups ? (
+                <IconButton
+                  navId={STORAGE_DELETE_BACKUPS}
+                  size="sm"
+                  label={t('storage.deleteBackups')}
+                  tooltip={t('storage.deleteBackups')}
+                  icon={<DeleteIcon />}
+                  disabled={deletingBackups}
+                  onClick={onDeleteBackups}
+                />
+              ) : undefined
+            }
+          />
+        ))}
+      </ul>
+      <div className={styles.note}>
+        <Text variant="caption" tone="secondary">
+          {t('storage.databasesNote')}
+        </Text>
+      </div>
+      {databases.some(database => database.kind === 'server') && <DatabaseTables />}
+    </div>
+  );
+}
+
+function LegendItem({
+  swatch,
+  label,
+  bytes,
+  action,
+}: {
+  swatch?: string;
+  label: ReactNode;
+  bytes: number;
+  /** A control after the size, such as a delete button. */
+  action?: ReactNode;
+}) {
   return (
     <li>
-      <span className={`${styles.legendSwatch} ${swatch}`} />
+      {swatch && <span className={`${styles.legendSwatch} ${swatch}`} />}
       <Text variant="caption" tone="secondary">
         {label}
       </Text>
       <span className={styles.legendValue}>
         <Text variant="caption">{formatBytes(bytes)}</Text>
       </span>
+      {action && <span className={styles.legendAction}>{action}</span>}
     </li>
   );
 }

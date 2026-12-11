@@ -83,6 +83,7 @@ describe('DownloadService', () => {
     mockStorageService.getLiveClaims.mockResolvedValue([]);
     mockStorageService.deleteClaims.mockResolvedValue([]);
     mockStorageService.getSpeculativeSourceIds.mockResolvedValue([]);
+    mockStorageService.findReservedStorages.mockResolvedValue([]);
 
     const service = new DownloadService(mockStorageService, configService);
     mockStorageService.withSourceLock.mockImplementation(async (_id, operation) => operation());
@@ -2728,6 +2729,24 @@ describe('DownloadService', () => {
       expect(service.client.remove).toHaveBeenCalledWith(torrent, { destroyStore: false });
       // Nothing grows it any more: it stops reserving its full size.
       expect(mockStorageService.releaseReservation).toHaveBeenCalledWith(7);
+    });
+
+    it('releases the reservation of a storage whose torrent is not loaded', async () => {
+      const { service, mockStorageService } = setupSelection();
+      const abandoned = createMockStorage({ sourceId: 9, location: '/tmp/test-downloads/old' });
+      const attached = createMockStorage({ sourceId: 7, location: '/tmp/test-downloads/pack' });
+      const playing = createMockStorage({ sourceId: 11, location: '/tmp/test-downloads/live' });
+      (
+        units(service).playback as unknown as { activeSourceCounts: Map<number, number> }
+      ).activeSourceCounts.set(11, 1);
+      mockStorageService.findReservedStorages.mockResolvedValue(
+        [abandoned, attached, playing].map(storage => ({ ...storage, contentSource: null }))
+      );
+
+      await service.sweepExpiredClaims();
+
+      // The loaded torrent (matched by its location) and the one playing keep theirs.
+      expect(mockStorageService.releaseReservation.mock.calls).toEqual([[9]]);
     });
 
     it('admits a viewer arriving while it saves the progress only once the torrent is off', async () => {

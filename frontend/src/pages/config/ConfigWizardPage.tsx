@@ -185,7 +185,9 @@ const ConfigWizardPage: FC<ConfigWizardPageProps> = ({ onDismiss, staticLogo }) 
       setServiceActions(current => ({ ...current, [service]: 'saving' }));
       let saved = false;
       try {
-        const response = await saveServiceConfig({ service, entries: getServiceEntries(service) });
+        // What was sent: an edit made while it saves stays to be saved
+        const submitted = getServiceEntries(service);
+        const response = await saveServiceConfig({ service, entries: submitted });
         if ('error' in response) {
           setServiceResults(current => ({
             ...current,
@@ -232,7 +234,7 @@ const ConfigWizardPage: FC<ConfigWizardPageProps> = ({ onDismiss, staticLogo }) 
           },
         }));
         if (response.data.success) {
-          markServiceSaved(service);
+          markServiceSaved(service, submitted);
           saved = true;
           setServiceActions(current => ({ ...current, [service]: 'saved' }));
         }
@@ -289,7 +291,8 @@ const ConfigWizardPage: FC<ConfigWizardPageProps> = ({ onDismiss, staticLogo }) 
             : t('config.saved')
           : t('config.notSavedTests'),
       });
-      if (result.data.success) servicesBeingSaved.forEach(service => markServiceSaved(service));
+      if (result.data.success)
+        servicesBeingSaved.forEach(service => markServiceSaved(service, entries));
     }
   }, [dirtyServices, getSubmittableEntries, markServiceSaved, t, updateConfig]);
 
@@ -362,7 +365,10 @@ const ConfigWizardPage: FC<ConfigWizardPageProps> = ({ onDismiss, staticLogo }) 
             onClick={handleSave}
             loading={isSaving}
             disabled={
-              !isSaving && (dirtyServices.size === 0 || Object.keys(serviceActions).length > 0)
+              !isSaving &&
+              (dirtyServices.size === 0 ||
+                // A group's save in flight; one already saved leaves the rest to save here
+                Object.values(serviceActions).some(action => action !== 'saved'))
             }
           >
             {t('config.saveConfiguration')}

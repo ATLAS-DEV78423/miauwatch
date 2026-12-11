@@ -44,6 +44,8 @@ export const api: Translation<typeof english> = {
   'api.failedToSavePlaybackProgress': 'Nepavyko išsaugoti peržiūros eigos',
   'api.failedToLoadStorage': 'Nepavyko įkelti saugyklos duomenų',
   'api.failedToFreeStorage': 'Nepavyko atlaisvinti vietos',
+  'api.failedToDeleteBackups': 'Nepavyko ištrinti atsarginių kopijų',
+  'api.failedToLoadDatabaseSpace': 'Nepavyko išmatuoti duomenų bazės',
   'api.failedToLoadProviders': 'Nepavyko įkelti teikėjų',
   'api.failedToUpdateProvider': 'Nepavyko atnaujinti teikėjo',
   'api.failedToReorderProviders': 'Nepavyko pakeisti teikėjų eilės',

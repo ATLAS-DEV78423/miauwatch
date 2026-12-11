@@ -1,11 +1,16 @@
 import type { logger } from '@logger';
 
 import type { Database } from '@database/database';
+import type { ConfigService } from '@mytypes/configuration';
 
-/** What a migration may use: the initialized database and a logger, nothing else. */
+/**
+ * What a migration may use: the initialized database, a logger and, for a migration that follows
+ * a setting, the configuration (absent in tests: use the setting's default).
+ */
 export interface MigrationContext {
   db: Database;
   logger: typeof logger;
+  config?: Pick<ConfigService, 'get'>;
 }
 
 /**

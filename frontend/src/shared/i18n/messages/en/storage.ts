@@ -10,6 +10,7 @@ export const storage = {
   'storage.category.anime': 'Anime',
   'storage.category.unknown': 'Unmatched downloads',
   'storage.category.remux': 'TV remuxes',
+  'storage.category.database': 'Databases',
   'storage.category.other': 'Other data',
   'storage.unavailable': 'Unavailable',
   'storage.sort.size': 'Size (largest first)',
@@ -96,4 +97,52 @@ export const storage = {
   'storage.aheadStop':
     'Miauwatch stops downloading in advance at {size} and keeps the rest of the space for playback.',
   'storage.checkValues': 'Check these values: {keys}.',
+  'storage.databases': 'Databases',
+  'storage.database.server': 'Server database',
+  'storage.database.backups': {
+    one: '{count} server database backup',
+    other: '{count} server database backups',
+  },
+  'storage.database.media-load': 'Download database',
+  'storage.databasesNote':
+    'The bar counts the databases as stored on the same disk as the downloads.',
+  'storage.deleteBackups': 'Delete backups',
+  'storage.deleteBackupsTitle': {
+    one: 'Delete the database backup?',
+    other: 'Delete {count} database backups?',
+  },
+  'storage.deleteBackupsDescription':
+    'This frees up {size}. Backups are copies of the server database taken before updates; the next update that changes the database makes a new one.',
+  'storage.backupsDeleted': 'Freed {size} used by database backups.',
+  'storage.deleteBackupsFailed': "Couldn't delete the backups. Try again.",
+  'storage.databaseTables': 'Server database tables',
+  'storage.databaseTablesDescription':
+    'What each table and its indexes take. Measuring takes a moment.',
+  'storage.databaseTablesLoading': 'Measuring the database…',
+  'storage.databaseTablesFailed': "Couldn't measure the database. Try again.",
+  'storage.databaseTablesRefresh': 'Measure again',
+  'storage.databaseFile':
+    'Database file {size}, of which {free} is free space left by deleted data.',
+  'storage.tableRows': { one: '{rows} row', other: '{rows} rows' },
+  'storage.tableData': 'data {size}',
+  'storage.tableIndexes': { one: '{count} index {size}', other: '{count} indexes {size}' },
+  'storage.tableUnused': '{size} unused',
+  'storage.field.DUPLICATE_DOWNLOAD_GRACE': 'Delete extra copies after',
+  'storage.duplicateGraceDescription':
+    'When a movie or episode is downloaded more than once and one copy is complete, Miauwatch keeps the complete copy played last and deletes the others once nobody has used them for this long.',
+  'storage.field.DOWNLOAD_ABANDONED_AFTER': 'Delete unwatched downloads after',
+  'storage.abandonedDescription':
+    'A download is deleted when nobody has played any of its titles, or any episode of its show, for this long. Downloads of titles on a watchlist stay.',
+  'storage.field.WATCH_ONCE_ABANDONED_HOURS': 'Delete watch-once downloads after (hours)',
+  'storage.watchOnceAbandonedDescription':
+    'A watch-once download is deleted when it is finished, or when nobody has played it for this many hours.',
+  'storage.field.SOURCE_FILES_ENGAGED': 'Torrent files for titles being watched',
+  'storage.field.SOURCE_FILES_NOT_STARTED': 'Torrent files for titles not started',
+  'storage.field.SOURCE_FILES_UNLIKELY': 'Torrent files for other titles',
+  'storage.sourceFilesDescription.SOURCE_FILES_ENGAGED':
+    'How many of the best sources keep their torrent file for movies and episodes someone played in the last 30 days and has not finished, the next episodes of the shows they watch, and what users saved to their watchlist. The others fetch theirs again when they play, which takes a few seconds.',
+  'storage.sourceFilesDescription.SOURCE_FILES_NOT_STARTED':
+    'How many of the best sources keep their torrent file for movies and episodes nobody started but someone may: those in lists, later episodes of a show someone watches, and titles left unfinished more than 30 days ago.',
+  'storage.sourceFilesDescription.SOURCE_FILES_UNLIKELY':
+    'How many of the best sources keep their torrent file for every other movie and episode, finished ones included. Set it to 0 to keep none.',
 } satisfies MessageSection;

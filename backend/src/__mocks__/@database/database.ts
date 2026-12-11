@@ -104,6 +104,10 @@ const createMockContentSourceRepository = (): jest.Mocked<ContentSourceRepositor
     isLinkedToMovie: jest.fn(() => Promise.resolve(true)),
     findByMovieId: jest.fn(() => Promise.resolve([])),
     getNextSourcesToProcess: jest.fn(() => Promise.resolve([])),
+    isAmongKeptFiles: jest.fn(() => Promise.resolve(true)),
+    findSurplusFileIds: jest.fn(() => Promise.resolve([])),
+    dropSurplusFiles: jest.fn(() => Promise.resolve(0)),
+    clearSourceFiles: jest.fn(() => Promise.resolve(0)),
     updateStats: jest.fn(() => Promise.resolve()),
   } as unknown as jest.Mocked<ContentSourceRepository>;
 };
@@ -232,6 +236,12 @@ export class Database {
   public getMovieRepository: jest.Mock;
   public getTVShowRepository: jest.Mock;
   public getProgressRepository: jest.Mock;
+  public getTitleEngagementRepository: jest.Mock;
+  public titleEngagementRepository = {
+    findTitleLevels: jest.fn(() => Promise.resolve({ engagedTitles: [], notStartedTitles: [] })),
+    findLastPlayed: jest.fn(() => Promise.resolve(new Map())),
+    findWatchlisted: jest.fn(() => Promise.resolve(new Set())),
+  };
   public getSeasonRepository: jest.Mock;
   public getMediaListRepository: jest.Mock;
   public getContentSourceRepository: jest.Mock;
@@ -259,6 +269,7 @@ export class Database {
     this.getMovieRepository = jest.fn(() => this.movieRepository);
     this.getTVShowRepository = jest.fn(() => this.tvShowRepository);
     this.getProgressRepository = jest.fn(() => this.progressRepository);
+    this.getTitleEngagementRepository = jest.fn(() => this.titleEngagementRepository);
     this.getSeasonRepository = jest.fn(() => this.seasonRepository);
     this.getMediaListRepository = jest.fn(() => this.mediaListRepository);
     this.getContentSourceRepository = jest.fn(() => this.contentSourceRepository);

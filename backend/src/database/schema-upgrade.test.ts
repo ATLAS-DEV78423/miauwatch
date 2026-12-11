@@ -12,7 +12,7 @@ import { DataSource } from 'typeorm';
 import { ENTITIES } from './entities';
 import type { SchemaMigration } from './schema-migrations';
 import { schemaMigrations } from './schema-migrations';
-import { SCHEMA_MIGRATIONS_TABLE, upgradeSchema } from './schema-upgrade';
+import { backupDatabase, SCHEMA_MIGRATIONS_TABLE, upgradeSchema } from './schema-upgrade';
 
 class AddProbe9999999999999 implements MigrationInterface {
   name = 'AddProbe9999999999999';
@@ -260,5 +260,15 @@ describe('upgradeSchema', () => {
     // Nothing pending: no new backup.
     await upgradeSchema(dataSource, dir);
     expect(backups()).toHaveLength(1);
+  });
+
+  it('keeps only the newest backup', async () => {
+    const dataSource = await open();
+    await upgradeSchema(dataSource, dir);
+    const first = path.basename(await backupDatabase(dataSource, dir, 'first'));
+    const second = path.basename(await backupDatabase(dataSource, dir, 'second'));
+
+    expect(first).not.toBe(second);
+    expect(backups()).toEqual([second]);
   });
 });

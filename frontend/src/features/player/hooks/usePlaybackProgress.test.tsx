@@ -28,7 +28,11 @@ function media(currentTime: number, duration: number, paused = false) {
   return { currentTime, duration, paused } as PlayerMedia;
 }
 
-function renderProgress(video: PlayerMedia | null, audioDelivery?: PlaybackDelivery) {
+function renderProgress(
+  video: PlayerMedia | null,
+  audioDelivery?: PlaybackDelivery,
+  streamingKey?: string
+) {
   const store = configureStore({ reducer: { noop: () => null } });
   const wrapper = ({ children }: PropsWithChildren) => (
     <Provider store={store}>{children}</Provider>
@@ -47,6 +51,7 @@ function renderProgress(video: PlayerMedia | null, audioDelivery?: PlaybackDeliv
           delivery: audioDelivery,
           audioDelivery,
           resume,
+          streamingKey,
         }),
       };
     },
@@ -78,6 +83,18 @@ describe('usePlaybackProgress', () => {
       positionSeconds: 120,
       durationSeconds: 120,
       state: 'paused',
+    });
+  });
+
+  it("names the playing session's streaming key so a completion can be told apart", () => {
+    const { result } = renderProgress(media(119, 120), undefined, 'session-key');
+    act(() => result.current.completeOnce());
+    expect(saved).toHaveBeenCalledWith({
+      playable,
+      positionSeconds: 119,
+      durationSeconds: 120,
+      state: 'completed',
+      streamingKey: 'session-key',
     });
   });
 

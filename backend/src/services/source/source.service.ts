@@ -10,10 +10,15 @@ import { ErrorWithStatus } from '@errors/error-with-status.error';
 import type { ConfigService, ServiceInstanceStatus } from '@mytypes/configuration';
 import type {
   ContentSourceRepository,
+  SourceFileQuota,
   SourceProcessingResult,
 } from '@repositories/content-source.repository';
 import type { EpisodeSourceRepository } from '@repositories/episode-source.repository';
 import type { MovieRepository } from '@repositories/movie.repository';
+import type {
+  TitleEngagementRepository,
+  TitleLevels,
+} from '@repositories/title-engagement.repository';
 import type { BackgroundJobService } from '@services/background-job/background-job.service';
 import { MIRROR_LANGUAGE } from '@services/media/mirror-language';
 import type { NotificationService } from '@services/notifications/notification.service';
@@ -36,12 +41,15 @@ import {
 import type { ProviderLanguageStatsService, SearchPlan } from './provider-language-stats.service';
 import { type ReleaseLanguageService, storedReleaseName } from './release-language.service';
 import type { SearchTitlesService } from './search-titles.service';
+import { sourceFileCounts } from './source.configuration';
 import type { SourceAvailabilityService } from './source-availability.service';
 import type { SourceMetadataFileService } from './source-metadata-file.service';
 import { effectiveTransportOf, isHttpSource, knowsFiles, sourceAllowed } from './source-transport';
 
 /** How long a source whose file list could not be fetched waits before another try. */
 const UNRESOLVED_RETRY_MS = 60 * 60_000;
+/** How long title levels (who watches what) are reused before being read again. */
+const TITLE_LEVELS_TTL_MS = 10 * 60_000;
 /**
  * Below this many seeders (or with unknown release languages), an episode's stored matches don't
  * stop another search.
@@ -156,6 +164,8 @@ export interface SourceServiceOptions {
   backgroundJobs: BackgroundJobService;
   notifications: NotificationService;
   availability: SourceAvailabilityService;
+  /** media-load's downloads, whose sources keep their torrent files when files are pruned. */
+  storage?: { getInventory(): Promise<{ items: Array<{ sourceId: number }> }> };
   /** The title's names in the server's other languages; searches use the mirror's title alone without it. */
   searchTitles?: Pick<SearchTitlesService, 'titlesFor'>;
   /** Estimates release languages; without it, sources are stored without estimates. */
@@ -193,12 +203,16 @@ export class SourceService {
   private readonly sourcesClient: SourcesClientService;
   private readonly magnetService: SourceMetadataFileService;
   private readonly config: ConfigService;
+  private readonly titleEngagement: TitleEngagementRepository;
+  /** Title levels, read again after `TITLE_LEVELS_TTL_MS`: every queued source asks for them. */
+  private titleLevels: { at: number; levels: Promise<TitleLevels> } | null = null;
   private readonly backgroundJobs: BackgroundJobService;
   private readonly notifications: NotificationService;
   private readonly availability: SourceAvailabilityService;
   private readonly searchTitles?: Pick<SearchTitlesService, 'titlesFor'>;
   private readonly releaseLanguages?: ReleaseLanguageService;
   private readonly providerStats?: ProviderLanguageStatsService;
+  private readonly storage?: SourceServiceOptions['storage'];
 
   constructor({
     db,
@@ -212,7 +226,9 @@ export class SourceService {
     searchTitles,
     releaseLanguages,
     providerStats,
+    storage,
   }: SourceServiceOptions) {
+    this.storage = storage;
     this.peers = peers;
     this.sourcesClient = sourcesClient;
     this.magnetService = magnetService;
@@ -225,6 +241,7 @@ export class SourceService {
     this.providerStats = providerStats;
     this.movieRepository = db.getMovieRepository();
     this.contentSourceRepository = db.getContentSourceRepository();
+    this.titleEngagement = db.getTitleEngagementRepository();
     this.episodeSourceRepository = db.getEpisodeSourceRepository();
     config.registerService('SOURCE', this);
   }
@@ -1063,11 +1080,28 @@ export class SourceService {
     return { estimated, lastId: sources.at(-1)?.id ?? null };
   }
 
+  /**
+   * How many sources of each movie or episode keep their torrent file: the configured count of
+   * the title's level (see `TitleEngagementRepository`).
+   */
+  private async fileQuota(): Promise<SourceFileQuota> {
+    const now = Date.now();
+    if (!this.titleLevels || now - this.titleLevels.at > TITLE_LEVELS_TTL_MS) {
+      const levels = this.titleEngagement.findTitleLevels(now);
+      this.titleLevels = { at: now, levels };
+      levels.catch(() => {
+        if (this.titleLevels?.levels === levels) this.titleLevels = null;
+      });
+    }
+    return { ...sourceFileCounts(this.config), ...(await this.titleLevels.levels) };
+  }
+
   public async seedSourceMetadataJobs(): Promise<void> {
     // Torrent metadata fetches are torrent traffic: http-only seeds none.
     if (this.effectiveTransport() === 'http') return;
     const sources = await this.contentSourceRepository.getNextSourcesToProcess(
-      Math.max(2, this.magnetService.getAvailableConcurrency())
+      Math.max(2, this.magnetService.getAvailableConcurrency()),
+      await this.fileQuota()
     );
     await this.backgroundJobs.enqueueBulk(
       sources.map(source => ({
@@ -1091,6 +1125,34 @@ export class SourceService {
         options: { priority: 20 },
       }))
     );
+  }
+
+  /**
+   * A queued metadata job: fetch the source's torrent file only when the source is one that
+   * keeps it. Every found source is queued, and the others' files would be dropped again.
+   */
+  public async processQueuedSourceMetadata(sourceId: number): Promise<void> {
+    if (!(await this.contentSourceRepository.isAmongKeptFiles(sourceId, await this.fileQuota())))
+      return;
+    await this.processSourceMetadata(sourceId);
+  }
+
+  /**
+   * Drop the torrent files of the sources that do not keep one (see `fileQuota`).
+   * Returns how many were dropped.
+   */
+  public async pruneSourceFiles(): Promise<number> {
+    // Media-load's downloads keep their files; when it can't answer, the prune fails and drops
+    // nothing. Without media-load (no `storage`), no source is protected as downloaded.
+    const stored = this.storage
+      ? (await this.storage.getInventory()).items.map(item => item.sourceId)
+      : [];
+    const cleared = await this.contentSourceRepository.dropSurplusFiles(
+      await this.fileQuota(),
+      stored
+    );
+    if (cleared) logger.info('SourceService', `Dropped ${cleared} surplus torrent files`);
+    return cleared;
   }
 
   public async processSourceMetadata(sourceId: number): Promise<void> {

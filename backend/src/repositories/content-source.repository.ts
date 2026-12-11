@@ -5,7 +5,50 @@ import type { Database } from '@database/database';
 import { ContentSource, QUALITIES } from '@entities/content-source.entity';
 import { MovieSource } from '@entities/movie-source.entity';
 import { calculateStreamingScore } from '@utils/streaming-score.util';
-import { isTorrentFile } from '@utils/torrent-file.util';
+import { isTorrentFile, magnetForTorrentFile } from '@utils/torrent-file.util';
+
+/** Sources whose torrent file is dropped per write: each file is read and parsed first. */
+const CLEAR_BATCH = 200;
+
+/**
+ * How many sources keep their torrent file, by how likely the title is to be watched: titles
+ * someone is watching, titles nobody started but someone may (in a list, upcoming episodes) and
+ * every other title. Titles are keyed `m:<movieId>` or `e:<episodeId>`.
+ */
+export interface SourceFileQuota {
+  engaged: number;
+  notStarted: number;
+  unlikely: number;
+  engagedTitles: readonly string[];
+  notStartedTitles: readonly string[];
+}
+
+/** The same number of files for every title. */
+export const flatFileQuota = (files: number): SourceFileQuota => ({
+  engaged: files,
+  notStarted: files,
+  unlikely: files,
+  engagedTitles: [],
+  notStartedTitles: [],
+});
+
+/**
+ * SQL for the number of files a title keeps under a quota, given its kind (`'m'` or `'e'`) and
+ * id columns; bind `quotaParams(quota)` in its place. SQLite indexes each `IN (SELECT …)` list once.
+ */
+const filesForTitle = (kind: string, title: string) => `(CASE
+    WHEN ${kind} || ':' || ${title} IN (SELECT value FROM json_each(?)) THEN ?
+    WHEN ${kind} || ':' || ${title} IN (SELECT value FROM json_each(?)) THEN ?
+    ELSE ?
+  END)`;
+
+const quotaParams = (quota: SourceFileQuota) => [
+  JSON.stringify(quota.engagedTitles),
+  quota.engaged,
+  JSON.stringify(quota.notStartedTitles),
+  quota.notStarted,
+  quota.unlikely,
+];
 
 const THREED_QUALITY_INDEX = QUALITIES.indexOf('3D');
 
@@ -48,6 +91,37 @@ const SCORE_FIELDS: Array<keyof ContentSource> = [
 ];
 
 export type ContentSourceInput = Partial<ContentSource> & Pick<ContentSource, 'hash'>;
+
+/**
+ * Every source of every title, one row per title it belongs to: `kind` 'm' (movie) or 'e'
+ * (episode) and the title's id. An episode lists a source once, whatever files it matched.
+ */
+const TITLE_LINKS = `
+  SELECT 'm' AS kind, ms.movieId AS title, ms.sourceId AS id FROM movie_source ms
+  UNION
+  SELECT 'e', es.episodeId, es.sourceId FROM episode_source es`;
+
+/**
+ * Each source's place among its title's sources, best streaming score first. Sources judged to
+ * hold no video take no place, so the next one moves up.
+ */
+/** Sources background processing never fetches a torrent file for: 3D, or of unknown quality. */
+const notFetched = (alias: string) =>
+  `(${alias}.quality IS NULL OR ${alias}.quality = ${THREED_QUALITY_INDEX})`;
+
+/**
+ * The order a title's sources keep their torrent file in: the ones never fetched last (ahead,
+ * they would take the title's places and leave it with no file), then by score.
+ */
+const KEEP_ORDER = `${notFetched('cs')} ASC, cs.streamingScore DESC, cs.id ASC`;
+
+const TITLE_RANKS = `
+  SELECT l.id, l.kind, l.title, ROW_NUMBER() OVER (
+    PARTITION BY l.kind, l.title ORDER BY ${KEEP_ORDER}
+  ) AS title_rank
+  FROM (${TITLE_LINKS}) l
+  JOIN content_source cs ON cs.id = l.id
+  WHERE cs.hasVideo IS NOT 0`;
 
 export class ContentSourceRepository {
   private readonly repository: Repository<ContentSource>;
@@ -287,6 +361,128 @@ export class ContentSourceRepository {
   }
 
   /**
+   * Whether a source is among the best of a movie or episode it belongs to, as many as the
+   * title's level keeps under `quota`: the sources that keep their torrent file. A source judged
+   * to hold no video, or that belongs to no title, is not.
+   */
+  async isAmongKeptFiles(
+    sourceId: number,
+    quota: SourceFileQuota,
+    repository: Pick<Repository<ContentSource>, 'query'> = this.repository
+  ): Promise<boolean> {
+    const rows: unknown[] = await repository.query(
+      `
+WITH mine AS (
+  SELECT id, streamingScore AS score, ${notFetched('content_source')} AS late
+  FROM content_source WHERE id = ? AND hasVideo IS NOT 0
+),
+titles AS (
+  SELECT 'm' AS kind, movieId AS title FROM movie_source WHERE sourceId = ?
+  UNION
+  SELECT 'e', episodeId FROM episode_source WHERE sourceId = ?
+)
+SELECT 1 FROM titles t, mine m
+WHERE (
+  SELECT COUNT(*)
+  FROM content_source cs
+  WHERE cs.id IN (
+      SELECT ms.sourceId FROM movie_source ms WHERE t.kind = 'm' AND ms.movieId = t.title
+      UNION
+      SELECT es.sourceId FROM episode_source es WHERE t.kind = 'e' AND es.episodeId = t.title
+    )
+    AND cs.hasVideo IS NOT 0
+    AND (
+      ${notFetched('cs')} < m.late
+      OR (${notFetched('cs')} = m.late AND (
+        cs.streamingScore > m.score OR (cs.streamingScore = m.score AND cs.id < m.id)
+      ))
+    )
+) < ${filesForTitle('t.kind', 't.title')}
+LIMIT 1`,
+      [sourceId, sourceId, sourceId, ...quotaParams(quota)]
+    );
+    return rows.length > 0;
+  }
+
+  /**
+   * The sources whose stored torrent file is surplus: not among the best of any movie or episode
+   * they belong to, as many as its level keeps under `quota` (which covers sources judged to hold no video and sources of
+   * no title). Sources that played well keep theirs, and so do the `stored` ones: media-load's
+   * downloads, which only it knows of.
+   */
+  async findSurplusFileIds(quota: SourceFileQuota, stored: number[] = []): Promise<number[]> {
+    const rows: Array<{ id: number }> = await this.repository.query(
+      `
+WITH kept AS (
+  SELECT id FROM (${TITLE_RANKS}) WHERE title_rank <= ${filesForTitle('kind', 'title')}
+)
+SELECT cs.id FROM content_source cs
+WHERE cs.file IS NOT NULL
+  AND cs.pd IS NULL
+  AND cs.id NOT IN (SELECT id FROM kept)
+ORDER BY cs.id`,
+      quotaParams(quota)
+    );
+    const downloaded = new Set(stored);
+    return rows.map(row => row.id).filter(id => !downloaded.has(id));
+  }
+
+  /**
+   * Drop every surplus torrent file (see `findSurplusFileIds`), a batch per write. Returns how
+   * many were dropped.
+   */
+  async dropSurplusFiles(quota: SourceFileQuota, stored: number[] = []): Promise<number> {
+    const surplus = await this.findSurplusFileIds(quota, stored);
+    let cleared = 0;
+    for (let at = 0; at < surplus.length; at += CLEAR_BATCH) {
+      cleared += await this.clearSourceFiles(surplus.slice(at, at + CLEAR_BATCH), quota);
+    }
+    return cleared;
+  }
+
+  /**
+   * Drop the torrent files of `sourceIds`, giving each source a magnet link (with the file's
+   * trackers) to fetch it by again: storing the file cleared the link. A source that played well
+   * since it was picked keeps its file, and so, with `quota`, does one that became one of its
+   * title's kept sources since (another lost its place): both are checked in the write itself.
+   * Returns how many dropped.
+   */
+  async clearSourceFiles(sourceIds: number[], quota?: SourceFileQuota): Promise<number> {
+    if (!sourceIds.length) return 0;
+    const sources = await this.repository.find({
+      select: ['id', 'hash', 'magnetLink', 'file'],
+      where: { id: In(sourceIds) },
+    });
+    const cleared = await Promise.all(
+      sources
+        .filter(source => source.file)
+        .map(async source => ({
+          id: source.id,
+          magnetLink: source.magnetLink || (await magnetForTorrentFile(source.hash, source.file!)),
+        }))
+    );
+    if (!cleared.length) return 0;
+    return this.db.transaction(async manager => {
+      const repository = manager.getRepository(ContentSource);
+      let dropped = 0;
+      for (const { id, magnetLink } of cleared) {
+        const [protectedSource] = await repository.query(
+          'SELECT 1 FROM content_source WHERE id = ? AND pd IS NOT NULL',
+          [id]
+        );
+        if (protectedSource) continue;
+        if (quota && (await this.isAmongKeptFiles(id, quota, repository))) continue;
+        // The magnet link goes first: a source with neither could not be fetched again.
+        await repository.update(id, { magnetLink });
+        // The column's transformer writes nothing for an empty file: clear it directly.
+        await repository.query('UPDATE content_source SET file = NULL WHERE id = ?', [id]);
+        dropped++;
+      }
+      return dropped;
+    });
+  }
+
+  /**
    * Store fresh seed/peer counts and the streaming score they produce. The score is computed
    * from the row as stored inside the transaction, so provider metadata refreshed since the
    * caller read the source is not overwritten with a stale score.
@@ -339,13 +535,23 @@ export class ContentSourceRepository {
    * Get next batch of sources that need link processing
    */
   async getNextSourcesToProcess(
-    batchSize = 50,
+    batchSize: number,
+    quota: SourceFileQuota,
     minBrPerGb = 20,
     minBcWcRatio = 1.0
   ): Promise<SourceProcessingResult[]> {
     const rawRows: SourceToProcessMetadata[] = await this.repository.query(
       `
 WITH params(min_broadcasters_per_gb , min_bc_wc_ratio) AS (VALUES (?, ?)),
+-- Only the sources that keep a torrent file are worth fetching one for.
+kept_rank AS (
+  SELECT ms.movieId, ms.sourceId, ROW_NUMBER() OVER (
+    PARTITION BY ms.movieId ORDER BY ${KEEP_ORDER}
+  ) AS score_rank
+  FROM movie_source ms
+  JOIN content_source cs ON cs.id = ms.sourceId
+  WHERE cs.hasVideo IS NOT 0
+),
 movie_progress AS (
   SELECT
     ms.movieId,
@@ -392,6 +598,7 @@ ranked AS (
   FROM content_source cs
   JOIN movie_source ms ON ms.sourceId = cs.id
   JOIN movie_progress mp ON mp.movieId = ms.movieId
+  JOIN kept_rank kr ON kr.movieId = ms.movieId AND kr.sourceId = cs.id AND kr.score_rank <= ${filesForTitle("'m'", 'ms.movieId')}
   WHERE cs.file IS NULL
     -- An http source has no torrent file to fetch: it would hold its place in every batch.
     AND cs.transport = 'torrent'
@@ -416,7 +623,7 @@ ORDER BY
   is_playable       DESC
 LIMIT ?
 `,
-      [minBrPerGb, minBcWcRatio, batchSize]
+      [minBrPerGb, minBcWcRatio, ...quotaParams(quota), batchSize]
     );
 
     /* === 2. Hydrate entities (runs all transformers) ============== */

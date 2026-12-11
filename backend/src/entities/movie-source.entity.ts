@@ -18,6 +18,7 @@ import { Movie } from './movie.entity';
 @Entity()
 @Unique(['movieId', 'sourceId'])
 @Index(['movieId'])
+@Index('IDX_movie_source_sourceId', ['sourceId'])
 export class MovieSource {
   @PrimaryGeneratedColumn()
   id: number;

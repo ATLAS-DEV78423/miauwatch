@@ -21,4 +21,11 @@ export const changeParseTorrentHash = (newHash: string) => {
   hash = newHash;
 };
 
+export const toMagnetURI = jest
+  .fn()
+  .mockImplementation(
+    ({ infoHash, announce = [] }: { infoHash: string; announce?: string[] }) =>
+      `magnet:?xt=urn:btih:${infoHash}${announce.map(url => `&tr=${encodeURIComponent(url)}`).join('')}`
+  );
+
 export default mockParseTorrent;

@@ -179,6 +179,7 @@ function PlayerScreen({
     delivery: session?.delivery,
     audioDelivery,
     resume,
+    streamingKey: session?.streamingKey,
   });
   source.handlers.current = {
     onRequestStart: progress.resetForRequest,

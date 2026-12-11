@@ -17,7 +17,7 @@ Add optional antivirus scanning to watch-once downloads only. Before playback, s
 
 1. Scope: watch-once downloads only; all other behavior unchanged.
 2. Scanner failure: fail closed and try another source.
-3. Deployment: a `clamav/clamav` service under an opt-in `av` compose profile; watch-once requires it to be running.
+3. Deployment: a ClamAV service in the opt-in `docker-compose.av.yml` overlay, added through `COMPOSE_FILE`; without it, watch-once relies on its extension and ffprobe checks.
 4. Rejections delete the file and fall back; infrastructure failures do not delete.
 5. No new npm dependency — a small service using `node:net` and the existing decrypted loopback stream.
 
@@ -37,7 +37,7 @@ flowchart TD
 
 ### Components
 
-- `docker-compose.yml`: add a `clamav` service under `profiles: [av]`, exposing clamd on the internal network. Document setting `COMPOSE_PROFILES=av` in `.env` when enabling watch-once.
+- `docker-compose.av.yml`: a `clamav` service exposing clamd on the internal network, which points the backend's `CLAMAV_HOST` at it. Enable it with `COMPOSE_FILE=docker-compose.yml:docker-compose.av.yml` in `.env`.
 - Backend config: `CLAMAV_HOST` (default `clamav`), `CLAMAV_PORT` (default `3310`), `CLAMAV_SCAN_TIMEOUT_MS` (default `120000`) following the existing configuration service pattern.
 - `ClamAvService`: opens `openSourceInput(mediaLoad, target, true)` and streams the returned loopback URL into a TCP `zINSTREAM\0` session, chunked with 4-byte big-endian lengths, terminated by a zero-length chunk. Response is read to a NUL byte. No plaintext file is written to disk and no new dependency is added.
 - `WatchOnceService`: run the scan after the ffprobe check in `verify`. `FOUND` throws `WatchOnceRejectedError`; outage or timeout throws a distinct infrastructure error.
@@ -56,7 +56,7 @@ flowchart TD
 - Tests that the existing decrypted loopback URL is used and closed, and that no plaintext file is written.
 - WatchOnceService tests: FOUND rejects, infrastructure error does not reject.
 - PlaybackSessionService tests: infrastructure error avoids the source without releasing; FOUND releases and retries.
-- Integration check that the `av` profile starts the scanner and the backend reaches it; document the command for manual verification.
+- Integration check that the `docker-compose.av.yml` overlay starts the scanner and the backend reaches it; document the command for manual verification.
 
 ## Out of scope
 

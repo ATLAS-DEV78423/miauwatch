@@ -51,7 +51,7 @@ export function StorageSettings({ form, capacityBytes }: StorageSettingsProps) {
   const t = useT();
   const titleId = useId();
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  const { limitBytes, reserveBytes } = form.draft;
+  const { formLimitBytes: limitBytes, reserveBytes } = form.draft;
   const byKey = (keys: readonly string[]) => form.entries.filter(entry => keys.includes(entry.key));
 
   const field = (entry: ConfigEntryView) => (

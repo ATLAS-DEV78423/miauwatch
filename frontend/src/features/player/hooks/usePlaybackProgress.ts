@@ -50,6 +50,11 @@ interface PlaybackProgressOptions {
   /** Set while audio is converted: it resumes itself, so the element is not seeked here. */
   audioDelivery: PlaybackDelivery | undefined;
   resume: ResumePoint;
+  /**
+   * The playing session's streaming key, sent with its progress: progress is per title, so the
+   * server needs it to tell which session finished a watch-once title.
+   */
+  streamingKey: string | undefined;
 }
 
 /**
@@ -64,10 +69,13 @@ export function usePlaybackProgress({
   delivery,
   audioDelivery,
   resume: { resume, hasProgress, resumeApplied },
+  streamingKey,
 }: PlaybackProgressOptions) {
   const dispatch = useDispatch<AppDispatch>();
   const deliveryRef = useRef(delivery);
   deliveryRef.current = delivery;
+  const streamingKeyRef = useRef(streamingKey);
+  streamingKeyRef.current = streamingKey;
   const latestProgress = useRef<{
     positionSeconds: number;
     durationSeconds: number;
@@ -101,6 +109,7 @@ export function usePlaybackProgress({
         playable,
         ...snapshot,
         state,
+        ...(streamingKeyRef.current ? { streamingKey: streamingKeyRef.current } : {}),
       };
       void dispatch(saveProgressWithRealtime(update));
     },

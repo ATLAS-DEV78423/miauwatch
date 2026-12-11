@@ -1,18 +1,23 @@
 import { logger } from '@logger';
 
+import type { PlaybackGrant } from '@entities/playback-grant.entity';
 import {
   type PlaybackGrantRepository,
   WATCH_ONCE_SWEEP_BATCH,
 } from '@repositories/playback-grant.repository';
 import type { ProgressRepository } from '@repositories/progress.repository';
 
-import type { WatchOnceService } from './watch-once.service';
+import type { WatchOnceReleaseResult, WatchOnceService } from './watch-once.service';
 
 export interface WatchOnceCleanupOptions {
   grants: Pick<PlaybackGrantRepository, 'deleteByIds' | 'findAllForSource' | 'findWatchOnceGrants'>;
   progress: Pick<ProgressRepository, 'findByKey'>;
-  watchOnce: Pick<WatchOnceService, 'hasInFlight' | 'hasSiblingVideoFiles' | 'release'>;
-  abandonedHours: number;
+  watchOnce: Pick<
+    WatchOnceService,
+    'hasSiblingVideoFiles' | 'isStored' | 'release' | 'retryReleases'
+  >;
+  /** Read on every sweep, so a saved setting applies without a restart. */
+  abandonedHours: number | (() => number);
   now?: () => Date;
 }
 
@@ -21,27 +26,28 @@ export class WatchOnceCleanupService {
   private readonly grants: WatchOnceCleanupOptions['grants'];
   private readonly progress: WatchOnceCleanupOptions['progress'];
   private readonly watchOnce: WatchOnceCleanupOptions['watchOnce'];
-  private readonly abandonedMs: number;
+  private readonly abandonedHours: () => number;
   private readonly now: () => Date;
 
   constructor(options: WatchOnceCleanupOptions) {
     this.grants = options.grants;
     this.progress = options.progress;
     this.watchOnce = options.watchOnce;
-    this.abandonedMs = options.abandonedHours * 3_600_000;
+    const { abandonedHours } = options;
+    this.abandonedHours =
+      typeof abandonedHours === 'function' ? abandonedHours : () => abandonedHours;
     this.now = options.now ?? (() => new Date());
   }
 
   async cleanup(): Promise<void> {
-    const now = this.now();
-    const cutoff = new Date(now.getTime() - this.abandonedMs);
+    await this.watchOnce.retryReleases();
     let afterId = 0;
     for (;;) {
       const batch = await this.grants.findWatchOnceGrants(afterId, WATCH_ONCE_SWEEP_BATCH);
       const sourceIds = [...new Set(batch.map(grant => grant.sourceId))];
       for (const sourceId of sourceIds) {
         try {
-          await this.cleanupSource(sourceId, now, cutoff);
+          await this.reclaimSource(sourceId);
         } catch (error) {
           logger.warn('WatchOnceCleanup', `Cleanup of source ${sourceId} failed`, error);
         }
@@ -51,55 +57,56 @@ export class WatchOnceCleanupService {
     }
   }
 
-  private async cleanupSource(sourceId: number, now: Date, cutoff: Date): Promise<void> {
-    // The claim before verification has no grant yet; deleting now would pull a new file away.
-    if (this.watchOnce.hasInFlight(sourceId)) return;
-    const sourceGrants = await this.grants.findAllForSource(sourceId);
-    const watchOnceGrants = sourceGrants.filter(grant => grant.watchOnce);
-    // A season pack feeds several playable keys from one file; deleting it loses unplayed ones.
-    if (watchOnceGrants.some(grant => grant.matchKind === 'combined')) return;
-
-    const holders = await Promise.all(
-      sourceGrants.map(async grant => ({
-        grant,
-        progress: await this.progress.findByKey(grant.userId, grant.playableKey),
-      }))
-    );
-    // Only the grant that predates the completed progress is a marker. A new session on a title
-    // whose progress still says `completed` is a live holder, not a pending deletion.
-    if (holders.some(({ grant, progress }) => grant.expiresAt > now && !isMarker(grant, progress)))
-      return;
-
-    const pending = holders.some(({ grant, progress }) => isMarker(grant, progress));
-    const latestGrantAt = maxDate(sourceGrants.map(grant => grant.createdAt));
-    const latestProgressAt = maxDate(holders.map(({ progress }) => progress?.updatedAt));
-    const abandoned =
-      latestGrantAt !== null &&
-      latestGrantAt < cutoff &&
-      (latestProgressAt === null || latestProgressAt < cutoff);
-    if (!pending && !abandoned) return;
-    if (await this.watchOnce.hasSiblingVideoFiles(sourceId)) return;
-
-    const outcome = await this.watchOnce.release(sourceId);
-    // Keep grants on active playback or cleanup failure so a later sweep can retry.
-    if (outcome.status !== 'removed' && outcome.status !== 'not_found') return;
-    // A session may have created its grant while release was running; that file is gone now,
-    // but its grant must survive so its own completion can account for it.
-    const knownIds = new Set(sourceGrants.map(grant => grant.id));
-    const current = await this.grants.findAllForSource(sourceId);
-    if (current.some(grant => !knownIds.has(grant.id) && grant.expiresAt > now)) return;
-    await this.grants.deleteByIds(sourceGrants.map(grant => grant.id));
+  /**
+   * Remove a watch-once source once a session finished it (its grant is `completedAt`) or
+   * everyone walked away, and nobody else holds it. The decision is made again on every removal
+   * attempt and media-load refuses the removal if an admission claimed the source after it, so a
+   * playback that starts meanwhile keeps its file. Grants are deleted only once the file is gone.
+   */
+  async reclaimSource(sourceId: number): Promise<WatchOnceReleaseResult> {
+    let decided: PlaybackGrant[] = [];
+    const outcome = await this.watchOnce.release(sourceId, async () => {
+      decided = [];
+      const now = this.now();
+      const sourceGrants = await this.grants.findAllForSource(sourceId);
+      // A season pack feeds several playable keys from one file; deleting it loses unplayed ones.
+      if (sourceGrants.some(grant => grant.watchOnce && grant.matchKind === 'combined'))
+        return false;
+      // Storage is global: any live grant holds the file, including one from a viewer without
+      // watch-once, except a session that already finished its title.
+      if (sourceGrants.some(grant => grant.expiresAt > now && !grant.completedAt)) return false;
+      const pending = sourceGrants.some(grant => grant.watchOnce && grant.completedAt);
+      if (!pending && !(await this.abandoned(sourceGrants, now))) return false;
+      // Asking for the files of a source no longer stored would store it again (to fetch its
+      // metadata). Gone, the removal finds nothing and the grants go; created since, the removal
+      // is refused for it.
+      if (
+        (await this.watchOnce.isStored(sourceId)) &&
+        (await this.watchOnce.hasSiblingVideoFiles(sourceId))
+      )
+        return false;
+      decided = sourceGrants;
+      return true;
+    });
+    // Keep grants on a held source, active playback or cleanup failure so a later sweep retries.
+    // A grant created after the decision is not among them: its session keeps it.
+    if (outcome.status === 'removed' || outcome.status === 'not_found')
+      await this.grants.deleteByIds(decided.map(grant => grant.id));
+    return outcome;
   }
-}
 
-/** A marker is the watch-once grant whose completion wrote the current progress row. */
-function isMarker(
-  grant: { watchOnce: boolean; createdAt: Date },
-  progress: { state: string; updatedAt: Date } | null | undefined
-): boolean {
-  return (
-    grant.watchOnce && progress?.state === 'completed' && grant.createdAt <= progress.updatedAt
-  );
+  /** Nobody started or reported progress on this source within the abandoned window. */
+  private async abandoned(sourceGrants: PlaybackGrant[], now: Date): Promise<boolean> {
+    if (!sourceGrants.some(grant => grant.watchOnce)) return false;
+    const cutoff = new Date(now.getTime() - this.abandonedHours() * 3_600_000);
+    const latestGrantAt = maxDate(sourceGrants.map(grant => grant.createdAt));
+    if (latestGrantAt === null || latestGrantAt >= cutoff) return false;
+    const progress = await Promise.all(
+      sourceGrants.map(grant => this.progress.findByKey(grant.userId, grant.playableKey))
+    );
+    const latestProgressAt = maxDate(progress.map(entry => entry?.updatedAt));
+    return latestProgressAt === null || latestProgressAt < cutoff;
+  }
 }
 
 /** Latest non-null date, or null when there is none. */

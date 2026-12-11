@@ -2,6 +2,7 @@ import type { Repository } from 'typeorm';
 
 import type { Database } from '@database/database';
 import { PlaybackGrant } from '@entities/playback-grant.entity';
+import { sqliteTime } from '@utils/sqlite-time.util';
 
 /** Same batch size in the repository query and the sweep loop. */
 export const WATCH_ONCE_SWEEP_BATCH = 500;
@@ -9,7 +10,7 @@ export const WATCH_ONCE_SWEEP_BATCH = 500;
 export class PlaybackGrantRepository {
   private readonly repository: Repository<PlaybackGrant>;
 
-  constructor(db: Database) {
+  constructor(private readonly db: Database) {
     this.repository = db.getRepository(PlaybackGrant);
   }
 
@@ -20,7 +21,9 @@ export class PlaybackGrantRepository {
         'expiresAt' | 'keyHash' | 'playableKey' | 'playableKind' | 'sourceId' | 'userId'
       >
   ): Promise<PlaybackGrant> {
-    return this.repository.save(this.repository.create(grant));
+    // Set here, not by the column default, which keeps whole seconds: grants created within the
+    // same second still order by creation.
+    return this.repository.save(this.repository.create({ createdAt: new Date(), ...grant }));
   }
 
   async findActiveByHash(keyHash: string, now = new Date()): Promise<PlaybackGrant | null> {
@@ -31,41 +34,23 @@ export class PlaybackGrantRepository {
       .getOne();
   }
 
-  /** The newest still-valid watch-once grant for a playable, used to release storage on completion. */
-  async findWatchOnceForCompletion(
-    userId: string,
-    playableKind: PlaybackGrant['playableKind'],
-    playableKey: string,
-    now: Date
-  ): Promise<PlaybackGrant | null> {
-    return this.repository
-      .createQueryBuilder('grant')
-      .where('grant.userId = :userId', { userId })
-      .andWhere('grant.playableKind = :playableKind', { playableKind })
-      .andWhere('grant.playableKey = :playableKey', { playableKey })
-      .andWhere('grant.watchOnce = :watchOnce', { watchOnce: true })
-      .andWhere('grant.expiresAt > :now', { now })
-      .orderBy('grant.createdAt', 'DESC')
-      .addOrderBy('grant.id', 'DESC')
-      .getOne();
+  /** The grant a streaming key was issued with, expired or not: a viewer may finish late. */
+  async findByHash(keyHash: string): Promise<PlaybackGrant | null> {
+    return this.repository.findOneBy({ keyHash });
   }
 
-  /** Active grants of a user for a playable on one source, so stale grants on other files survive. */
-  async findActiveForCompletion(
-    userId: string,
-    playableKind: PlaybackGrant['playableKind'],
-    playableKey: string,
-    sourceId: number,
-    now: Date
-  ): Promise<PlaybackGrant[]> {
-    return this.repository
-      .createQueryBuilder('grant')
-      .where('grant.userId = :userId', { userId })
-      .andWhere('grant.playableKind = :playableKind', { playableKind })
-      .andWhere('grant.playableKey = :playableKey', { playableKey })
-      .andWhere('grant.sourceId = :sourceId', { sourceId })
-      .andWhere('grant.expiresAt > :now', { now })
-      .getMany();
+  /** Record that this grant's session finished its title; an earlier time is kept. */
+  async markCompleted(id: number, completedAt: Date): Promise<void> {
+    // In the write lane: a query-builder write would otherwise land inside another's transaction.
+    await this.db.write(() =>
+      this.repository
+        .createQueryBuilder()
+        .update(PlaybackGrant)
+        .set({ completedAt })
+        .where('id = :id', { id })
+        .andWhere('completedAt IS NULL')
+        .execute()
+    );
   }
 
   /** All grants for a source, regardless of watch-once flag or expiry: storage is shared. */
@@ -74,6 +59,16 @@ export class PlaybackGrantRepository {
       .createQueryBuilder('grant')
       .where('grant.sourceId = :sourceId', { sourceId })
       .getMany();
+  }
+
+  /** When each source was last granted for playback, as epoch ms; sources never granted are left out. */
+  async findLatestBySource(sourceIds: number[]): Promise<Map<number, number>> {
+    const rows: Array<{ sourceId: number; at: string }> = await this.repository.query(
+      `SELECT sourceId, MAX(createdAt) AS at FROM playback_grant
+       WHERE sourceId IN (SELECT value FROM json_each(?)) GROUP BY sourceId`,
+      [JSON.stringify(sourceIds)]
+    );
+    return new Map(rows.map(({ sourceId, at }) => [sourceId, sqliteTime(at)]));
   }
 
   /** Watch-once grants, including expired ones, in id order so the sweep can page through them. */

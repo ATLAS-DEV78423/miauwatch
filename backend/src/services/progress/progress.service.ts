@@ -1,15 +1,19 @@
 import { logger } from '@logger';
 
 import type { Database } from '@database/database';
-import type { PlaybackGrant } from '@entities/playback-grant.entity';
 import type { Progress } from '@entities/progress.entity';
 import { playableKey } from '@mytypes/playable.types';
-import type { ProgressEntry, ProgressUpdateRequest } from '@mytypes/progress.types';
+import type {
+  PlaybackProgressState,
+  ProgressEntry,
+  ProgressUpdateRequest,
+} from '@mytypes/progress.types';
 import type { PlaybackGrantRepository } from '@repositories/playback-grant.repository';
 import type { ProgressRepository } from '@repositories/progress.repository';
 import type { ListClientService } from '@services/list/list-client.service';
 import type { EpisodeNumberingService } from '@services/media/episode-numbering.service';
-import type { WatchOnceService } from '@services/playback/watch-once.service';
+import type { WatchOnceCleanupService } from '@services/playback/watch-once-cleanup.service';
+import { hashToken } from '@utils/token-hash.util';
 
 import { mergeProgress } from './progress.merge';
 
@@ -26,14 +30,8 @@ export class ProgressService {
     /** Trakt speaks TMDB's episode numbers; anime the catalog renumbers are translated. */
     private readonly numbering?: EpisodeNumberingService,
     /** Optional: absent means watch-once is off and no grant lookup happens. */
-    private readonly grants?: Pick<
-      PlaybackGrantRepository,
-      'deleteByIds' | 'findActiveForCompletion' | 'findAllForSource' | 'findWatchOnceForCompletion'
-    >,
-    private readonly watchOnce?: Pick<
-      WatchOnceService,
-      'hasInFlight' | 'hasSiblingVideoFiles' | 'release'
-    >
+    private readonly grants?: Pick<PlaybackGrantRepository, 'findByHash' | 'markCompleted'>,
+    private readonly reclaim?: Pick<WatchOnceCleanupService, 'reclaimSource'>
   ) {
     this.progressRepository = database.getProgressRepository();
   }
@@ -44,57 +42,22 @@ export class ProgressService {
    */
   async update(userId: string, update: ProgressUpdateRequest): Promise<void> {
     await this.progressRepository.upsert(userId, update);
-    if (update.state === 'completed' && this.grants && this.watchOnce) {
+    if (update.state === 'completed' && update.streamingKey && this.grants && this.reclaim) {
       try {
-        const now = new Date();
-        const key = playableKey(update.playable);
-        const grant = await this.grants.findWatchOnceForCompletion(
-          userId,
-          update.playable.kind,
-          key,
-          now
-        );
-        if (grant) {
-          // A leave-and-return playback creates a second grant on this source; consume those
-          // or a stale one would keep the file pinned after this completion. Grants for other
-          // sources of the same title are untouched: their storage is not being released here.
-          const userGrants = await this.grants.findActiveForCompletion(
-            userId,
-            grant.playableKind,
-            grant.playableKey,
-            grant.sourceId,
-            now
-          );
-          // Storage is global: any live grant for this source holds the file, including one
-          // from a viewer without watch-once. A grant for the same title on another source is
-          // irrelevant, so the check is by sourceId, not playableKey.
-          const sourceGrants = await this.grants.findAllForSource(grant.sourceId);
-          const shared = sourceGrants.some(other => other.id !== grant.id && other.expiresAt > now);
-          // A claim still verifying this source has no grant yet, so it is absent from
-          // sourceGrants. Releasing now would delete the file under it and abort that
-          // verification, so hold the marker until the claim settles.
-          const inFlight = this.watchOnce.hasInFlight(grant.sourceId);
-          const held = shared || inFlight;
-          // A season pack shares one storage record: deleting it would also remove unplayed
-          // episodes. Keep the source until a per-file reclaim exists.
-          const siblings =
-            held || grant.matchKind === 'combined'
-              ? false
-              : await this.watchOnce.hasSiblingVideoFiles(grant.sourceId);
-          const outcome =
-            held || siblings || grant.matchKind === 'combined'
-              ? undefined
-              : await this.watchOnce.release(grant.sourceId);
-          // Keep one grant as the pending-delete marker while someone else holds the file or
-          // release is still retryable; the sweep finishes cleanup once the last holder goes.
-          const keepMarker =
-            held || (outcome !== undefined && !['removed', 'not_found'].includes(outcome.status));
-          // Only consume grants once the storage is gone. While a marker is kept, another
-          // active grant may belong to a still-streaming session (a leave-and-return or a
-          // second tab); deleting it would 401 that player. The sweep reclaims those once
-          // they expire.
-          const consumed: PlaybackGrant[] = keepMarker ? [] : userGrants;
-          if (consumed.length) await this.grants.deleteByIds(consumed.map(other => other.id));
+        // The streaming key names this session's grant: progress is per user and title, so the
+        // title alone cannot tell a finished session from another tab or device still watching.
+        const grant = await this.grants.findByHash(hashToken(update.streamingKey));
+        if (
+          grant?.watchOnce &&
+          grant.userId === userId &&
+          grant.playableKind === update.playable.kind &&
+          grant.playableKey === playableKey(update.playable)
+        ) {
+          // Only this grant stops holding the file; it stays valid for the player until it
+          // expires and marks the source for the sweep while anyone else still holds it.
+          await this.grants.markCompleted(grant.id, new Date());
+          // A season pack shares one storage record: keep it until a per-file reclaim exists.
+          if (grant.matchKind !== 'combined') await this.reclaim.reclaimSource(grant.sourceId);
         }
       } catch (error) {
         // Cleanup is best-effort: a grant or storage failure must not lose the saved progress.
@@ -184,9 +147,13 @@ export class ProgressService {
     );
   }
 
-  private async exported(update: ProgressUpdateRequest): Promise<ProgressUpdateRequest> {
-    if (!this.numbering) return update;
-    return { ...update, playable: await this.numbering.toProvider(update.playable) };
+  /** The progress Trakt receives: its numbering, and never the session's streaming key. */
+  private async exported({
+    streamingKey: _streamingKey,
+    ...progress
+  }: ProgressUpdateRequest): Promise<PlaybackProgressState> {
+    if (!this.numbering) return progress;
+    return { ...progress, playable: await this.numbering.toProvider(progress.playable) };
   }
 
   /** Trakt's playback in the catalog's numbering; episodes without a counterpart are left out. */

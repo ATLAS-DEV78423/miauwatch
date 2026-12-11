@@ -6,7 +6,9 @@ import {
   useLoadDefinitionsMutation,
 } from '@features/sources/api/sources.api';
 import {
+  useGetDatabaseSpaceQuery,
   useGetStorageInventoryQuery,
+  useRemoveBackupsMutation,
   useRemoveStorageMutation,
 } from '@features/storage/api/storage.api';
 import type { ConfigEntryView, ProviderView, StorageItemView } from '@miauwatch/backend';
@@ -206,6 +208,42 @@ const STORAGE_SETTINGS: ConfigEntryView[] = [
     { inputType: 'number', required: true }
   ),
   storageSetting(
+    'DUPLICATE_DOWNLOAD_GRACE',
+    '3d',
+    'How long a second download of a title waits unused before it is deleted.',
+    { inputType: 'time', timeUnits: ['h', 'd'], serviceGroup: 'SOURCE', advanced: true }
+  ),
+  storageSetting(
+    'DOWNLOAD_ABANDONED_AFTER',
+    '14d',
+    'How long a download waits, with nobody playing any of its titles, before it is deleted.',
+    { inputType: 'time', timeUnits: ['h', 'd'], serviceGroup: 'SOURCE', advanced: true }
+  ),
+  storageSetting(
+    'WATCH_ONCE_ABANDONED_HOURS',
+    '48',
+    'Hours without a new grant or progress update before watch-once media is reclaimed.',
+    { inputType: 'number', serviceGroup: 'SOURCE', advanced: true }
+  ),
+  storageSetting(
+    'SOURCE_FILES_ENGAGED',
+    '4',
+    'How many sources keep their torrent file for titles someone is watching.',
+    { inputType: 'number', serviceGroup: 'SOURCE', advanced: true }
+  ),
+  storageSetting(
+    'SOURCE_FILES_NOT_STARTED',
+    '2',
+    'How many sources keep their torrent file for titles nobody started.',
+    { inputType: 'number', serviceGroup: 'SOURCE', advanced: true }
+  ),
+  storageSetting(
+    'SOURCE_FILES_UNLIKELY',
+    '1',
+    'How many sources keep their torrent file for every other title.',
+    { inputType: 'number', serviceGroup: 'SOURCE', advanced: true }
+  ),
+  storageSetting(
     'DOWNLOAD_PATH',
     '/data/downloads',
     'Directory for storing downloaded and encrypted media files (must be writable)',
@@ -250,6 +288,48 @@ export const Storage: Story = {
       mutationTrigger(),
       { isLoading: false },
     ] as never);
+    mocked(useGetDatabaseSpaceQuery).mockReturnValue({
+      data: {
+        fileBytes: 0.94 * GiB,
+        freeBytes: 0,
+        tables: [
+          {
+            name: 'content_source',
+            rows: 204_310,
+            bytes: 0.62 * GiB,
+            unusedBytes: 0.04 * GiB,
+            indexBytes: 0.03 * GiB,
+            indexes: [{ name: 'sqlite_autoindex_content_source_1', bytes: 0.03 * GiB }],
+          },
+          {
+            name: 'audit_logs',
+            rows: 412_008,
+            bytes: 0.15 * GiB,
+            unusedBytes: 0.02 * GiB,
+            indexBytes: 0.02 * GiB,
+            indexes: [
+              { name: 'sqlite_autoindex_audit_logs_1', bytes: 0.01 * GiB },
+              { name: 'IDX_audit_logs_createdAt', bytes: 0.01 * GiB },
+            ],
+          },
+          {
+            name: 'movie',
+            rows: 2_014,
+            bytes: 0.0015 * GiB,
+            unusedBytes: 0.0003 * GiB,
+            indexBytes: 0,
+            indexes: [],
+          },
+        ],
+      },
+      isLoading: false,
+      isFetching: false,
+      refetch: fn(),
+    } as never);
+    mocked(useRemoveBackupsMutation).mockReturnValue([
+      mutationTrigger({ success: true, files: 1, bytes: 7.4 * GiB }),
+      { isLoading: false },
+    ] as never);
     mocked(useGetStorageInventoryQuery).mockReturnValue({
       data: {
         summary: {
@@ -258,6 +338,11 @@ export const Storage: Story = {
           reservedBytes: 20.1 * GiB,
           chargedBytes: 21 * GiB,
           filesystem: { totalBytes: 120 * GiB, freeBytes: 52 * GiB },
+          databases: [
+            { kind: 'server', bytes: 1.3 * GiB, files: 1 },
+            { kind: 'backups', bytes: 7.4 * GiB, files: 1 },
+            { kind: 'media-load', bytes: 0.03 * GiB, files: 1 },
+          ],
         },
         items: [
           storageItem({

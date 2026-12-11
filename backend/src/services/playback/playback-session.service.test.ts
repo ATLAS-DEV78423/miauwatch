@@ -842,6 +842,8 @@ describe('PlaybackSessionService', () => {
       slowProgress?: boolean;
       /** Source 2 plays as it is, when source 1 is avoided. */
       alternative?: boolean;
+      /** Another admission of the viewer's is verifying source 1 for watch-once. */
+      ownerInFlight?: boolean;
       /** The file has a TV version this TV plays (built or being built). */
       usable?: boolean;
       /** Source 2's file cannot be resolved; source 3 plays as it is. */
@@ -929,6 +931,11 @@ describe('PlaybackSessionService', () => {
         } as never,
         remux: remux as never,
         downloads: downloads as never,
+        watchOnce: {
+          ownerInFlight: jest.fn(
+            (sourceId: number) => sourceId === 1 && (remuxState.ownerInFlight ?? false)
+          ),
+        } as never,
         progress: {
           findByKey: jest.fn(async () => {
             if (remuxState.slowProgress) await new Promise<void>(resolve => lookups.push(resolve));
@@ -1089,6 +1096,14 @@ describe('PlaybackSessionService', () => {
       // The release that needed conversion is no longer kept for this viewer.
       expect(downloads.releaseClaims).toHaveBeenCalledWith(1, expect.any(String), 'watched');
       expect(downloads.releaseClaims).not.toHaveBeenCalledWith(2, expect.anything(), 'watched');
+    });
+
+    it('keeps the release it leaves while another admission of the viewer is verifying it', async () => {
+      const { create, downloads } = setupTest({ alternative: true, ownerInFlight: true });
+      const session = await create();
+      expect(session?.source.id).toBe(2);
+      // That admission's claim is the same one: it goes once that admission settles.
+      expect(downloads.releaseClaims).not.toHaveBeenCalledWith(1, expect.anything(), 'watched');
     });
 
     it('waits for the old watched claim to release before warming a replacement in a one-source cache', async () => {
@@ -1625,6 +1640,7 @@ describe('PlaybackSessionService', () => {
       const release = jest.fn(async (_sourceId: number) => ({ status: 'removed' }));
       const releaseClaim = jest.fn(async () => undefined);
       const claimSettled = jest.fn();
+      const hasSiblingVideoFiles = jest.fn(async (_sourceId: number) => false);
       const audio = { knownDelivery: jest.fn().mockResolvedValue({ mode: 'direct' }) };
       const service = new PlaybackSessionService({
         db: { getPlaybackGrantRepository: () => grants } as never,
@@ -1639,6 +1655,7 @@ describe('PlaybackSessionService', () => {
           release,
           releaseClaim,
           claimSettled,
+          hasSiblingVideoFiles,
           avScanActive,
         } as never,
       });
@@ -1652,6 +1669,7 @@ describe('PlaybackSessionService', () => {
         release,
         releaseClaim,
         claimSettled,
+        hasSiblingVideoFiles,
         audio,
       };
     };
@@ -1703,6 +1721,39 @@ describe('PlaybackSessionService', () => {
       expect(claimSettled).toHaveBeenCalledWith(rejected, 'user:user:m:1');
     });
 
+    it('keeps a rejected season pack, dropping only this claim', async () => {
+      const rejected = movie({ id: 1 });
+      const prepare = jest
+        .fn()
+        .mockResolvedValueOnce({ source: { id: 1 }, target: rejected, state: 'ready' })
+        .mockResolvedValueOnce({ source: { id: 2 }, target: movie({ id: 2 }), state: 'ready' });
+      const { service, verify, release, releaseClaim, hasSiblingVideoFiles } = setup(true, prepare);
+      hasSiblingVideoFiles.mockResolvedValueOnce(true);
+      verify.mockImplementation(async (target: { source: { id: number } }) => {
+        if (target.source.id === 1) throw new WatchOnceRejectedError('not a video');
+      });
+
+      const session = await service.create('user', playable, preferences);
+
+      expect(hasSiblingVideoFiles).toHaveBeenCalledWith(1);
+      expect(release).not.toHaveBeenCalled();
+      expect(releaseClaim).toHaveBeenCalledWith(rejected, 'user:user:m:1', expect.any(Function));
+      expect(session?.source.id).toBe(2);
+    });
+
+    it('drops the claim of an admitted source whose grant could not be created', async () => {
+      const target = movie({ id: 1 });
+      const prepare = jest.fn(async () => ({ source: { id: 1 }, target, state: 'ready' }));
+      const { service, grants, releaseClaim, claimSettled } = setup(true, prepare);
+      grants.create.mockRejectedValueOnce(new Error('database is locked'));
+
+      await expect(service.create('user', playable, preferences)).rejects.toThrow(
+        'database is locked'
+      );
+      expect(releaseClaim).toHaveBeenCalledWith(target, 'user:user:m:1', expect.any(Function));
+      expect(claimSettled).not.toHaveBeenCalled();
+    });
+
     it('skips an oversized source without deleting storage another profile keeps', async () => {
       const prepare = jest
         .fn()
@@ -1716,7 +1767,8 @@ describe('PlaybackSessionService', () => {
       const session = await service.create('user', playable, preferences);
 
       expect(release).not.toHaveBeenCalled();
-      expect(releaseClaim).toHaveBeenCalledWith(movie({ id: 1 }), 'user:user:m:1');
+      // Rejected before claiming: no claim of its own to drop, and another admission's stays.
+      expect(releaseClaim).not.toHaveBeenCalled();
       expect(verify).toHaveBeenCalledTimes(1);
       expect(verify).toHaveBeenCalledWith(movie({ id: 2 }));
       expect(session?.source.id).toBe(2);
@@ -1738,7 +1790,11 @@ describe('PlaybackSessionService', () => {
       const session = await service.create('user', playable, preferences);
 
       expect(claim).toHaveBeenCalledWith(movie({ id: 1 }), 'user:user:m:1');
-      expect(releaseClaim).toHaveBeenCalledWith(movie({ id: 1 }), 'user:user:m:1');
+      expect(releaseClaim).toHaveBeenCalledWith(
+        movie({ id: 1 }),
+        'user:user:m:1',
+        expect.any(Function)
+      );
       expect(release).not.toHaveBeenCalled();
       expect(session?.source.id).toBe(2);
     });
@@ -1787,6 +1843,30 @@ describe('PlaybackSessionService', () => {
       expect(releaseClaim).not.toHaveBeenCalled();
     });
 
+    it.each(['cleanup_failed', 'active_playback'] as const)(
+      'drops the claim of a rejected source its removal kept (%s)',
+      async status => {
+        const prepare = jest
+          .fn()
+          .mockResolvedValueOnce({ source: { id: 1 }, target: movie({ id: 1 }), state: 'ready' })
+          .mockResolvedValueOnce({ source: { id: 2 }, target: movie({ id: 2 }), state: 'ready' });
+        const { service, verify, release, releaseClaim } = setup(true, prepare);
+        release.mockResolvedValueOnce({ status });
+        verify.mockImplementation(async (target: { source: { id: number } }) => {
+          if (target.source.id === 1) throw new WatchOnceRejectedError('not a video');
+        });
+
+        await service.create('user', playable, preferences);
+
+        expect(release).toHaveBeenCalledWith(1);
+        expect(releaseClaim).toHaveBeenCalledWith(
+          movie({ id: 1 }),
+          'user:user:m:1',
+          expect.any(Function)
+        );
+      }
+    );
+
     it('reports not_found when every prepared source is rejected', async () => {
       const prepare = jest.fn(
         async (_playable: unknown, options: { avoidSourceIds?: number[] }) => {
@@ -1822,7 +1902,11 @@ describe('PlaybackSessionService', () => {
 
       const session = await service.create('user', playable, preferences);
 
-      expect(releaseClaim).toHaveBeenCalledWith(movie({ id: 1 }), 'user:user:m:1');
+      expect(releaseClaim).toHaveBeenCalledWith(
+        movie({ id: 1 }),
+        'user:user:m:1',
+        expect.any(Function)
+      );
       expect(releaseClaim).toHaveBeenCalledTimes(1);
       expect(session?.source.id).toBe(2);
       expect(prepare).toHaveBeenNthCalledWith(
@@ -1851,7 +1935,11 @@ describe('PlaybackSessionService', () => {
       const session = await service.create('user', playable, preferences);
 
       expect(release).not.toHaveBeenCalled();
-      expect(releaseClaim).toHaveBeenCalledWith(movie({ id: 1 }), 'user:user:m:1');
+      expect(releaseClaim).toHaveBeenCalledWith(
+        movie({ id: 1 }),
+        'user:user:m:1',
+        expect.any(Function)
+      );
       expect(session?.source.id).toBe(2);
       expect(prepare).toHaveBeenNthCalledWith(
         2,
@@ -1876,7 +1964,11 @@ describe('PlaybackSessionService', () => {
 
       await expect(service.create('user', playable, preferences)).rejects.toBe(failure);
 
-      expect(releaseClaim).toHaveBeenCalledWith(movie({ id: 1 }), 'user:user:m:1');
+      expect(releaseClaim).toHaveBeenCalledWith(
+        movie({ id: 1 }),
+        'user:user:m:1',
+        expect.any(Function)
+      );
       expect(release).not.toHaveBeenCalled();
     });
 
@@ -2044,8 +2136,26 @@ describe('PlaybackSessionService', () => {
       expect(session?.source.id).toBe(2);
       // The abandoned HEVC claim never becomes a grant; releasing it keeps the source from
       // staying pinned forever.
-      expect(releaseClaim).toHaveBeenCalledWith(movie(hevc), 'user:user:m:1');
+      expect(releaseClaim).toHaveBeenCalledWith(movie(hevc), 'user:user:m:1', expect.any(Function));
       expect(releaseClaim).toHaveBeenCalledTimes(1);
+    });
+
+    it('settles each admission of the same file once, so it ends up not in flight', async () => {
+      const hevc = { id: 1, videoCodec: VideoCodec.X265 };
+      // The fallback lands on the same file: it is claimed, and counted, a second time.
+      const prepare = jest
+        .fn()
+        .mockResolvedValue({ source: hevc, target: movie(hevc), state: 'ready' });
+      const { service, claim, claimSettled, releaseClaim, audio } = setup(true, prepare);
+      audio.knownDelivery
+        .mockRejectedValueOnce(new AudioConversionRequiredError('needs H.264'))
+        .mockResolvedValueOnce({ mode: 'direct' });
+
+      await service.create('user', playable, { ...preferences, allowHevc: true });
+
+      expect(claim).toHaveBeenCalledTimes(2);
+      expect(claimSettled).toHaveBeenCalledTimes(2);
+      expect(releaseClaim).not.toHaveBeenCalled();
     });
 
     it('releases a rejected HEVC fallback and verifies the retry', async () => {

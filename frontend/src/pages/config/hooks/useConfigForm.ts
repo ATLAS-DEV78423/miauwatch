@@ -38,6 +38,13 @@ export function useConfigForm(entries: ConfigEntryView[]) {
   const valuesRef = useRef(values);
   valuesRef.current = values;
   const [dirtyFields, setDirtyFields] = useState<Set<string>>(initialDirtyFields);
+  // Values a save was acknowledged for, shown until the entries are read again: the entries
+  // held until then are from before the save.
+  const [acknowledged, setAcknowledged] = useState<{
+    entries: ConfigEntryView[];
+    values: FormValues;
+  }>({ entries, values: {} });
+  const savedValues = acknowledged.entries === entries ? acknowledged.values : null;
 
   useEffect(() => {
     if (initialDirtyFields.size === 0) return;
@@ -62,14 +69,14 @@ export function useConfigForm(entries: ConfigEntryView[]) {
           ? (current[entry.key] ?? '')
           : entry.isSecret
             ? ''
-            : suggestedValue(entry);
+            : (savedValues?.[entry.key] ?? suggestedValue(entry));
         next[entry.key] = nextValue;
         if (current[entry.key] !== nextValue) changed = true;
       }
       if (Object.keys(current).length !== Object.keys(next).length) changed = true;
       return changed ? next : current;
     });
-  }, [entries, dirtyFields]);
+  }, [entries, dirtyFields, savedValues]);
 
   const handleChange = useCallback((key: string, value: string) => {
     setValues(prev => ({ ...prev, [key]: value }));
@@ -112,11 +119,26 @@ export function useConfigForm(entries: ConfigEntryView[]) {
   const markServiceSaved = useCallback(
     (serviceGroup: string, submitted?: { key: string; value: string }[]) => {
       const sent = submitted && new Map(submitted.map(entry => [entry.key, entry.value]));
-      const saved = (key: string) => !sent || sent.get(key) === (valuesRef.current[key] ?? '');
+      const saved = (entry: ConfigEntryView) => {
+        const current = valuesRef.current[entry.key] ?? '';
+        if (!sent || sent.get(entry.key) === current) return true;
+        // A blank secret is left out of a save and keeps its stored value: unchanged, unless
+        // something was typed into it while the save ran.
+        return entry.isSecret && !sent.has(entry.key) && current.trim() === '';
+      };
       const serviceEntries = entries.filter(
-        entry => entry.serviceGroup === serviceGroup && saved(entry.key)
+        entry => entry.serviceGroup === serviceGroup && saved(entry)
       );
       const serviceKeys = new Set(serviceEntries.map(entry => entry.key));
+      setAcknowledged(current => {
+        const values = current.entries === entries ? { ...current.values } : {};
+        for (const entry of serviceEntries) {
+          // What the save sent; without it, what the form holds
+          if (!entry.isSecret)
+            values[entry.key] = sent?.get(entry.key) ?? valuesRef.current[entry.key] ?? '';
+        }
+        return { entries, values };
+      });
       setDirtyFields(current => new Set([...current].filter(key => !serviceKeys.has(key))));
       setValues(current => {
         const next = { ...current };
@@ -136,6 +158,7 @@ export function useConfigForm(entries: ConfigEntryView[]) {
 
   return {
     values,
+    dirtyFields,
     dirtyServices,
     handleChange,
     getSubmittableEntries,

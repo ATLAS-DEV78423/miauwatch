@@ -3,12 +3,28 @@ import { type MessageKey, t } from '@shared/i18n';
 
 /** The configuration group that holds media-load's storage settings. */
 export const STORAGE_SETTINGS_GROUP = 'MEDIA_LOAD';
+/** The backend's source settings, which decide how many torrent files the database keeps. */
+export const SOURCE_SETTINGS_GROUP = 'SOURCE';
+
+/** How many torrent files a title keeps, by how likely it is to be watched. */
+const SOURCE_FILES_KEYS = [
+  'SOURCE_FILES_ENGAGED',
+  'SOURCE_FILES_NOT_STARTED',
+  'SOURCE_FILES_UNLIKELY',
+] as const;
+type SourceFilesKey = (typeof SOURCE_FILES_KEYS)[number];
+const isSourceFilesKey = (key: string): key is SourceFilesKey =>
+  (SOURCE_FILES_KEYS as readonly string[]).includes(key);
 
 /** Shown first: what decides how much Miauwatch keeps and for how long. */
 export const MAIN_STORAGE_KEYS = [
   'STORAGE_THRESHOLD',
   'STORAGE_PLAYBACK_RESERVE',
   'CONTENT_SEED_DURATION_SECONDS',
+  'DUPLICATE_DOWNLOAD_GRACE',
+  'DOWNLOAD_ABANDONED_AFTER',
+  'WATCH_ONCE_ABANDONED_HOURS',
+  ...SOURCE_FILES_KEYS,
 ] as const;
 /** Behind Advanced: where the files go and how they're written. */
 export const ADVANCED_STORAGE_KEYS = [
@@ -16,7 +32,23 @@ export const ADVANCED_STORAGE_KEYS = [
   'DOWNLOAD_PATH_EXCLUSIVE',
   'STORAGE_PAD_FILE_SIZES',
 ] as const;
-const STORAGE_KEYS = new Set<string>([...MAIN_STORAGE_KEYS, ...ADVANCED_STORAGE_KEYS]);
+/** Each setting's configuration group: the page saves every group it changed. */
+const STORAGE_KEY_GROUPS: Record<string, string> = {
+  STORAGE_THRESHOLD: STORAGE_SETTINGS_GROUP,
+  STORAGE_PLAYBACK_RESERVE: STORAGE_SETTINGS_GROUP,
+  CONTENT_SEED_DURATION_SECONDS: STORAGE_SETTINGS_GROUP,
+  DUPLICATE_DOWNLOAD_GRACE: SOURCE_SETTINGS_GROUP,
+  DOWNLOAD_ABANDONED_AFTER: SOURCE_SETTINGS_GROUP,
+  WATCH_ONCE_ABANDONED_HOURS: SOURCE_SETTINGS_GROUP,
+  SOURCE_FILES_ENGAGED: SOURCE_SETTINGS_GROUP,
+  SOURCE_FILES_NOT_STARTED: SOURCE_SETTINGS_GROUP,
+  SOURCE_FILES_UNLIKELY: SOURCE_SETTINGS_GROUP,
+  DOWNLOAD_PATH: STORAGE_SETTINGS_GROUP,
+  DOWNLOAD_PATH_EXCLUSIVE: STORAGE_SETTINGS_GROUP,
+  STORAGE_PAD_FILE_SIZES: STORAGE_SETTINGS_GROUP,
+};
+/** The groups the page saves, in the order it saves them. */
+export const STORAGE_SETTINGS_GROUPS = [STORAGE_SETTINGS_GROUP, SOURCE_SETTINGS_GROUP] as const;
 
 const SIZE_UNITS = ['MB', 'GB', 'TB'];
 const TIME_UNITS = ['s', 'm', 'h', 'd'];
@@ -30,13 +62,19 @@ const LABELS: Record<string, MessageKey> = {
   DOWNLOAD_PATH: 'storage.field.DOWNLOAD_PATH',
   DOWNLOAD_PATH_EXCLUSIVE: 'storage.field.DOWNLOAD_PATH_EXCLUSIVE',
   STORAGE_PAD_FILE_SIZES: 'storage.field.STORAGE_PAD_FILE_SIZES',
+  DUPLICATE_DOWNLOAD_GRACE: 'storage.field.DUPLICATE_DOWNLOAD_GRACE',
+  DOWNLOAD_ABANDONED_AFTER: 'storage.field.DOWNLOAD_ABANDONED_AFTER',
+  WATCH_ONCE_ABANDONED_HOURS: 'storage.field.WATCH_ONCE_ABANDONED_HOURS',
+  SOURCE_FILES_ENGAGED: 'storage.field.SOURCE_FILES_ENGAGED',
+  SOURCE_FILES_NOT_STARTED: 'storage.field.SOURCE_FILES_NOT_STARTED',
+  SOURCE_FILES_UNLIKELY: 'storage.field.SOURCE_FILES_UNLIKELY',
 };
 
-/** Media-load's storage settings from the full configuration, in the order the page shows them. */
+/** The storage settings from the full configuration, in the order the page shows them. */
 export function storageSettingEntries(entries: ConfigEntryView[]): ConfigEntryView[] {
   const order = [...MAIN_STORAGE_KEYS, ...ADVANCED_STORAGE_KEYS] as readonly string[];
   return entries
-    .filter(entry => entry.serviceGroup === STORAGE_SETTINGS_GROUP && STORAGE_KEYS.has(entry.key))
+    .filter(entry => STORAGE_KEY_GROUPS[entry.key] === entry.serviceGroup)
     .sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
 }
 
@@ -60,6 +98,18 @@ export function storageFieldEntry(entry: ConfigEntryView): ConfigEntryView {
       inputType: 'time',
       timeUnits: TIME_UNITS,
     };
+  }
+  if (entry.key === 'DUPLICATE_DOWNLOAD_GRACE') {
+    return { ...entry, label, description: t('storage.duplicateGraceDescription') };
+  }
+  if (entry.key === 'DOWNLOAD_ABANDONED_AFTER') {
+    return { ...entry, label, description: t('storage.abandonedDescription') };
+  }
+  if (entry.key === 'WATCH_ONCE_ABANDONED_HOURS') {
+    return { ...entry, label, description: t('storage.watchOnceAbandonedDescription') };
+  }
+  if (isSourceFilesKey(entry.key)) {
+    return { ...entry, label, description: t(`storage.sourceFilesDescription.${entry.key}`) };
   }
   return { ...entry, label };
 }

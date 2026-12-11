@@ -1,5 +1,6 @@
 import {
   useGetStorageInventoryQuery,
+  useRemoveBackupsMutation,
   useRemoveStorageMutation,
 } from '@features/storage/api/storage.api';
 import type { StorageItemView } from '@miauwatch/backend';
@@ -20,7 +21,7 @@ import {
 } from '@shared/design-system';
 import { type MessageKey, t as translate, useT } from '@shared/i18n';
 import { getImageUrl } from '@shared/lib/media.utils';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 import {
   computeUsage,
@@ -46,6 +47,8 @@ const STORAGE_NAV = {
   free: (sourceId: number) => `storage-free:${sourceId}`,
   cancel: 'storage-cancel',
   confirm: 'storage-confirm',
+  backupsCancel: 'storage-backups-cancel',
+  backupsConfirm: 'storage-backups-confirm',
 } as const;
 
 const KIND_LABELS: Record<StorageItemView['kind'], MessageKey | null> = {
@@ -85,16 +88,32 @@ export default function StoragePage({ onDismiss }: StoragePageProps) {
     pollingInterval: 5_000,
   });
   const [removeStorage, removal] = useRemoveStorageMutation();
+  const [removeBackups, backupsRemoval] = useRemoveBackupsMutation();
+  const [confirmingBackups, setConfirmingBackups] = useState(false);
+  const [backupsError, setBackupsError] = useState('');
   const [confirmingId, setConfirmingId] = useState<number | null>(null);
   const [notice, setNotice] = useState('');
   const [dialogError, setDialogError] = useState('');
   const [sort, setSort] = useState<StorageSort>('size');
-  const settings = useStorageSettings({ onSaved: () => void refetch() });
-  const { limitBytes: draftLimit, reserveBytes: draftReserve } = settings.draft;
+  const settings = useStorageSettings({
+    onSaved: () => void refetch(),
+    budgetBytes: data?.summary.storageBudgetBytes,
+  });
+  const {
+    limitBytes: draftLimit,
+    reserveBytes: draftReserve,
+    limitEdited: draftLimitEdited,
+  } = settings.draft;
   const usage = useMemo(
     () =>
-      data ? computeUsage(data, { limitBytes: draftLimit, reserveBytes: draftReserve }) : null,
-    [data, draftLimit, draftReserve]
+      data
+        ? computeUsage(data, {
+            limitBytes: draftLimit,
+            reserveBytes: draftReserve,
+            limitEdited: draftLimitEdited,
+          })
+        : null,
+    [data, draftLimit, draftReserve, draftLimitEdited]
   );
   const savedSeeding = settings.entries.find(
     entry => entry.key === 'CONTENT_SEED_DURATION_SECONDS'
@@ -132,6 +151,37 @@ export default function StoragePage({ onDismiss }: StoragePageProps) {
     }
   };
 
+  const backups = data?.summary.databases?.find(database => database.kind === 'backups');
+  // The backups went while it asked (deleted elsewhere): drop the question, or a backup taken
+  // later would bring it back unasked.
+  const backupsGone = Boolean(data) && backups === undefined;
+  useEffect(() => {
+    if (backupsGone && !backupsRemoval.isLoading) setConfirmingBackups(false);
+  }, [backupsGone, backupsRemoval.isLoading]);
+
+  const openBackupsConfirmation = () => {
+    setNotice('');
+    setBackupsError('');
+    setConfirmingBackups(true);
+  };
+
+  const closeBackupsConfirmation = () => {
+    if (backupsRemoval.isLoading) return;
+    setConfirmingBackups(false);
+    setBackupsError('');
+  };
+
+  const confirmBackupsRemoval = async () => {
+    setBackupsError('');
+    try {
+      const { bytes } = await removeBackups().unwrap();
+      setConfirmingBackups(false);
+      setNotice(t('storage.backupsDeleted', { size: formatBytes(bytes) }));
+    } catch {
+      setBackupsError(t('storage.deleteBackupsFailed'));
+    }
+  };
+
   const confirmedItem = data?.items.find(item => item.sourceId === confirmingId);
   const retry = (
     <ActionGroup>
@@ -149,44 +199,90 @@ export default function StoragePage({ onDismiss }: StoragePageProps) {
       backLabel={t('storage.back')}
       width="full"
       overlay={
-        <Dialog
-          open={confirmedItem !== undefined}
-          title={confirmedItem ? t('storage.confirmTitle', { name: itemName(confirmedItem) }) : ''}
-          description={
-            confirmedItem
-              ? t('storage.confirmDescription', { size: formatBytes(confirmedItem.physicalBytes) })
-              : undefined
-          }
-          size="sm"
-          onDismiss={closeConfirmation}
-          actions={
-            <>
-              <Button
-                navId={STORAGE_NAV.cancel}
-                disabled={removal.isLoading}
-                onClick={closeConfirmation}
-              >
-                {t('common.cancel')}
-              </Button>
-              <Button
-                navId={STORAGE_NAV.confirm}
-                loading={removal.isLoading}
-                onClick={() => confirmedItem && void confirmRemoval(confirmedItem)}
-              >
-                {t('storage.deleteDownload')}
-              </Button>
-            </>
-          }
-        >
-          {dialogError && (
-            <Message tone="danger" toneLabel={t('common.error')} live="assertive">
-              {dialogError}
-            </Message>
-          )}
-        </Dialog>
+        <>
+          <Dialog
+            open={confirmingBackups && backups !== undefined}
+            title={t('storage.deleteBackupsTitle', { count: backups?.files ?? 0 })}
+            description={t('storage.deleteBackupsDescription', {
+              size: formatBytes(backups?.bytes ?? 0),
+            })}
+            size="sm"
+            onDismiss={closeBackupsConfirmation}
+            actions={
+              <>
+                <Button
+                  navId={STORAGE_NAV.backupsCancel}
+                  disabled={backupsRemoval.isLoading}
+                  onClick={closeBackupsConfirmation}
+                >
+                  {t('common.cancel')}
+                </Button>
+                <Button
+                  navId={STORAGE_NAV.backupsConfirm}
+                  loading={backupsRemoval.isLoading}
+                  onClick={() => void confirmBackupsRemoval()}
+                >
+                  {t('storage.deleteBackups')}
+                </Button>
+              </>
+            }
+          >
+            {backupsError && (
+              <Message tone="danger" toneLabel={t('common.error')} live="assertive">
+                {backupsError}
+              </Message>
+            )}
+          </Dialog>
+          <Dialog
+            open={confirmedItem !== undefined}
+            title={
+              confirmedItem ? t('storage.confirmTitle', { name: itemName(confirmedItem) }) : ''
+            }
+            description={
+              confirmedItem
+                ? t('storage.confirmDescription', {
+                    size: formatBytes(confirmedItem.physicalBytes),
+                  })
+                : undefined
+            }
+            size="sm"
+            onDismiss={closeConfirmation}
+            actions={
+              <>
+                <Button
+                  navId={STORAGE_NAV.cancel}
+                  disabled={removal.isLoading}
+                  onClick={closeConfirmation}
+                >
+                  {t('common.cancel')}
+                </Button>
+                <Button
+                  navId={STORAGE_NAV.confirm}
+                  loading={removal.isLoading}
+                  onClick={() => confirmedItem && void confirmRemoval(confirmedItem)}
+                >
+                  {t('storage.deleteDownload')}
+                </Button>
+              </>
+            }
+          >
+            {dialogError && (
+              <Message tone="danger" toneLabel={t('common.error')} live="assertive">
+                {dialogError}
+              </Message>
+            )}
+          </Dialog>
+        </>
       }
     >
-      {usage && <StorageUsage usage={usage} />}
+      {usage && (
+        <StorageUsage
+          usage={usage}
+          databases={data?.summary.databases}
+          onDeleteBackups={openBackupsConfirmation}
+          deletingBackups={backupsRemoval.isLoading}
+        />
+      )}
 
       <div className={styles.settings}>
         <StorageSettings form={settings} capacityBytes={usage?.capacityBytes ?? null} />

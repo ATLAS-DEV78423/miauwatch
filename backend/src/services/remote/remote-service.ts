@@ -213,6 +213,12 @@ export class RemoteService<C extends Contract> implements ConfigurableService {
     return typeof token === 'string' && token ? token : undefined;
   }
 
+  /** Minor version of the contract the service implements; undefined while unknown. */
+  protected peerMinor(): number | undefined {
+    const { contract } = this.descriptor;
+    return this.connection.transport.minor?.(contract.name, contract.major);
+  }
+
   protected timeoutMs(): number {
     return Number(this.configuration.getDynamic(this.descriptor.timeoutKey) ?? DEFAULT_TIMEOUT_MS);
   }

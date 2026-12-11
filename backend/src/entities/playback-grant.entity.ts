@@ -32,6 +32,13 @@ export class PlaybackGrant {
   @Column({ length: 16, default: 'single' })
   matchKind: 'combined' | 'movie' | 'single';
 
+  /**
+   * When this grant's session finished a watch-once title: it then no longer holds the file, and
+   * marks the source to be reclaimed once nobody else does. Null for every other grant.
+   */
+  @Column({ type: 'datetime', nullable: true })
+  completedAt: Date | null;
+
   @CreateDateColumn()
   createdAt: Date;
 }

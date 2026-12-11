@@ -113,7 +113,10 @@ const startMediaLoad = async () => {
       })),
     storageInventory: unused,
     playbackFits: unused,
-    removeStorage: unused,
+    removeStorage: ({ sourceId }) => {
+      calls.push(`removeStorage:${sourceId}`);
+      return { status: 'not_found' as const };
+    },
     storageBitfields: unused,
     piecesChanged: () => () => undefined,
     transferHistory: unused,
@@ -374,6 +377,20 @@ describe('MediaLoadClientService', () => {
     });
     await expect(client.getStorageStates([])).resolves.toEqual([]);
     expect(client.getWarmupTargetBytes()).toBe(64);
+  });
+
+  it('refuses a conditional removal on a media-load that would ignore the conditions', async () => {
+    const { client, calls } = await setupTest();
+    jest
+      .spyOn(client as unknown as { peerMinor: () => number | undefined }, 'peerMinor')
+      .mockReturnValue(3);
+
+    await expect(
+      client.removeStorageWithResult(5, { unclaimedSince: new Date().toISOString() })
+    ).rejects.toMatchObject({ code: 'unsupported' });
+    expect(calls).not.toContain('removeStorage:5');
+    // An unconditional removal means the same to it.
+    await expect(client.removeStorageWithResult(5)).resolves.toEqual({ status: 'not_found' });
   });
 
   it('runs the storage handoff after the configuration, also when set later', async () => {

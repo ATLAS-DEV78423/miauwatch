@@ -1,5 +1,8 @@
+jest.mock('@logger');
+
 import type { StorageRemovalResult } from '@miauwatch/service-contracts';
 
+import type { ContentSource } from '@entities/content-source.entity';
 import type { MediaLoadClientService } from '@services/media-load/media-load-client.service';
 
 import type { AudioPlaybackService, ProbeResult } from './audio-playback.service';
@@ -53,6 +56,9 @@ const setup = (overrides: Partial<WatchOnceServiceOptions> = {}) => {
       releaseClaims,
     } as unknown as MediaLoadClientService,
     audio: { probeFresh, probeFile } as unknown as AudioPlaybackService,
+    sources: {
+      findById: jest.fn(async (id: number) => ({ id, hash: 'abc' }) as unknown as ContentSource),
+    },
     clamAv: { scan },
     sleep,
     now,
@@ -84,6 +90,17 @@ describe('WatchOnceService claim window', () => {
     await service.claim(target, 'owner-1');
     expect(service.hasInFlight(7)).toBe(true);
     service.claimSettled(target, 'owner-1');
+    expect(service.hasInFlight(7)).toBe(false);
+  });
+
+  it('stays in flight after a failed claim write until the caller releases it', async () => {
+    const { service, predownload } = setup();
+    predownload.mockRejectedValueOnce(new Error('media-load down'));
+
+    await expect(service.claim(target, 'owner-1')).rejects.toThrow('media-load down');
+    // The write may have landed before the error: the source stays held until released.
+    expect(service.hasInFlight(7)).toBe(true);
+    await service.releaseClaim(target, 'owner-1');
     expect(service.hasInFlight(7)).toBe(false);
   });
 
@@ -310,7 +327,7 @@ describe('WatchOnceService.release', () => {
 
     await expect(service.release(7)).resolves.toEqual({ status: 'removed', bytes: 42 });
     expect(removeStorageWithResult).toHaveBeenCalledTimes(3);
-    expect(removeStorageWithResult).toHaveBeenCalledWith(7);
+    expect(removeStorageWithResult).toHaveBeenCalledWith(7, {});
     expect(sleep).toHaveBeenCalledTimes(2);
     expect(sleep).toHaveBeenCalledWith(1_000);
   });
@@ -322,6 +339,65 @@ describe('WatchOnceService.release', () => {
     await expect(service.release(7)).resolves.toEqual({ status: 'active_playback' });
     expect(removeStorageWithResult).toHaveBeenCalledTimes(3);
     expect(sleep).toHaveBeenCalledTimes(2);
+  });
+
+  it('decides before each attempt and names the decision time to media-load', async () => {
+    const { service, removeStorageWithResult, sleep } = setup();
+    removeStorageWithResult
+      .mockResolvedValueOnce({ status: 'active_playback' })
+      .mockResolvedValueOnce({ status: 'removed', bytes: 42 });
+    const decide = jest.fn(async () => true);
+
+    await expect(service.release(7, decide)).resolves.toEqual({ status: 'removed', bytes: 42 });
+
+    expect(decide).toHaveBeenCalledTimes(2);
+    expect(sleep).toHaveBeenCalledTimes(1);
+    // The virtual clock moved by the sleep: the second attempt names its own decision time.
+    expect(removeStorageWithResult.mock.calls).toEqual([
+      [7, { unclaimedSince: new Date(0).toISOString() }],
+      [7, { unclaimedSince: new Date(1_000).toISOString() }],
+    ]);
+  });
+
+  it('holds without removing when the decision keeps the source', async () => {
+    const { service, removeStorageWithResult } = setup();
+
+    await expect(service.release(7, async () => false)).resolves.toEqual({ status: 'held' });
+    expect(removeStorageWithResult).not.toHaveBeenCalled();
+  });
+
+  it('holds while an admission is claiming the source, before its claim is written', async () => {
+    const { service, predownload, removeStorageWithResult } = setup();
+    let written!: () => void;
+    predownload.mockImplementationOnce(
+      () => new Promise<boolean>(resolve => (written = () => resolve(true)))
+    );
+    const claiming = service.claim(target, 'owner-1');
+
+    await expect(service.release(7, async () => true)).resolves.toEqual({ status: 'held' });
+    expect(removeStorageWithResult).not.toHaveBeenCalled();
+    written();
+    await claiming;
+  });
+
+  it('holds when an admission begins claiming the source while the decision reads', async () => {
+    const { service, removeStorageWithResult } = setup();
+
+    const outcome = await service.release(7, async () => {
+      void service.claim(target, 'owner-1');
+      return true;
+    });
+    expect(outcome).toEqual({ status: 'held' });
+    expect(removeStorageWithResult).not.toHaveBeenCalled();
+  });
+
+  it('does not retry a removal media-load refused for a newer claim', async () => {
+    const { service, removeStorageWithResult, sleep } = setup();
+    removeStorageWithResult.mockResolvedValue({ status: 'claimed' });
+
+    await expect(service.release(7, async () => true)).resolves.toEqual({ status: 'claimed' });
+    expect(removeStorageWithResult).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
   });
 
   it('returns other removal outcomes immediately', async () => {
@@ -355,6 +431,103 @@ describe('WatchOnceService file claims', () => {
     expect(releaseClaims).toHaveBeenCalledWith(7, 'owner-1', 'watched');
   });
 
+  it("keeps the shared claim while another of the owner's admissions or sessions uses it", async () => {
+    const { service, releaseClaims } = setup();
+    await service.claim(target, 'owner-1');
+    await service.claim(target, 'owner-1');
+
+    // The other tab is still verifying: only this admission settles.
+    await service.releaseClaim(target, 'owner-1');
+    expect(releaseClaims).not.toHaveBeenCalled();
+    expect(service.hasInFlight(7)).toBe(true);
+
+    // The last admission ends, but a session of the owner plays the source.
+    await service.releaseClaim(target, 'owner-1', () => true);
+    expect(releaseClaims).not.toHaveBeenCalled();
+    expect(service.hasInFlight(7)).toBe(false);
+  });
+
+  it('settles an admission whose release fails, and retries the release in the sweep', async () => {
+    const { service, releaseClaims } = setup();
+    await service.claim(target, 'owner-1');
+    releaseClaims.mockRejectedValueOnce(new Error('media-load unreachable'));
+
+    await expect(service.releaseClaim(target, 'owner-1')).resolves.toBeUndefined();
+    expect(service.hasInFlight(7)).toBe(false);
+
+    await service.retryReleases();
+    expect(releaseClaims).toHaveBeenCalledTimes(2);
+    await service.retryReleases();
+    expect(releaseClaims).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops a failed release once the owner claims the source again', async () => {
+    const { service, releaseClaims } = setup();
+    await service.claim(target, 'owner-1');
+    releaseClaims.mockRejectedValueOnce(new Error('media-load unreachable'));
+    await service.releaseClaim(target, 'owner-1');
+
+    await service.claim(target, 'owner-1');
+    service.claimSettled(target, 'owner-1');
+    await service.retryReleases();
+
+    // The new claim holds a granted session: the old failure must not release it.
+    expect(releaseClaims).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips a failed release the owner cancelled while the sweep retried another', async () => {
+    const { service, releaseClaims } = setup();
+    const other = { ...target, source: { ...target.source, id: 8 } } as typeof target;
+    releaseClaims.mockRejectedValueOnce(new Error('down')).mockRejectedValueOnce(new Error('down'));
+    await service.claim(target, 'owner-1');
+    await service.releaseClaim(target, 'owner-1');
+    await service.claim(other, 'owner-2');
+    await service.releaseClaim(other, 'owner-2');
+
+    let answer!: () => void;
+    releaseClaims.mockImplementationOnce(
+      () => new Promise<undefined>(resolve => (answer = () => resolve(undefined)))
+    );
+    const sweep = service.retryReleases();
+    // While source 7's retry waits, owner-2 claims source 8 again and gets a grant.
+    await service.claim(other, 'owner-2');
+    service.claimSettled(other, 'owner-2');
+    answer();
+    await sweep;
+
+    expect((releaseClaims.mock.calls as unknown as Array<[number]>).map(call => call[0])).toEqual([
+      7, 8, 7,
+    ]);
+  });
+
+  it('writes a new claim only after a release on its way for the same owner', async () => {
+    const { service, releaseClaims, predownload } = setup();
+    await service.claim(target, 'owner-1');
+    let answer!: () => void;
+    releaseClaims.mockImplementationOnce(
+      () => new Promise<undefined>(resolve => (answer = () => resolve(undefined)))
+    );
+    const releasing = service.releaseClaim(target, 'owner-1');
+
+    const claiming = service.claim(target, 'owner-1');
+    await Promise.resolve();
+    expect(predownload).toHaveBeenCalledTimes(1);
+    answer();
+    await Promise.all([releasing, claiming]);
+    expect(predownload).toHaveBeenCalledTimes(2);
+  });
+
+  it('counts a claim in flight before it is written, so a failed claim settles only itself', async () => {
+    const { service, predownload, releaseClaims } = setup();
+    await service.claim(target, 'owner-1');
+    predownload.mockRejectedValueOnce(new Error('media-load unreachable'));
+    await expect(service.claim(target, 'owner-1')).rejects.toThrow('media-load unreachable');
+
+    await service.releaseClaim(target, 'owner-1');
+    expect(service.hasInFlight(7)).toBe(true);
+    expect(releaseClaims).not.toHaveBeenCalled();
+  });
+
   it('detects a season pack with sibling video files', async () => {
     const { service, getMediaFiles } = setup();
     getMediaFiles.mockResolvedValueOnce({
@@ -369,7 +542,28 @@ describe('WatchOnceService file claims', () => {
     });
 
     await expect(service.hasSiblingVideoFiles(7)).resolves.toBe(true);
-    expect(getMediaFiles).toHaveBeenCalledWith(expect.objectContaining({ source: { id: 7 } }));
+    // The stored source, with its hash: an id alone would replace media-load's description.
+    expect(getMediaFiles).toHaveBeenCalledWith(
+      expect.objectContaining({ source: { id: 7, hash: 'abc' } })
+    );
+  });
+
+  it('keeps a source that is no longer stored', async () => {
+    const { service, getMediaFiles } = setup({ sources: { findById: jest.fn(async () => null) } });
+
+    await expect(service.hasSiblingVideoFiles(7)).resolves.toBe(true);
+    expect(getMediaFiles).not.toHaveBeenCalled();
+  });
+
+  it("keeps a source in flight until each of an owner's claims settles", async () => {
+    const { service } = setup();
+    await service.claim(target, 'owner-1');
+    await service.claim(target, 'owner-1');
+
+    service.claimSettled(target, 'owner-1');
+    expect(service.hasInFlight(7)).toBe(true);
+    service.claimSettled(target, 'owner-1');
+    expect(service.hasInFlight(7)).toBe(false);
   });
 
   it('does not treat a single video file as a season pack', async () => {

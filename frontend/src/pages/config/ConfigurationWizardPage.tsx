@@ -110,7 +110,16 @@ export const ConfigurationWizardPage: FC<Props> = ({ onDismiss, onSourcesChosen 
   const [saveServiceConfig] = useSaveServiceConfigMutation();
   const { values, dirtyServices, handleChange, getServiceEntries, markServiceSaved } =
     useConfigForm(entries);
+  // Read after a save settles: an edit made while it ran keeps the step open.
+  const dirtyServicesRef = useRef(dirtyServices);
+  dirtyServicesRef.current = dirtyServices;
+  // The latest action of each service: an earlier one that finishes later neither clears its
+  // state nor moves the wizard on.
+  const latestAction = useRef(new Map<string, number>());
+  const nextAction = useRef(0);
   const [step, setStep] = useState(0);
+  const stepRef = useRef(step);
+  stepRef.current = step;
   const [optionalService, setOptionalService] = useState<string | null>(null);
   const [results, setResults] = useState<Record<string, ConfigServiceActionResult>>({});
   const [actions, setActions] = useState<Record<string, 'testing' | 'saving' | 'saved'>>({});
@@ -230,11 +239,17 @@ export const ConfigurationWizardPage: FC<Props> = ({ onDismiss, onSourcesChosen 
   const runAction = useCallback(
     async (service: string, action: 'test' | 'save') => {
       const startedAt = Date.now();
+      const operation = ++nextAction.current;
+      latestAction.current.set(service, operation);
+      const owns = () => latestAction.current.get(service) === operation;
+      const startedOnStep = stepRef.current;
       setActions(current => ({ ...current, [service]: action === 'save' ? 'saving' : 'testing' }));
+      // What was sent: an edit made while it saves stays to be saved
+      const submitted = getServiceEntries(service);
       const response =
         action === 'test'
-          ? await testServiceConfig({ service, entries: getServiceEntries(service) })
-          : await saveServiceConfig({ service, entries: getServiceEntries(service) });
+          ? await testServiceConfig({ service, entries: submitted })
+          : await saveServiceConfig({ service, entries: submitted });
       const responseData = 'data' in response ? response.data : undefined;
       const consumerResults = responseData?.services ?? [];
       const reactivatedServices: string[] =
@@ -272,12 +287,19 @@ export const ConfigurationWizardPage: FC<Props> = ({ onDismiss, onSourcesChosen 
       }));
       const savedSuccessfully = action === 'save' && Boolean(responseData?.success);
       if (savedSuccessfully) {
-        markServiceSaved(service);
+        markServiceSaved(service, submitted);
         setSavedServices(current => new Set(current).add(service));
-        setActions(current => ({ ...current, [service]: 'saved' }));
+        if (owns()) setActions(actions => ({ ...actions, [service]: 'saved' }));
         await wait(1500);
-        if (!optionalService) setStep(current => current + 1);
+        if (
+          owns() &&
+          !optionalService &&
+          stepRef.current === startedOnStep &&
+          !dirtyServicesRef.current.has(service)
+        )
+          setStep(step => step + 1);
       }
+      if (!owns()) return;
       setActions(current => {
         const next = { ...current };
         delete next[service];
@@ -433,8 +455,8 @@ export const ConfigurationWizardPage: FC<Props> = ({ onDismiss, onSourcesChosen 
   );
   const canContinue =
     isOptionalStep ||
-    savedServices.has(currentName) ||
-    (!dirtyServices.has(currentName) && hasCompleteRequiredValues);
+    (!dirtyServices.has(currentName) &&
+      (savedServices.has(currentName) || hasCompleteRequiredValues));
   const hasPreviousStep = isOptionalStep || step > 0;
   const currentResult = results[currentName];
   const nextStepHint = !canContinue

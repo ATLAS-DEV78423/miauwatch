@@ -461,6 +461,7 @@ export class DownloadLifecycle {
   async sweepExpiredClaims(): Promise<void> {
     try {
       await this.renewActivePlaybackClaims();
+      await this.releaseUnloadedReservations();
       const sourceIds = await this.storageService.deleteClaims({ expiredAt: new Date() });
       // Their claims are gone already: one source failing must not leave the rest attached.
       for (const sourceId of sourceIds) {
@@ -472,6 +473,33 @@ export class DownloadLifecycle {
       }
     } catch (error) {
       logger.warn('DownloadService', 'Failed to sweep expired storage claims', error);
+    }
+  }
+
+  /**
+   * Release the reservation of every storage whose torrent is not loaded and that nothing plays
+   * or claims. Detaching a torrent releases its reservation, but a download whose torrent was
+   * never loaded again (a restart, an import) kept reserving its full size, which nothing would
+   * fill: an abandoned partial download held room the budget could not give anyone else. What it
+   * downloaded stays, charged as it is on disk; a new claim reserves again before downloading.
+   */
+  private async releaseUnloadedReservations(): Promise<void> {
+    const loaded = this.torrents.client.torrents;
+    for (const storage of await this.storageService.findReservedStorages()) {
+      const hash = storage.contentSource?.hash?.toLowerCase();
+      const isLoaded = loaded.some(torrent =>
+        hash ? torrent.infoHash?.toLowerCase() === hash : torrent.path === storage.location
+      );
+      if (isLoaded || this.playback.isPlaybackActive(storage.sourceId)) continue;
+      try {
+        await this.storageService.releaseReservation(storage.sourceId);
+      } catch (error) {
+        logger.warn(
+          'DownloadService',
+          `Failed to release reservation for source ${storage.sourceId}`,
+          error
+        );
+      }
     }
   }
 
