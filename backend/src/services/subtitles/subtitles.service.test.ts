@@ -1045,6 +1045,142 @@ describe('subtitle ranking and durable downloads', () => {
     ]);
   });
 
+  // Fix round 1: the dedupe KEY normalizes both sides (eng/en-US -> en, unrecognized ->
+  // und); displayed candidate.language values stay as written.
+  it('CP3.2 fix dedupes eng/en-US http tracks against en sidecar and und/unrecognized against und sidecar', async () => {
+    const { service, source, sourceSubtitles, sourcesClient, config } = setupTest(directory);
+    config.get.mockReturnValue(undefined);
+    httpSource(source as never);
+    sourceSubtitles.discover.mockResolvedValue([
+      {
+        fileId: '9:movie.ts:torrent:movie.en.vtt',
+        provider: 'torrent',
+        language: 'en',
+        release: 'movie.en.vtt',
+        hearingImpaired: false,
+        path: 'movie.en.vtt',
+      },
+      {
+        fileId: '9:movie.ts:torrent:movie.vtt',
+        provider: 'torrent',
+        language: 'und',
+        release: 'movie.vtt',
+        hearingImpaired: false,
+        path: 'movie.vtt',
+      },
+    ]);
+    sourcesClient.resolveHttp.mockResolvedValue({
+      url: 'https://media.example/movie.ts',
+      headers: {},
+      subtitles: [
+        {
+          id: 'eng-1',
+          language: 'eng',
+          label: 'English',
+          format: 'vtt' as const,
+          url: 'https://subs.example/eng.vtt?token=AAA',
+        },
+        {
+          id: 'en-us-1',
+          language: 'en-US',
+          label: 'English (US)',
+          format: 'vtt' as const,
+          url: 'https://subs.example/en-us.vtt?token=AAA',
+        },
+        {
+          id: 'xx-1',
+          language: 'xx',
+          label: 'Unknown',
+          format: 'vtt' as const,
+          url: 'https://subs.example/xx.vtt?token=AAA',
+        },
+        {
+          id: 'und-1',
+          language: 'und',
+          label: 'Mystery',
+          format: 'vtt' as const,
+          url: 'https://subs.example/und.vtt?token=AAA',
+        },
+        {
+          id: 'es-1',
+          language: 'es',
+          label: 'Español',
+          format: 'vtt' as const,
+          url: 'https://subs.example/es.vtt?token=AAA',
+        },
+        {
+          id: 'fr-1',
+          language: 'fr-FR',
+          label: 'Français',
+          format: 'vtt' as const,
+          url: 'https://subs.example/fr.vtt?token=AAA',
+        },
+      ],
+    });
+    const { candidates } = await service.search('streaming-key', 'user', 'en', false, true);
+    expect(
+      candidates.map(candidate => [
+        candidate.provider,
+        candidate.language,
+        candidate.hearingImpaired,
+      ])
+    ).toEqual([
+      ['torrent', 'en', false],
+      ['torrent', 'und', false],
+      ['http-source', 'es', false],
+      // Displayed language is not mutated by key normalization.
+      ['http-source', 'fr-FR', false],
+    ]);
+  });
+
+  it('CP3.2 fix keeps und and unrecognized http tracks against an en sidecar only', async () => {
+    const { service, source, sourceSubtitles, sourcesClient, config } = setupTest(directory);
+    config.get.mockReturnValue(undefined);
+    httpSource(source as never);
+    sourceSubtitles.discover.mockResolvedValue([
+      {
+        fileId: '9:movie.ts:torrent:movie.en.vtt',
+        provider: 'torrent',
+        language: 'en',
+        release: 'movie.en.vtt',
+        hearingImpaired: false,
+        path: 'movie.en.vtt',
+      },
+    ]);
+    sourcesClient.resolveHttp.mockResolvedValue({
+      url: 'https://media.example/movie.ts',
+      headers: {},
+      subtitles: [
+        {
+          id: 'und-1',
+          language: 'und',
+          label: 'Mystery',
+          format: 'vtt' as const,
+          url: 'https://subs.example/und.vtt?token=AAA',
+        },
+        {
+          id: 'xx-1',
+          language: 'xx',
+          label: 'Unknown',
+          format: 'vtt' as const,
+          url: 'https://subs.example/xx.vtt?token=AAA',
+        },
+      ],
+    });
+    const { candidates } = await service.search('streaming-key', 'user', 'en', false, true);
+    expect(
+      candidates.map(candidate => [
+        candidate.provider,
+        candidate.language,
+        candidate.hearingImpaired,
+      ])
+    ).toEqual([
+      ['torrent', 'en', false],
+      ['http-source', 'und', false],
+      ['http-source', 'xx', false],
+    ]);
+  });
+
   it('CP3.2 keeps embedded and same-language sidecar both listed (pinned no-dedup)', async () => {
     const { service, sourceSubtitles, config } = setupTest(directory);
     config.get.mockReturnValue(undefined);
@@ -1216,10 +1352,21 @@ describe('subtitle ranking and durable downloads', () => {
         } as never,
         sourceSubtitles: realSourceSubtitles as never,
         sourcesClient: {
+          // Fix round 1 real-discover case: an `eng` http track must dedupe against the
+          // canonical `en` sidecar language from real discover(), so search below still
+          // lists only the two torrent sidecars.
           resolveHttp: jest.fn().mockResolvedValue({
             url: 'https://media.example/movie.ts',
             headers: {},
-            subtitles: [],
+            subtitles: [
+              {
+                id: 'eng-1',
+                language: 'eng',
+                label: 'English',
+                format: 'vtt' as const,
+                url: 'https://subs.example/en.vtt?token=AAA',
+              },
+            ],
           }),
         } as never,
         externalSubtitleFetch: jest.fn() as never,
