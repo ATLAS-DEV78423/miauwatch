@@ -84,8 +84,18 @@ export class CatalogClientService extends RemoteService<typeof catalog> {
     return this.recording(language, this.client.search({ query, page, language }));
   }
 
-  discover(genre: SearchGenreKey, page: number, language: string): Promise<SearchResponse> {
-    return this.recording(language, this.client.discover({ genre, page, language }));
+  discover(
+    genre: SearchGenreKey,
+    page: number,
+    language: string,
+    mediaType?: 'movie' | 'tv'
+  ): Promise<SearchResponse> {
+    return this.recording(
+      language,
+      this.client.discover(
+        mediaType ? { genre, page, language, mediaType } : { genre, page, language }
+      )
+    );
   }
 
   /** Every catalog genre, most titles first, then the search shortcuts. */

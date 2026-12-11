@@ -1,8 +1,12 @@
+import type { HomeRowLabel } from '@services/media/home-rows';
+
 export interface ListDto {
   name: string;
   slug: string;
   description: string;
   url: string;
+  /** How the app names a home row in its own language; rows without one show `name`. */
+  label?: HomeRowLabel;
 }
 
 /**

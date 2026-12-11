@@ -72,7 +72,7 @@ describe('list service', () => {
     const result = await makeReady(admin);
     expect(result.success).toBe(true);
     const definitions = await client.definitions({});
-    expect(definitions.map(definition => definition.id)).toContain('trakt-movies-popular');
+    expect(definitions.map(definition => definition.id)).toContain('trakt-trending');
     expect(definitions.every(definition => definition.scope === 'public')).toBe(true);
     expect((await service.fetch(new Request('http://x/health')).then(r => r.json())).state).toBe(
       'ready'
@@ -109,7 +109,7 @@ describe('list service', () => {
       .catch((e: unknown) => e);
     expect(isContractError(progressError, 'bad_request')).toBe(true);
     const pageError = await client
-      .page({ listId: 'trakt-movies-popular', page: 0 })
+      .page({ listId: 'trakt-trending', page: 0 })
       .catch((e: unknown) => e);
     expect(isContractError(pageError, 'bad_request')).toBe(true);
   });

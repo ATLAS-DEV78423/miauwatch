@@ -2,6 +2,7 @@ import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'n
 import { join } from 'node:path';
 
 import type { TraktItem } from './list-normalization';
+import { RequestLane, retryAfterMs } from './trakt-rate-limit';
 
 /** AniList's public GraphQL API: no account or key needed. */
 export const ANILIST_URL = 'https://graphql.anilist.co';
@@ -14,13 +15,50 @@ const RETRY_MS = 3600_000;
 /** Without any copy to serve, a failed first download is retried much sooner. */
 const RETRY_EMPTY_MS = 30_000;
 const PER_PAGE = 50;
+/**
+ * Time between AniList requests: AniList allows 90 a minute, 30 while degraded; this keeps under
+ * 30. A 429 holds every request for its Retry-After.
+ */
+export const ANILIST_SPACING_MS = 2_100;
+/**
+ * How long a page may take, waiting in the lane included: under the backend's 30 s list request
+ * timeout (`LIST_SERVICE_TIMEOUT_MS`), so a page queued behind others fails in time instead of
+ * fetching for a caller that has given up. A caller's own cancel ends it sooner.
+ */
+export const ANILIST_PAGE_DEADLINE_MS = 25_000;
+
+/** `promise`, or `signal`'s reason once it aborts first. */
+const untilAborted = <T>(promise: Promise<T>, signal: AbortSignal): Promise<T> =>
+  new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    if (signal.aborted) return onAbort();
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
 
 type Season = 'WINTER' | 'SPRING' | 'SUMMER' | 'FALL';
 interface AniListDefinition {
   name: string;
   description: string;
   variables: (now: Date) => Record<string, unknown>;
+  /** Lists filtered by format or genre use the filtered query. */
+  filtered?: boolean;
 }
+
+/** AniList genres home has anime rows for, by list id suffix (`anilist-genre-<suffix>`). */
+export const ANILIST_GENRES: Record<string, string> = {
+  action: 'Action',
+  adventure: 'Adventure',
+  comedy: 'Comedy',
+  drama: 'Drama',
+  fantasy: 'Fantasy',
+  horror: 'Horror',
+  music: 'Music',
+  mystery: 'Mystery',
+  romance: 'Romance',
+  'sci-fi': 'Sci-Fi',
+  thriller: 'Thriller',
+};
 
 /** The anime season airing now; December already belongs to the next year's winter. */
 export const currentSeason = (now: Date): { season: Season; seasonYear: number } => {
@@ -34,21 +72,62 @@ export const currentSeason = (now: Date): { season: Season; seasonYear: number }
 /** from AniList's own rankings. */
 export const aniListDefinitions: Record<string, AniListDefinition> = {
   'anilist-season-popular': {
-    name: 'Popular Anime This Season',
+    name: 'Anime this season',
     description: 'The most popular anime airing this season, from AniList',
     variables: now => ({ sort: ['POPULARITY_DESC'], ...currentSeason(now) }),
   },
   'anilist-trending': {
-    name: 'Trending Anime',
+    name: 'Trending anime',
     description: 'Anime trending on AniList',
     variables: () => ({ sort: ['TRENDING_DESC'] }),
   },
+  'anilist-top-rated': {
+    name: 'Top-rated anime',
+    description: 'The best-rated anime on AniList',
+    variables: () => ({ sort: ['SCORE_DESC'] }),
+  },
+  'anilist-movies': {
+    name: 'Anime movies',
+    description: 'The most popular anime films on AniList',
+    variables: () => ({ sort: ['POPULARITY_DESC'], formats: ['MOVIE'] }),
+    filtered: true,
+  },
   'anilist-all-time-popular': {
-    name: 'All-Time Popular Anime',
+    name: 'All-time popular anime',
     description: 'The most popular anime of all time, from AniList',
     variables: () => ({ sort: ['POPULARITY_DESC'] }),
   },
 };
+
+/** An anime genre row (`anilist-genre-action`): served without a definition. */
+const genreDefinition = (listId: string): AniListDefinition | undefined => {
+  const match = /^anilist-genre-([a-z-]+)$/.exec(listId);
+  const genre =
+    match && Object.hasOwn(ANILIST_GENRES, match[1]!) ? ANILIST_GENRES[match[1]!] : null;
+  return genre
+    ? {
+        name: `${genre} anime`,
+        description: `Popular ${genre} anime, from AniList`,
+        variables: () => ({ sort: ['POPULARITY_DESC'], genres: [genre] }),
+        filtered: true,
+      }
+    : undefined;
+};
+
+/**
+ * Every AniList list as a definition, the anime genre rows included: listing them is what makes
+ * the backend store them and refresh them in the background.
+ */
+export const aniListListDefinitions = (): Array<[string, AniListDefinition]> => [
+  ...Object.entries(aniListDefinitions),
+  ...Object.keys(ANILIST_GENRES).map((suffix): [string, AniListDefinition] => [
+    `anilist-genre-${suffix}`,
+    genreDefinition(`anilist-genre-${suffix}`)!,
+  ]),
+];
+
+const definitionOf = (listId: string): AniListDefinition | undefined =>
+  Object.hasOwn(aniListDefinitions, listId) ? aniListDefinitions[listId] : genreDefinition(listId);
 
 const QUERY = `query ($page: Int, $perPage: Int, $sort: [MediaSort], $season: MediaSeason, $seasonYear: Int) {
   Page(page: $page, perPage: $perPage) {
@@ -57,6 +136,16 @@ const QUERY = `query ($page: Int, $perPage: Int, $sort: [MediaSort], $season: Me
           format_in: [TV, TV_SHORT, ONA, OVA, MOVIE, SPECIAL]) { id format }
   }
 }`;
+
+/** QUERY with a format and genre filter (kept apart so the unfiltered query's text is unchanged). */
+const FILTERED_QUERY = `query ($page: Int, $perPage: Int, $sort: [MediaSort], $formats: [MediaFormat], $genres: [String]) {
+  Page(page: $page, perPage: $perPage) {
+    pageInfo { total lastPage }
+    media(type: ANIME, isAdult: false, sort: $sort, genre_in: $genres,
+          format_in: $formats) { id format }
+  }
+}`;
+const ALL_FORMATS = ['TV', 'TV_SHORT', 'ONA', 'OVA', 'MOVIE', 'SPECIAL'];
 
 interface AniListPage {
   data?: {
@@ -85,38 +174,61 @@ export class AniListLists {
   private loadedAt = 0;
   private attemptedAt = 0;
   private loading: Promise<void> | null = null;
+  /** AniList requests, one at a time and spaced (`ANILIST_SPACING_MS`). */
+  private readonly lane: RequestLane;
   private readonly file: string;
 
   constructor(
     dataDir: string,
     private readonly fetchImpl: typeof fetch = fetch,
     private readonly now = Date.now,
-    private readonly urls = { anilist: ANILIST_URL, animeLists: ANIME_LISTS_URL }
+    private readonly urls = { anilist: ANILIST_URL, animeLists: ANIME_LISTS_URL },
+    private readonly spacingMs = ANILIST_SPACING_MS,
+    private readonly deadlineMs = ANILIST_PAGE_DEADLINE_MS
   ) {
+    // Waiting follows the real clock, whatever `now` the lists' dates use
+    this.lane = new RequestLane();
     this.file = join(dataDir, 'anime-ids.json');
   }
 
   has(listId: string): boolean {
-    return Object.hasOwn(aniListDefinitions, listId);
+    return Boolean(definitionOf(listId));
   }
 
   async page(
     listId: string,
-    page: number
+    page: number,
+    signal?: AbortSignal
   ): Promise<{ items: TraktItem[]; totalItems: number; totalPages: number }> {
-    if (!this.has(listId)) throw new Error('List not found');
-    const definition = aniListDefinitions[listId]!;
+    const definition = definitionOf(listId);
+    if (!definition) throw new Error('List not found');
+    const deadline = AbortSignal.timeout(this.deadlineMs);
+    const abort = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    const variables = definition.variables(new Date(this.now()));
+    if (definition.filtered) variables.formats ??= ALL_FORMATS;
     const [, response] = await Promise.all([
-      this.ensureIds(),
-      this.fetchImpl(this.urls.anilist, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({
-          query: QUERY,
-          variables: { page, perPage: PER_PAGE, ...definition.variables(new Date(this.now())) },
-        }),
-        signal: AbortSignal.timeout(15_000),
-      }),
+      // The shared download goes on for other pages; this one stops waiting at its deadline
+      untilAborted(this.ensureIds(), abort),
+      // The deadline counts the wait in the lane too
+      this.lane.run(
+        async () => {
+          const response = await this.fetchImpl(this.urls.anilist, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', accept: 'application/json' },
+            body: JSON.stringify({
+              query: definition.filtered ? FILTERED_QUERY : QUERY,
+              variables: { page, perPage: PER_PAGE, ...variables },
+            }),
+            signal: abort,
+          });
+          // Inside the lane, so the next queued request already waits for it
+          if (response.status === 429)
+            this.lane.coolDown(retryAfterMs(response.headers.get('retry-after')));
+          return response;
+        },
+        this.spacingMs,
+        abort
+      ),
     ]);
     if (!response.ok) throw new Error(`AniList HTTP ${response.status}`);
     const body = (await response.json()) as AniListPage;

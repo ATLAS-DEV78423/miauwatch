@@ -20,12 +20,13 @@ export const createListRoutes = ({ rateLimitGuard, listService }: RouteDeps) => 
         z.object({
           page: z.coerce.number().int().min(0).optional(),
           limit: z.coerce.number().int().min(1).max(20).optional(),
+          lang: z.string().min(2).max(5).optional(),
         })
       ),
       async c => {
         const { user } = c.get('sessionInfo');
-        const { page = 0, limit = 20 } = c.req.valid('query');
-        const result = await listService.getListsPage(user.id, page, limit);
+        const { page = 0, limit = 20, lang } = c.req.valid('query');
+        const result = await listService.getListsPage(user.id, page, limit, lang);
         return c.json({
           results: result.results.map(
             (list): ListDto => ({
@@ -33,6 +34,7 @@ export const createListRoutes = ({ rateLimitGuard, listService }: RouteDeps) => 
               slug: list.slug,
               description: list.description,
               url: `/list/${list.slug}`,
+              ...('label' in list && list.label ? { label: list.label } : {}),
             })
           ),
           page,

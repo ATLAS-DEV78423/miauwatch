@@ -1,0 +1,448 @@
+{
+  "headers": {
+    "access-control-allow-origin": "*",
+    "access-control-expose-headers": "X-Pagination-Page,X-Pagination-Page-Count,X-Pagination-Limit,X-Pagination-Item-Count,X-Trending-User-Count,X-Start-Date,X-End-Date,X-Sort-By,X-Sort-How,X-Private-User,X-Ratelimit,Retry-After,X-Upgrade-URL,X-Applied-Sort-By,X-Applied-Sort-How,X-Search-Ignored-Types,Cache-Control,Pragma,Expires",
+    "age": "2579",
+    "cache-control": "public, max-age=86400, s-maxage=3600",
+    "cache-tag": "discover,trending,movie",
+    "content-type": "application/json; charset=utf-8",
+    "last-modified": "Fri, 25 Sep 2026 14:45:09 GMT",
+    "vary": "query, Origin, accept-encoding",
+    "x-download-options": "noopen",
+    "x-pagination-item-count": "160",
+    "x-pagination-limit": "25",
+    "x-pagination-page": "2",
+    "x-pagination-page-count": "7",
+    "x-permitted-cross-domain-policies": "none",
+    "x-trending-user-count": "14648"
+  },
+  "status": 200,
+  "anonymized": "llm",
+  "data": [
+    {
+      "watchers": 195,
+      "movie": {
+        "ids": {
+          "imdb": "tt37853455",
+          "plex": {
+            "guid": "67ae386f3c22b1734388d86c",
+            "slug": "the-one-night-rule"
+          },
+          "slug": "the-one-night-rule-2026",
+          "tmdb": 1433367,
+          "trakt": 1172561
+        },
+        "year": 2026,
+        "title": "The One-Night Rule"
+      }
+    },
+    {
+      "watchers": 191,
+      "movie": {
+        "ids": {
+          "imdb": "tt16478058",
+          "plex": {
+            "guid": "61c5c4e50ed50814a3b88bc3",
+            "slug": "dance-team-in-formation"
+          },
+          "slug": "dance-team-in-formation-2026",
+          "tmdb": 1514863,
+          "trakt": 1242796
+        },
+        "year": 2026,
+        "title": "Dance Team in Formation"
+      }
+    },
+    {
+      "watchers": 186,
+      "movie": {
+        "ids": {
+          "imdb": "tt30825738",
+          "plex": {
+            "guid": "659eea0148cee3ee85e48609",
+            "slug": "the-wayward-stars"
+          },
+          "slug": "the-wayward-stars-2026",
+          "tmdb": 1228710,
+          "trakt": 993003
+        },
+        "year": 2026,
+        "title": "The Wayward Stars"
+      }
+    },
+    {
+      "watchers": 184,
+      "movie": {
+        "ids": {
+          "imdb": "tt27681354",
+          "plex": {
+            "guid": "6456bd77fc0430a14eb16a44",
+            "slug": "the-grey-ledger"
+          },
+          "slug": "the-grey-ledger-2026",
+          "tmdb": 1122573,
+          "trakt": 903398
+        },
+        "year": 2026,
+        "title": "The Grey Ledger"
+      }
+    },
+    {
+      "watchers": 177,
+      "movie": {
+        "ids": {
+          "imdb": "tt15047880",
+          "plex": {
+            "guid": "6652e893d51f897868580ae9",
+            "slug": "signal-in-the-storm"
+          },
+          "slug": "signal-in-the-storm-2026",
+          "tmdb": 1275779,
+          "trakt": 1036433
+        },
+        "year": 2026,
+        "title": "Signal in the Storm"
+      }
+    },
+    {
+      "watchers": 176,
+      "movie": {
+        "ids": {
+          "imdb": "tt14173636",
+          "plex": {
+            "guid": "60448df6bd881e002cb9471e",
+            "slug": "dinner-upstairs"
+          },
+          "slug": "dinner-upstairs-2026",
+          "tmdb": 950028,
+          "trakt": 763652
+        },
+        "year": 2026,
+        "title": "Dinner Upstairs"
+      }
+    },
+    {
+      "watchers": 168,
+      "movie": {
+        "ids": {
+          "imdb": "tt36073210",
+          "plex": {
+            "guid": "67f728f097f5a99d6f6ca577",
+            "slug": "the-bodyguard-s-promise"
+          },
+          "slug": "the-bodyguard-s-promise-2026",
+          "tmdb": 1440098,
+          "trakt": 1367885
+        },
+        "year": 2026,
+        "title": "The Bodyguard's Promise"
+      }
+    },
+    {
+      "watchers": 167,
+      "movie": {
+        "ids": {
+          "imdb": "tt0120791",
+          "plex": {
+            "guid": "5d77683085719b001f3a2a24",
+            "slug": "the-sisters-inheritance"
+          },
+          "slug": "the-sisters-inheritance-1998",
+          "tmdb": 6435,
+          "trakt": 3616
+        },
+        "year": 1998,
+        "title": "The Sisters\u2019 Inheritance"
+      }
+    },
+    {
+      "watchers": 167,
+      "movie": {
+        "ids": {
+          "imdb": "tt32890033",
+          "plex": {
+            "guid": "6693e558bb02d52ce0523254",
+            "slug": "monster-mayhem"
+          },
+          "slug": "monster-mayhem-2026",
+          "tmdb": 1315772,
+          "trakt": 1075712
+        },
+        "year": 2026,
+        "title": "Monster Mayhem"
+      }
+    },
+    {
+      "watchers": 152,
+      "movie": {
+        "ids": {
+          "imdb": "tt34564059",
+          "plex": {
+            "guid": "6738e193d70f01a8cec05ff0",
+            "slug": "miles-to-midnight"
+          },
+          "slug": "miles-to-midnight-2026",
+          "tmdb": 1386315,
+          "trakt": 1132946
+        },
+        "year": 2026,
+        "title": "Miles to Midnight"
+      }
+    },
+    {
+      "watchers": 151,
+      "movie": {
+        "ids": {
+          "imdb": "tt33305867",
+          "plex": {
+            "guid": "66d6337df928152963ab2f21",
+            "slug": "steam-and-seltzer"
+          },
+          "slug": "steam-and-seltzer-2026",
+          "tmdb": 1341138,
+          "trakt": 1097178
+        },
+        "year": 2026,
+        "title": "Steam and Seltzer"
+      }
+    },
+    {
+      "watchers": 132,
+      "movie": {
+        "ids": {
+          "imdb": "tt33296751",
+          "plex": {
+            "guid": "66d3f92a96f3a722ecbd8f01",
+            "slug": "the-safecracker-s-ear"
+          },
+          "slug": "the-safecracker-s-ear-2026",
+          "tmdb": 1340206,
+          "trakt": 1096313
+        },
+        "year": 2026,
+        "title": "The Safecracker's Ear"
+      }
+    },
+    {
+      "watchers": 124,
+      "movie": {
+        "ids": {
+          "imdb": "tt32333324",
+          "plex": {
+            "guid": "664081d9987087a6b1b31b63",
+            "slug": "the-broken-city"
+          },
+          "slug": "the-broken-city-2026",
+          "tmdb": 1560520,
+          "trakt": 1281643
+        },
+        "year": 2026,
+        "title": "The Broken City"
+      }
+    },
+    {
+      "watchers": 123,
+      "movie": {
+        "ids": {
+          "imdb": "tt31170389",
+          "plex": {
+            "guid": "65c258d1c2bbf6a01e0af8a5",
+            "slug": "vows-in-the-dark"
+          },
+          "slug": "vows-in-the-dark-2026",
+          "tmdb": 1212763,
+          "trakt": 977901
+        },
+        "year": 2026,
+        "title": "Vows in the Dark"
+      }
+    },
+    {
+      "watchers": 119,
+      "movie": {
+        "ids": {
+          "imdb": "tt29356163",
+          "plex": {
+            "guid": "6519a4470dfdf4d7c165c84a",
+            "slug": "dino-island-rescue"
+          },
+          "slug": "dino-island-rescue-2026",
+          "tmdb": 1185806,
+          "trakt": 956219
+        },
+        "year": 2026,
+        "title": "Dino Island Rescue"
+      }
+    },
+    {
+      "watchers": 112,
+      "movie": {
+        "ids": {
+          "imdb": "tt27706593",
+          "plex": {
+            "guid": "645a8897ffc82a95af371638",
+            "slug": "honey-country"
+          },
+          "slug": "honey-country-2026",
+          "tmdb": 1124142,
+          "trakt": 904662
+        },
+        "year": 2026,
+        "title": "Honey Country"
+      }
+    },
+    {
+      "watchers": 109,
+      "movie": {
+        "ids": {
+          "imdb": "tt43617372",
+          "plex": {
+            "guid": "6a409ce26fe1c742e4e1056e",
+            "slug": "you-and-me-against-the-noise"
+          },
+          "slug": "you-and-me-against-the-noise-2026",
+          "tmdb": 1641629,
+          "trakt": 1396965
+        },
+        "year": 2026,
+        "title": "You and Me Against the Noise"
+      }
+    },
+    {
+      "watchers": 107,
+      "movie": {
+        "ids": {
+          "imdb": "tt34385135",
+          "plex": {
+            "guid": "672c9ca5e1cbea4d3571e67c",
+            "slug": "quarantine-at-the-summit"
+          },
+          "slug": "quarantine-at-the-summit-2026",
+          "tmdb": 1375646,
+          "trakt": 1123763
+        },
+        "year": 2026,
+        "title": "Quarantine at the Summit"
+      }
+    },
+    {
+      "watchers": 106,
+      "movie": {
+        "ids": {
+          "imdb": "tt0241527",
+          "plex": {
+            "guid": "5d77682785719b001f3a0d8e",
+            "slug": "the-lantern-key"
+          },
+          "slug": "the-lantern-key-2001",
+          "tmdb": 671,
+          "trakt": 545
+        },
+        "year": 2001,
+        "title": "The Lantern Key"
+      }
+    },
+    {
+      "watchers": 105,
+      "movie": {
+        "ids": {
+          "imdb": "tt34206385",
+          "plex": {
+            "guid": "67230da1ebb3c0191eb65296",
+            "slug": "the-hidden-camera-hour"
+          },
+          "slug": "the-hidden-camera-hour-2026",
+          "tmdb": 1375441,
+          "trakt": 1123558
+        },
+        "year": 2026,
+        "title": "The Hidden Camera Hour"
+      }
+    },
+    {
+      "watchers": 102,
+      "movie": {
+        "ids": {
+          "imdb": "tt32588798",
+          "plex": {
+            "guid": "66696dfc15c356a548795164",
+            "slug": "the-family-curse-returns"
+          },
+          "slug": "the-family-curse-returns-2026",
+          "tmdb": 1302904,
+          "trakt": 1062564
+        },
+        "year": 2026,
+        "title": "The Family Curse Returns"
+      }
+    },
+    {
+      "watchers": 101,
+      "movie": {
+        "ids": {
+          "imdb": "tt11378946",
+          "plex": {
+            "guid": "5e165a6310faa5004010238c",
+            "slug": "beyond-the-spotlight"
+          },
+          "slug": "beyond-the-spotlight-2026",
+          "tmdb": 936075,
+          "trakt": 751145
+        },
+        "year": 2026,
+        "title": "Beyond the Spotlight"
+      }
+    },
+    {
+      "watchers": 101,
+      "movie": {
+        "ids": {
+          "imdb": "tt33612209",
+          "plex": {
+            "guid": "668da3cd701c9385b944d19e",
+            "slug": "runway-the-next-issue"
+          },
+          "slug": "runway-the-next-issue-2026",
+          "tmdb": 1314481,
+          "trakt": 1074519
+        },
+        "year": 2026,
+        "title": "Runway: The Next Issue"
+      }
+    },
+    {
+      "watchers": 97,
+      "movie": {
+        "ids": {
+          "imdb": "tt0848228",
+          "plex": {
+            "guid": "5d77684d61141d001fb181b9",
+            "slug": "earth-s-last-call"
+          },
+          "slug": "earth-s-last-call-2012",
+          "tmdb": 24428,
+          "trakt": 14701
+        },
+        "year": 2012,
+        "title": "Earth\u2019s Last Call"
+      }
+    },
+    {
+      "watchers": 94,
+      "movie": {
+        "ids": {
+          "imdb": "tt27543632",
+          "plex": {
+            "guid": "6444698339b14cd38176a513",
+            "slug": "the-live-in"
+          },
+          "slug": "the-live-in-2025",
+          "tmdb": 1368166,
+          "trakt": 1117195
+        },
+        "year": 2025,
+        "title": "The Live-In"
+      }
+    }
+  ]
+}

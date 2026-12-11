@@ -1,8 +1,26 @@
-import { Not, type Repository } from 'typeorm';
+import { In, type Repository } from 'typeorm';
 
 import type { Database } from '@database/database';
 import { MediaList, MediaListItem, type MediaListItemType } from '@entities/list.entity';
 import { LOCAL_WATCHLIST_SLUG } from '@services/media/list.service';
+
+/** When a refresh generation (`<ms>-<random>`) started; undefined for any other name (`local`). */
+const generationTime = (generation: string): number | undefined => {
+  const match = /^(\d{10,})-/.exec(generation);
+  return match ? Number(match[1]) : undefined;
+};
+
+/**
+ * Which of two refresh generations started later (> 0: `left`); undefined when either is not a
+ * refresh. Refreshes started in the same millisecond are ordered by their random suffix, so every
+ * pair has one winner and the loser never deletes the winner's staged pages.
+ */
+const compareGenerations = (left: string, right: string): number | undefined => {
+  const leftTime = generationTime(left);
+  const rightTime = generationTime(right);
+  if (leftTime === undefined || rightTime === undefined) return undefined;
+  return leftTime - rightTime || (left < right ? -1 : left > right ? 1 : 0);
+};
 
 export class MediaListRepository {
   private readonly repository: Repository<MediaList>;
@@ -95,12 +113,41 @@ export class MediaListRepository {
     );
   }
 
-  async activateGeneration(listId: number, generation: string): Promise<void> {
-    await this.database.transaction(async manager => {
-      await manager
-        .getRepository(MediaList)
-        .update(listId, { activeGeneration: generation, lastSyncedAt: new Date() });
-      await manager.getRepository(MediaListItem).delete({ listId, generation: Not(generation) });
+  /**
+   * Make `generation` the list's live items and drop the ones it replaces. Refreshes of one list
+   * can overlap (a restart reruns them), so a refresh's generation (`<ms>-<random>`) never
+   * replaces a newer one, and a newer refresh's staged pages are kept for its own activation:
+   * before this, two interleaved refreshes deleted each other's pages and left the list empty.
+   * Without `allowEmpty`, a generation with no staged items is not activated (the refresh lost its
+   * titles), so the list keeps what it had. Returns whether the generation went live.
+   */
+  async activateGeneration(
+    listId: number,
+    generation: string,
+    { allowEmpty = true }: { allowEmpty?: boolean } = {}
+  ): Promise<boolean> {
+    return this.database.transaction(async manager => {
+      const lists = manager.getRepository(MediaList);
+      const items = manager.getRepository(MediaListItem);
+      const current = (await lists.findOne({ where: { id: listId } }))?.activeGeneration ?? null;
+      const superseded = current !== null && (compareGenerations(current, generation) ?? 0) > 0;
+      if (superseded || (!allowEmpty && !(await items.countBy({ listId, generation })))) {
+        await items.delete({ listId, generation });
+        return false;
+      }
+      await lists.update(listId, { activeGeneration: generation, lastSyncedAt: new Date() });
+      const staged = await items
+        .createQueryBuilder('item')
+        .select('DISTINCT item.generation', 'generation')
+        .where('item.listId = :listId', { listId })
+        .andWhere('item.generation != :generation', { generation })
+        .getRawMany<{ generation: string }>();
+      const replaced = staged
+        .map(row => row.generation)
+        // Only a newer refresh still staging is kept
+        .filter(other => other === current || (compareGenerations(other, generation) ?? 0) <= 0);
+      if (replaced.length) await items.delete({ listId, generation: In(replaced) });
+      return true;
     });
   }
 

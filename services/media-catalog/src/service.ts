@@ -173,11 +173,13 @@ export const createCatalogService = (context: ServiceContext): Service => {
         ctx.fail('bad_request', `page must be an integer 1..${MAX_SEARCH_PAGE}`);
       return catalog().search(trimmed, page, language);
     },
-    discover: ({ genre, page, language }, ctx) => {
+    discover: ({ genre, page, language, mediaType }, ctx) => {
       if (!SEARCH_GENRE_KEY_PATTERN.test(genre)) ctx.fail('bad_request', 'Invalid genre');
       if (!Number.isInteger(page) || page < 1 || page > MAX_SEARCH_PAGE)
         ctx.fail('bad_request', `page must be an integer 1..${MAX_SEARCH_PAGE}`);
-      return catalog().discover(genre, page, language);
+      if (mediaType !== undefined && mediaType !== 'movie' && mediaType !== 'tv')
+        ctx.fail('bad_request', 'Invalid media type');
+      return catalog().discover(genre, page, language, mediaType);
     },
     searchGenres: ({ language }) => catalog().searchGenres(language),
     batch: async ({ items, language, artworkPriority }, ctx) => {

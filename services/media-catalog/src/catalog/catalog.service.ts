@@ -404,14 +404,21 @@ export class CatalogService {
 
   /**
    * Popular titles for a search genre. A catalog genre only queries the media types its titles
-   * have (TV has no Horror genre, for example), or both while no title carries it yet.
+   * have (TV has no Horror genre, for example), or both while no title carries it yet; with
+   * `mediaType`, only that one (home's genre rows for movies or for shows).
    */
-  discover(genre: SearchGenreKey, page: number, language: string): Promise<ProviderSearchPage> {
+  discover(
+    genre: SearchGenreKey,
+    page: number,
+    language: string,
+    mediaType?: 'movie' | 'tv'
+  ): Promise<ProviderSearchPage> {
     const shortcut = SEARCH_SHORTCUTS[genre as keyof typeof SEARCH_SHORTCUTS];
     if (shortcut) return this.provider.discover(shortcut.filter, page, language);
     const genreId = Number(genre);
     const mediaTypes = this.localization.genreMediaTypes(genreId);
-    const includes = (type: 'movie' | 'tv') => !mediaTypes.length || mediaTypes.includes(type);
+    const includes = (type: 'movie' | 'tv') =>
+      mediaType ? type === mediaType : !mediaTypes.length || mediaTypes.includes(type);
     return this.provider.discover(
       {
         movieGenreIds: includes('movie') ? [genreId] : [],

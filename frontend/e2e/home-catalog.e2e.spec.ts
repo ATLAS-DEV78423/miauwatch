@@ -5,11 +5,11 @@ const adminEmail = process.env['E2E_ADMIN_EMAIL'] ?? 'test@example.com';
 const adminPassword = process.env['E2E_ADMIN_PASSWORD'] ?? 'testpassword123';
 const crossLoadEnabled = process.env['E2E_HOME_CROSS_LOAD'] === 'true';
 
+// Home's fixed Trakt rows, in their order (Anime this season sits between them).
 const fixedHomeLists = [
-  'trakt-movies-popular',
-  'trakt-movies-trending',
-  'trakt-shows-popular',
-  'trakt-shows-trending',
+  'trakt-trending',
+  'trakt-movies-watched-weekly',
+  'trakt-shows-watched-weekly',
 ] as const;
 
 type ListResponseBody = {
@@ -91,13 +91,17 @@ test.describe('Home catalog cross-loading', () => {
   );
   test.describe.configure({ timeout: 120000 });
 
-  test('cross-loads TMDB details for the first four home lists', async ({ page }) => {
+  test('cross-loads TMDB details for the fixed home lists', async ({ page }) => {
     const { listBodies } = captureApiResponses(page);
     await login(page);
     await page.getByRole('main').focus();
 
-    for (const [index, slug] of fixedHomeLists.entries()) {
-      if (index > 0) await page.keyboard.press('ArrowDown');
+    // Rows load as they come near; walking down reaches every fixed row.
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      if (fixedHomeLists.every(slug => listBodies.has(slug))) break;
+      await page.keyboard.press('ArrowDown');
+    }
+    for (const slug of fixedHomeLists) {
       const body = await waitForListBody(listBodies, slug);
       assertHydrated(body, slug);
     }
@@ -119,10 +123,10 @@ test.describe('Home catalog cross-loading', () => {
       has: page.getByRole('heading', { name: topMarvel!.name!, exact: true }),
     });
     await page.getByRole('main').focus();
-    // The fixed rows occupy the first four positions; a bounded walk reaches
+    // The fixed rows come first; a bounded walk reaches
     // the first popular row without causing the infinite popular-list query
     // to fetch another provider page.
-    for (let attempt = 0; attempt < 6; attempt += 1) {
+    for (let attempt = 0; attempt < 10; attempt += 1) {
       if ((await topMarvelRow.locator('button[data-focused]').count()) > 0) break;
       await page.keyboard.press('ArrowDown');
     }

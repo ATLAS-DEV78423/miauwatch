@@ -289,6 +289,27 @@ describe('TraktClient', () => {
     });
   });
 
+  it('reads an unpaginated endpoint as a single page', async () => {
+    globalThis.fetch = (async () =>
+      Response.json([{ ids: { trakt: 1 } }, { ids: { trakt: 2 } }])) as typeof fetch;
+    const client = new TraktClient(
+      'client',
+      'https://trakt.example',
+      'https://auth.trakt.example',
+      'https://app.example/trakt/callback'
+    );
+    await expect(
+      client.page('/recommendations/movies?limit=50', 'token', { paginated: false })
+    ).resolves.toEqual({
+      items: [{ ids: { trakt: 1 } }, { ids: { trakt: 2 } }],
+      totalPages: 1,
+      totalItems: 2,
+    });
+    await expect(client.page('/recommendations/movies?limit=50', 'token')).rejects.toThrow(
+      'X-Pagination-Page-Count'
+    );
+  });
+
   it('accepts an empty provider list with zero pages', async () => {
     globalThis.fetch = (async () =>
       Response.json([], {

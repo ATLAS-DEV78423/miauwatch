@@ -83,7 +83,7 @@ export const listsApi = createApi({
       },
     }),
 
-    /** The lists to display, page by page: the fixed lists first, then popular lists. */
+    /** The lists to display, page by page: home's own rows first, then popular lists. */
     getLists: builder.infiniteQuery<ListsPageResponse, { limit?: number }, number>({
       infiniteQueryOptions: {
         initialPageParam: 0,
@@ -96,7 +96,14 @@ export const listsApi = createApi({
         return authenticatedRequest<ListsPageResponse>({
           requestFn: () =>
             backendClient.api.lists.$get(
-              { query: { page: String(pageParam), limit: String(queryArg?.limit ?? 20) } },
+              {
+                query: {
+                  page: String(pageParam),
+                  limit: String(queryArg?.limit ?? 20),
+                  // Names "Because you watched …" and genre rows in this language
+                  lang: catalogLanguage(),
+                },
+              },
               { headers }
             ),
           session: sessionId,
@@ -107,7 +114,8 @@ export const listsApi = createApi({
           },
         });
       },
-      providesTags: ['Watchlist'],
+      // Watchlist changes add or drop My watchlist; a language change renames the personal rows
+      providesTags: ['Watchlist', 'Catalog'],
     }),
     getWatchlistMembership: builder.query<
       { mediaType: 'movie' | 'tv'; mediaId: number; inWatchlist: boolean },

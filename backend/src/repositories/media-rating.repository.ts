@@ -15,6 +15,12 @@ export class MediaRatingRepository {
     return (await this.repository.findOneBy({ userId, ...media }))?.rating ?? null;
   }
 
+  /** Every rating of an account, in no particular order. */
+  async findByUser(userId: string): Promise<Array<MediaRatingRef & { rating: MediaRatingValue }>> {
+    const ratings = await this.repository.findBy({ userId });
+    return ratings.map(({ mediaType, mediaId, rating }) => ({ mediaType, mediaId, rating }));
+  }
+
   async set(userId: string, media: MediaRatingRef, rating: MediaRatingValue | null): Promise<void> {
     if (rating === null) {
       await this.repository.delete({ userId, ...media });

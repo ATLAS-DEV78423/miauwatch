@@ -48,7 +48,7 @@ const setup = (anilistStatus = 200) => {
       data: { Page: { pageInfo: { total: 120, lastPage: 3 }, media } },
     });
   }) as typeof fetch;
-  return { dir, calls, aniList: new AniListLists(dir, fetchImpl, () => NOW, URLS) };
+  return { dir, calls, aniList: new AniListLists(dir, fetchImpl, () => NOW, URLS, 0) };
 };
 
 describe('AniList lists', () => {
@@ -84,6 +84,89 @@ describe('AniList lists', () => {
     });
   });
 
+  it('holds AniList requests for the Retry-After of a 429', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'anilist-'));
+    dirs.push(dir);
+    const times: number[] = [];
+    let limited = true;
+    const fetchImpl = (async (input: string | URL | Request) => {
+      // A slow id download must not hold back the cooldown
+      if (String(input) === URLS.animeLists)
+        return new Promise<Response>(resolve =>
+          setTimeout(() => resolve(Response.json(fribb)), 300)
+        );
+      times.push(Date.now());
+      if (limited) {
+        limited = false;
+        return new Response('slow down', { status: 429, headers: { 'retry-after': '1' } });
+      }
+      return Response.json({ data: { Page: { pageInfo: { total: 1, lastPage: 1 }, media } } });
+    }) as typeof fetch;
+    const aniList = new AniListLists(dir, fetchImpl, () => NOW, URLS, 0);
+    const [limitedPage, nextPage] = await Promise.allSettled([
+      aniList.page('anilist-trending', 1),
+      aniList.page('anilist-trending', 2),
+    ]);
+    expect(limitedPage.status).toBe('rejected');
+    expect(nextPage.status).toBe('fulfilled');
+    expect(times[1]! - times[0]!).toBeGreaterThanOrEqual(950);
+  });
+
+  it('fails a page whose wait in the lane runs past its deadline, without fetching it', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'anilist-'));
+    dirs.push(dir);
+    let fetched = 0;
+    const fetchImpl = (async (input: string | URL | Request) => {
+      if (String(input) === URLS.animeLists) return Response.json(fribb);
+      fetched += 1;
+      return Response.json({ data: { Page: { pageInfo: { total: 1, lastPage: 1 }, media } } });
+    }) as typeof fetch;
+    // Requests 1 s apart, 300 ms for each page
+    const aniList = new AniListLists(dir, fetchImpl, () => NOW, URLS, 1_000, 300);
+    const [first, second] = await Promise.allSettled([
+      aniList.page('anilist-trending', 1),
+      aniList.page('anilist-trending', 2),
+    ]);
+    expect(first.status).toBe('fulfilled');
+    expect(second.status).toBe('rejected');
+    expect(fetched).toBe(1);
+  });
+
+  it('stops waiting for a slow id download at the page deadline', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'anilist-'));
+    dirs.push(dir);
+    const fetchImpl = (async (input: string | URL | Request) => {
+      if (String(input) === URLS.animeLists)
+        return new Promise<Response>(resolve =>
+          setTimeout(() => resolve(Response.json(fribb)), 2_000)
+        );
+      return Response.json({ data: { Page: { pageInfo: { total: 1, lastPage: 1 }, media } } });
+    }) as typeof fetch;
+    const aniList = new AniListLists(dir, fetchImpl, () => NOW, URLS, 0, 300);
+    const begin = Date.now();
+    await expect(aniList.page('anilist-trending', 1)).rejects.toThrow();
+    expect(Date.now() - begin).toBeLessThan(1_500);
+  });
+
+  it('filters anime movies and genre rows with the filtered query', async () => {
+    const { aniList, calls } = setup();
+    await aniList.page('anilist-movies', 1);
+    await aniList.page('anilist-genre-sci-fi', 1);
+    const requests = calls.filter(c => c.url === URLS.anilist).map(c => c.variables);
+    expect(requests).toEqual([
+      { page: 1, perPage: 50, sort: ['POPULARITY_DESC'], formats: ['MOVIE'] },
+      {
+        page: 1,
+        perPage: 50,
+        sort: ['POPULARITY_DESC'],
+        genres: ['Sci-Fi'],
+        formats: ['TV', 'TV_SHORT', 'ONA', 'OVA', 'MOVIE', 'SPECIAL'],
+      },
+    ]);
+    expect(aniList.has('anilist-genre-cooking')).toBe(false);
+    expect(aniList.has('anilist-top-rated')).toBe(true);
+  });
+
   it('serves one row per show and keeps the id list on disk', async () => {
     const { dir, aniList, calls } = setup();
     const database = new Database(':memory:');
@@ -116,7 +199,8 @@ describe('AniList lists', () => {
       dir,
       (async () => Response.json({ data: { Page: { media } } })) as unknown as typeof fetch,
       () => NOW,
-      URLS
+      URLS,
+      0
     );
     expect((await restarted.page('anilist-all-time-popular', 1)).items).toHaveLength(4);
     expect(calls.filter(c => c.url === URLS.animeLists)).toHaveLength(1);
@@ -151,7 +235,7 @@ describe('AniList lists', () => {
       }
       return Response.json({ data: { Page: { media } } });
     }) as typeof fetch;
-    const aniList = new AniListLists(dir, fetchImpl, () => now, URLS);
+    const aniList = new AniListLists(dir, fetchImpl, () => now, URLS, 0);
     expect((await aniList.page('anilist-trending', 1)).items).toHaveLength(4);
 
     now += 8 * 86400_000;
@@ -180,7 +264,7 @@ describe('AniList lists', () => {
       }
       return Response.json({ data: { Page: { media } } });
     }) as typeof fetch;
-    const aniList = new AniListLists(dir, fetchImpl, () => now, URLS);
+    const aniList = new AniListLists(dir, fetchImpl, () => now, URLS, 0);
 
     await expect(aniList.page('anilist-trending', 1)).rejects.toThrow();
     // Within the short cooldown nothing new starts.

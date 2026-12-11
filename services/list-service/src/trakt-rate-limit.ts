@@ -12,22 +12,58 @@ export function retryAfterMs(value: string | null, now = Date.now()): number {
   return 5_000;
 }
 
-let requestQueue: Promise<unknown> = Promise.resolve();
-let nextRequestAt = 0;
+/**
+ * One provider's request lane: requests run one at a time, each at least its spacing after the
+ * previous one ended, and none before a cooldown (a 429's Retry-After) is over.
+ */
+export class RequestLane {
+  private queue: Promise<unknown> = Promise.resolve();
+  private nextRequestAt = 0;
+  private cooldownUntil = 0;
+
+  constructor(private readonly now: () => number = Date.now) {}
+
+  /** Hold every request until `ms` from now (later cooldowns win). */
+  coolDown(ms: number): void {
+    this.cooldownUntil = Math.max(this.cooldownUntil, this.now() + ms);
+  }
+
+  /**
+   * Run `request` once the lane is free, `spacingMs` after the previous one. A request whose
+   * `signal` aborts while it waits is dropped without using a slot, and the ones behind it move up.
+   */
+  run<T>(request: () => Promise<T>, spacingMs: number, signal?: AbortSignal): Promise<T> {
+    const pending = this.queue
+      .catch(() => undefined)
+      .then(async () => {
+        for (;;) {
+          signal?.throwIfAborted();
+          const delay = Math.max(this.nextRequestAt, this.cooldownUntil) - this.now();
+          if (delay <= 0) break;
+          await new Promise<void>(resolve => {
+            const done = () => {
+              clearTimeout(timer);
+              signal?.removeEventListener('abort', done);
+              resolve();
+            };
+            const timer = setTimeout(done, delay);
+            signal?.addEventListener('abort', done, { once: true });
+          });
+        }
+        try {
+          return await request();
+        } finally {
+          this.nextRequestAt = this.now() + spacingMs;
+        }
+      });
+    this.queue = pending;
+    return pending;
+  }
+}
+
+const traktLane = new RequestLane();
 
 /** One shared provider lane prevents bursts after a cooldown across all accounts. */
 export function withTraktRequestSlot<T>(method: string, request: () => Promise<T>): Promise<T> {
-  const pending = requestQueue
-    .catch(() => undefined)
-    .then(async () => {
-      const delay = nextRequestAt - Date.now();
-      if (delay > 0) await new Promise<void>(resolve => setTimeout(resolve, delay));
-      try {
-        return await request();
-      } finally {
-        nextRequestAt = Date.now() + (method === 'GET' ? 300 : 1_000);
-      }
-    });
-  requestQueue = pending;
-  return pending;
+  return traktLane.run(request, method === 'GET' ? 300 : 1_000);
 }

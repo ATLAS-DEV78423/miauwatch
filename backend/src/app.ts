@@ -20,6 +20,7 @@ import { CatalogClientService } from '@services/catalog/catalog-client.service';
 import { ConfigurationService } from '@services/configuration/configuration.service';
 import { ListClientService } from '@services/list/list-client.service';
 import { EpisodeNumberingService } from '@services/media/episode-numbering.service';
+import { HomeTasteService } from '@services/media/home-taste.service';
 import { ListService } from '@services/media/list.service';
 import { MediaService } from '@services/media/media.service';
 import { MediaLoadClientService } from '@services/media-load/media-load-client.service';
@@ -250,6 +251,10 @@ try {
     db.getPlaybackGrantRepository(),
     watchOnceCleanup
   );
+  const mediaRatingRepository = new MediaRatingRepository(db);
+  listService.usePersonalization(
+    new HomeTasteService(progressService, mediaRatingRepository, catalogClient)
+  );
   const playbackSessionService = new PlaybackSessionService({
     db,
     preparation: playablePreparationService,
@@ -440,7 +445,7 @@ try {
   process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 
   const app = createRoutes({
-    mediaRatingService: new MediaRatingService(new MediaRatingRepository(db)),
+    mediaRatingService: new MediaRatingService(mediaRatingRepository),
     storageInventoryService: new StorageInventoryService({
       contentSources: db.getContentSourceRepository(),
       mediaLoadClient,

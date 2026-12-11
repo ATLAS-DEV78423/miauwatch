@@ -24,7 +24,10 @@ const setupTest = () => {
   const listService = {
     getLocalTVWatchlistOwners: jest.fn().mockResolvedValue(['user-1']),
     hasAnyTVWatchlistInterest: jest.fn().mockResolvedValue(true),
+    createRefreshPlan: jest.fn(),
+    activateRefreshGeneration: jest.fn().mockResolvedValue(undefined),
   };
+  const backgroundJobs = { enqueueBulk: jest.fn(), addFanIn: jest.fn() };
   const mediaService = {
     getMovieByMediaId: jest.fn((mediaId: number) => Promise.resolve({ local: { id: mediaId } })),
     getTVShowByMediaId: jest.fn().mockResolvedValue({
@@ -79,7 +82,7 @@ const setupTest = () => {
   };
 
   registerBackgroundJobHandlers({
-    backgroundJobs: { enqueueBulk: jest.fn() } as never,
+    backgroundJobs: backgroundJobs as never,
     cacheService: {} as never,
     securityCleanup: jest.fn(),
     listService: listService as never,
@@ -97,6 +100,7 @@ const setupTest = () => {
   });
 
   return {
+    backgroundJobs,
     handlers,
     listService,
     mediaService,
@@ -107,6 +111,46 @@ const setupTest = () => {
     episodeSource,
   };
 };
+
+describe('list refresh', () => {
+  const plan = (providerItems: number) => ({
+    generation: '1797010294000-aaaaaaaa',
+    listId: 3,
+    pageCount: 2,
+    pageSize: 50,
+    listRank: 0,
+    providerItems,
+  });
+
+  const runPlan = (handlers: Map<string, { run: (payload: unknown) => Promise<void> }>) =>
+    handlers
+      .get('list.refresh.plan')!
+      .run({ slug: 'trakt-trending', maxPages: 2, subjectId: 'public' });
+
+  it("empties the list from the plan's own read when the provider listed nothing", async () => {
+    const { backgroundJobs, handlers, listService } = setupTest();
+    listService.createRefreshPlan.mockResolvedValueOnce(plan(0));
+    await runPlan(handlers);
+
+    // No staging: it would read the pages again, and might find titles to lose
+    expect(backgroundJobs.addFanIn).not.toHaveBeenCalled();
+    expect(listService.activateRefreshGeneration).toHaveBeenCalledWith(
+      3,
+      '1797010294000-aaaaaaaa',
+      true
+    );
+  });
+
+  it('never lets staged pages empty the list', async () => {
+    const { backgroundJobs, handlers, listService } = setupTest();
+    listService.createRefreshPlan.mockResolvedValueOnce(plan(120));
+    await runPlan(handlers);
+    const [, activate] = backgroundJobs.addFanIn.mock.calls.at(-1)!;
+    await handlers.get('list.generation.activate')!.run(activate.payload);
+
+    expect(listService.activateRefreshGeneration).toHaveBeenCalledWith(3, '1797010294000-aaaaaaaa');
+  });
+});
 
 describe('availability check', () => {
   it('checks every key when one fails, then rethrows the first error', async () => {

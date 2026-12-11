@@ -80,8 +80,10 @@ export function registerBackgroundJobHandlers({
           priority: Math.max(20, 90 - plan.listRank * 3 - Math.floor(index / 2)),
         },
       }));
-      if (!pages.length) {
-        await listService.activateRefreshGeneration(plan.listId, plan.generation);
+      // A provider listing nothing empties the list from the plan's own read; staging would read
+      // its pages again and could find titles, which then all lost must not empty it
+      if (!pages.length || plan.providerItems === 0) {
+        await listService.activateRefreshGeneration(plan.listId, plan.generation, true);
         return;
       }
       await backgroundJobs.addFanIn(pages, {
@@ -107,6 +109,7 @@ export function registerBackgroundJobHandlers({
   });
   worker.register('list.generation.activate', {
     concurrency: 1,
+    // Staged pages that lost every title leave the list as it was
     run: ({ generation, listId }) => listService.activateRefreshGeneration(listId, generation),
   });
   worker.register('source.discover', {

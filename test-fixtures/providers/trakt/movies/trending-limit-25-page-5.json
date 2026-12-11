@@ -1,0 +1,448 @@
+{
+  "headers": {
+    "access-control-allow-origin": "*",
+    "access-control-expose-headers": "X-Pagination-Page,X-Pagination-Page-Count,X-Pagination-Limit,X-Pagination-Item-Count,X-Trending-User-Count,X-Start-Date,X-End-Date,X-Sort-By,X-Sort-How,X-Private-User,X-Ratelimit,Retry-After,X-Upgrade-URL,X-Applied-Sort-By,X-Applied-Sort-How,X-Search-Ignored-Types,Cache-Control,Pragma,Expires",
+    "age": "1116",
+    "cache-control": "public, max-age=86400, s-maxage=3600",
+    "cache-tag": "discover,trending,movie",
+    "content-type": "application/json; charset=utf-8",
+    "last-modified": "Fri, 25 Sep 2026 15:09:49 GMT",
+    "vary": "query, Origin, accept-encoding",
+    "x-download-options": "noopen",
+    "x-pagination-item-count": "160",
+    "x-pagination-limit": "25",
+    "x-pagination-page": "5",
+    "x-pagination-page-count": "7",
+    "x-permitted-cross-domain-policies": "none",
+    "x-trending-user-count": "2879"
+  },
+  "status": 200,
+  "anonymized": "llm",
+  "data": [
+    {
+      "watchers": 65,
+      "movie": {
+        "ids": {
+          "imdb": "tt1745960",
+          "plex": {
+            "guid": "5d776be17a53e9001e732ab9",
+            "slug": "one-more-flight"
+          },
+          "slug": "one-more-flight-2022",
+          "tmdb": 361743,
+          "trakt": 297485
+        },
+        "year": 2022,
+        "title": "One More Flight"
+      }
+    },
+    {
+      "watchers": 65,
+      "movie": {
+        "ids": {
+          "imdb": "tt3521164",
+          "plex": {
+            "guid": "5d776af2ad5437001f78dad6",
+            "slug": "beyond-the-reef"
+          },
+          "slug": "beyond-the-reef-2016",
+          "tmdb": 277834,
+          "trakt": 175475
+        },
+        "year": 2016,
+        "title": "Beyond the Reef"
+      }
+    },
+    {
+      "watchers": 65,
+      "movie": {
+        "ids": {
+          "imdb": "tt0120903",
+          "plex": {
+            "guid": "5d7768680ab244002006d256",
+            "slug": "children-of-the-gifted"
+          },
+          "slug": "children-of-the-gifted-2000",
+          "tmdb": 36657,
+          "trakt": 23299
+        },
+        "year": 2000,
+        "title": "Children of the Gifted"
+      }
+    },
+    {
+      "watchers": 64,
+      "movie": {
+        "ids": {
+          "imdb": "tt0458339",
+          "plex": {
+            "guid": "5d77682a103a2d001f564ffb",
+            "slug": "the-first-stand"
+          },
+          "slug": "the-first-stand-2011",
+          "tmdb": 1771,
+          "trakt": 1170
+        },
+        "year": 2011,
+        "title": "The First Stand"
+      }
+    },
+    {
+      "watchers": 64,
+      "movie": {
+        "ids": {
+          "imdb": "tt39390497",
+          "plex": {
+            "guid": "69b8acd1a7417e5e4dd1304f",
+            "slug": "the-last-shift-in-sinaloa"
+          },
+          "slug": "the-last-shift-in-sinaloa-2026",
+          "tmdb": 1621552,
+          "trakt": 1345669
+        },
+        "year": 2026,
+        "title": "The Last Shift in Sinaloa"
+      }
+    },
+    {
+      "watchers": 63,
+      "movie": {
+        "ids": {
+          "imdb": "tt0330373",
+          "plex": {
+            "guid": "5d77682785719b001f3a0d8b",
+            "slug": "the-three-school-trial"
+          },
+          "slug": "the-three-school-trial-2005",
+          "tmdb": 674,
+          "trakt": 548
+        },
+        "year": 2005,
+        "title": "The Three-School Trial"
+      }
+    },
+    {
+      "watchers": 63,
+      "movie": {
+        "ids": {
+          "imdb": "tt1856101",
+          "plex": {
+            "guid": "5d776b95594b2b001e6de3f3",
+            "slug": "the-memory-index"
+          },
+          "slug": "the-memory-index-2017",
+          "tmdb": 335984,
+          "trakt": 216716
+        },
+        "year": 2017,
+        "title": "The Memory Index"
+      }
+    },
+    {
+      "watchers": 63,
+      "movie": {
+        "ids": {
+          "imdb": "tt31195136",
+          "plex": {
+            "guid": "65cc295e16bb4db33e2d07f5",
+            "slug": "quiet-county"
+          },
+          "slug": "quiet-county-2026",
+          "tmdb": 1242332,
+          "trakt": 1005706
+        },
+        "year": 2026,
+        "title": "Quiet County"
+      }
+    },
+    {
+      "watchers": 62,
+      "movie": {
+        "ids": {
+          "imdb": "tt0478970",
+          "plex": {
+            "guid": "5d77690f7a53e9001e6e05a8",
+            "slug": "the-pocket-heist"
+          },
+          "slug": "the-pocket-heist-2015",
+          "tmdb": 102899,
+          "trakt": 73582
+        },
+        "year": 2015,
+        "title": "The Pocket Heist"
+      }
+    },
+    {
+      "watchers": 62,
+      "movie": {
+        "ids": {
+          "imdb": "tt1201607",
+          "plex": {
+            "guid": "5d776838151a60001f24e81b",
+            "slug": "the-last-relics-reckoning"
+          },
+          "slug": "the-last-relics-reckoning-2011",
+          "tmdb": 12445,
+          "trakt": 7229
+        },
+        "year": 2011,
+        "title": "The Last Relics: Reckoning"
+      }
+    },
+    {
+      "watchers": 61,
+      "movie": {
+        "ids": {
+          "imdb": "tt16311594",
+          "plex": {
+            "guid": "61b0a23cc2629c42c5fe61cd",
+            "slug": "f1-one-more-lap"
+          },
+          "slug": "f1-one-more-lap-2025",
+          "tmdb": 911430,
+          "trakt": 729817
+        },
+        "year": 2025,
+        "title": "F1: One More Lap"
+      }
+    },
+    {
+      "watchers": 61,
+      "movie": {
+        "ids": {
+          "imdb": "tt10375624",
+          "plex": {
+            "guid": "5e1632fcef1040003f24861a",
+            "slug": "messages-meant-for-isabelle"
+          },
+          "slug": "messages-meant-for-isabelle-2026",
+          "tmdb": 614945,
+          "trakt": 458282
+        },
+        "year": 2026,
+        "title": "Messages Meant for Isabelle"
+      }
+    },
+    {
+      "watchers": 60,
+      "movie": {
+        "ids": {
+          "imdb": "tt0114709",
+          "plex": {
+            "guid": "5d776828880197001ec90d44",
+            "slug": "room-for-one-more"
+          },
+          "slug": "room-for-one-more-1995",
+          "tmdb": 862,
+          "trakt": 705
+        },
+        "year": 1995,
+        "title": "Room for One More"
+      }
+    },
+    {
+      "watchers": 60,
+      "movie": {
+        "ids": {
+          "imdb": "tt0435761",
+          "plex": {
+            "guid": "5d77683454f42c001f8c435e",
+            "slug": "the-daycare-escape"
+          },
+          "slug": "the-daycare-escape-2010",
+          "tmdb": 10193,
+          "trakt": 5407
+        },
+        "year": 2010,
+        "title": "The Daycare Escape"
+      }
+    },
+    {
+      "watchers": 60,
+      "movie": {
+        "ids": {
+          "imdb": "tt0318627",
+          "plex": {
+            "guid": "5d77682961141d001fb139ee",
+            "slug": "last-extraction"
+          },
+          "slug": "last-extraction-2004",
+          "tmdb": 1577,
+          "trakt": 1033
+        },
+        "year": 2004,
+        "title": "Last Extraction"
+      }
+    },
+    {
+      "watchers": 60,
+      "movie": {
+        "ids": {
+          "imdb": "tt2012616",
+          "plex": {
+            "guid": "5d7768e2fb0d55001f51bc9d",
+            "slug": "motor-city-the-long-payback"
+          },
+          "slug": "motor-city-the-long-payback-2026",
+          "tmdb": 87513,
+          "trakt": 65760
+        },
+        "year": 2026,
+        "title": "Motor City: The Long Payback"
+      }
+    },
+    {
+      "watchers": 60,
+      "movie": {
+        "ids": {
+          "imdb": "tt10794054",
+          "plex": {
+            "guid": "5f4092bb1ae710004114f878",
+            "slug": "gold-below-the-ridge"
+          },
+          "slug": "gold-below-the-ridge-2026",
+          "tmdb": 1433583,
+          "trakt": 1172770
+        },
+        "year": 2026,
+        "title": "Gold Below the Ridge"
+      }
+    },
+    {
+      "watchers": 59,
+      "movie": {
+        "ids": {
+          "imdb": "tt9419884",
+          "plex": {
+            "guid": "5d776d4796b655001fe44b28",
+            "slug": "fractured-realities"
+          },
+          "slug": "fractured-realities-2022",
+          "tmdb": 453395,
+          "trakt": 299910
+        },
+        "year": 2022,
+        "title": "Fractured Realities"
+      }
+    },
+    {
+      "watchers": 59,
+      "movie": {
+        "ids": {
+          "imdb": "tt5095030",
+          "plex": {
+            "guid": "5d776be596b655001fe1f7fa",
+            "slug": "the-quantum-rescue"
+          },
+          "slug": "the-quantum-rescue-2018",
+          "tmdb": 363088,
+          "trakt": 223262
+        },
+        "year": 2018,
+        "title": "The Quantum Rescue"
+      }
+    },
+    {
+      "watchers": 59,
+      "movie": {
+        "ids": {
+          "imdb": "tt1951266",
+          "plex": {
+            "guid": "5d7769957a53e9001e6ea3b8",
+            "slug": "the-final-rebellion"
+          },
+          "slug": "the-final-rebellion-2015",
+          "tmdb": 131634,
+          "trakt": 89543
+        },
+        "year": 2015,
+        "title": "The Final Rebellion"
+      }
+    },
+    {
+      "watchers": 59,
+      "movie": {
+        "ids": {
+          "imdb": "tt8367814",
+          "plex": {
+            "guid": "5d77704aad5437001f81e604",
+            "slug": "a-capital-exit"
+          },
+          "slug": "a-capital-exit-2019",
+          "tmdb": 522627,
+          "trakt": 370883
+        },
+        "year": 2019,
+        "title": "A Capital Exit"
+      }
+    },
+    {
+      "watchers": 59,
+      "movie": {
+        "ids": {
+          "imdb": "tt35519455",
+          "plex": {
+            "guid": "679ffefd06cdece7e7d595c5",
+            "slug": "the-road-that-loops"
+          },
+          "slug": "the-road-that-loops-2026",
+          "tmdb": 1422011,
+          "trakt": 1163200
+        },
+        "year": 2026,
+        "title": "The Road That Loops"
+      }
+    },
+    {
+      "watchers": 58,
+      "movie": {
+        "ids": {
+          "imdb": "tt1130884",
+          "plex": {
+            "guid": "5d7768365af944001f1fa488",
+            "slug": "the-quiet-ward"
+          },
+          "slug": "the-quiet-ward-2010",
+          "tmdb": 11324,
+          "trakt": 6422
+        },
+        "year": 2010,
+        "title": "The Quiet Ward"
+      }
+    },
+    {
+      "watchers": 58,
+      "movie": {
+        "ids": {
+          "imdb": "tt0926084",
+          "plex": {
+            "guid": "5d7768385af944001f1fac9c",
+            "slug": "the-last-relics-flight"
+          },
+          "slug": "the-last-relics-flight-2010",
+          "tmdb": 12444,
+          "trakt": 7228
+        },
+        "year": 2010,
+        "title": "The Last Relics: Flight"
+      }
+    },
+    {
+      "watchers": 57,
+      "movie": {
+        "ids": {
+          "imdb": "tt1825683",
+          "plex": {
+            "guid": "5d776b05fb0d55001f559234",
+            "slug": "the-hidden-kingdom-s-crown"
+          },
+          "slug": "the-hidden-kingdom-s-crown-2018",
+          "tmdb": 284054,
+          "trakt": 181313
+        },
+        "year": 2018,
+        "title": "The Hidden Kingdom\u2019s Crown"
+      }
+    }
+  ]
+}

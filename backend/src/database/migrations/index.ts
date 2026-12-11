@@ -5,6 +5,7 @@ import { backfillSourceVideoVerdicts } from './backfill-source-video-verdicts.mi
 import { backfillStreamingScores } from './backfill-streaming-scores.migration';
 import { clearBrokenTorrentFiles } from './clear-broken-torrent-files.migration';
 import { dropOtherWorkLinks } from './drop-other-work-links.migration';
+import { dropRetiredHomeLists } from './drop-retired-home-lists.migration';
 import { dropSpecialEpisodeFiles } from './drop-special-episode-files.migration';
 import { dropSurplusSourceFiles } from './drop-surplus-source-files.migration';
 import { dropUntitledSpecialLinks } from './drop-untitled-special-links.migration';
@@ -37,4 +38,5 @@ export const migrations: readonly Migration[] = [
   backfillProviderLanguageStats,
   restoreMisjudgedSources,
   dropSurplusSourceFiles,
+  dropRetiredHomeLists,
 ];

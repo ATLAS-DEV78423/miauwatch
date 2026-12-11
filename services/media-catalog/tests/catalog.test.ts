@@ -780,11 +780,13 @@ describe('CatalogService', () => {
       await service.discover('27', 1, 'en');
       await service.discover('99', 1, 'en');
       await service.discover('anime', 1, 'en');
+      await service.discover('18', 1, 'en', 'tv');
 
       expect(provider.discoverFilters).toEqual([
         { movieGenreIds: [27], tvGenreIds: [] },
         { movieGenreIds: [99], tvGenreIds: [99] },
         { movieGenreIds: [16], tvGenreIds: [16], originalLanguage: 'ja' },
+        { movieGenreIds: [], tvGenreIds: [18] },
       ]);
     } finally {
       cleanup();

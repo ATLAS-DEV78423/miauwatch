@@ -10,9 +10,9 @@
     "vary": "query, Origin, accept-encoding",
     "x-download-options": "noopen",
     "x-pagination-item-count": "160",
-    "x-pagination-limit": "50",
-    "x-pagination-page": "4",
-    "x-pagination-page-count": "4",
+    "x-pagination-limit": "25",
+    "x-pagination-page": "7",
+    "x-pagination-page-count": "7",
     "x-permitted-cross-domain-policies": "none",
     "x-trending-user-count": "507"
   },

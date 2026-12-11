@@ -73,11 +73,20 @@ describe('resumeEpisodeProgress', () => {
     const progress = [
       watched(2, 1, '2026-10-22T10:00:00Z'),
       watched(1, 3, '2026-10-20T10:00:00Z'),
-      { ...watched(1, 4, '2026-10-21T10:00:00Z'), state: 'completed' as const },
+      { ...watched(1, 4, '2026-10-19T10:00:00Z'), state: 'completed' as const },
     ];
     expect(resumeEpisodeProgress(progress, 42)?.playable).toMatchObject({ seasonNumber: 2 });
     expect(resumeEpisodeProgress(progress, 42, 1)?.playable).toMatchObject({ episodeNumber: 3 });
     expect(resumeEpisodeProgress(progress, 42, 5)).toBeUndefined();
+  });
+
+  it('passes over an unfinished episode once a later one has newer playback', () => {
+    const progress = [
+      watched(1, 3, '2026-10-20T10:00:00Z'),
+      { ...watched(1, 4, '2026-10-21T10:00:00Z'), state: 'completed' as const },
+    ];
+    expect(resumeEpisodeProgress(progress, 42)?.playable).toMatchObject({ episodeNumber: 4 });
+    expect(resumeEpisodeProgress(progress, 42, 1)?.playable).toMatchObject({ episodeNumber: 4 });
   });
 });
 
@@ -110,10 +119,10 @@ describe('episodeForSeason', () => {
   });
 
   it('opens the episode the show card shows', () => {
-    // Episode 4 is newer, but four seconds in is not watched yet: the card shows episode 3.
+    // Going back to episode 3 for four seconds is not watching it: the card keeps episode 4.
     const progress = [
-      watched(1, 3, '2026-10-20T10:00:00Z'),
-      { ...watched(1, 4, '2026-10-21T10:00:00Z'), positionSeconds: 4 },
+      watched(1, 4, '2026-10-20T10:00:00Z'),
+      { ...watched(1, 3, '2026-10-21T10:00:00Z'), positionSeconds: 4 },
     ];
     const card = progressByMedia(progress).get('show:42');
     const opened = episodeForSeason(
@@ -122,8 +131,24 @@ describe('episodeForSeason', () => {
       progress,
       NOW
     );
-    expect(card?.playable).toMatchObject({ episodeNumber: 3 });
-    expect(opened?.episodeNumber).toBe(3);
+    expect(card?.playable).toMatchObject({ episodeNumber: 4 });
+    expect(opened?.episodeNumber).toBe(4);
+  });
+
+  it("opens the card's episode in its season, and the season's own pick in another", () => {
+    // Season 1 left at E3, then season 2 watched: the card shows S2 E2.
+    const progress = [
+      watched(2, 2, '2026-10-22T10:00:00Z'),
+      watched(2, 1, '2026-10-21T10:00:00Z'),
+      watched(1, 3, '2026-10-20T10:00:00Z'),
+    ];
+    const card = progressByMedia(progress).get('show:42');
+    expect(card?.playable).toMatchObject({ seasonNumber: 2, episodeNumber: 2 });
+    expect(
+      episodeForSeason(season(2, episode(1), episode(2), episode(3)), 42, progress, NOW)
+        ?.episodeNumber
+    ).toBe(2);
+    expect(episodeForSeason(regular, 42, progress, NOW)?.episodeNumber).toBe(3);
   });
 
   it('opens on the first aired episode when earlier ones are unaired', () => {

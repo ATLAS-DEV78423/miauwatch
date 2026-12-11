@@ -21,7 +21,7 @@ import tmdb1368166 from '../../../../test-fixtures/providers/tmdb/3/movie/136816
 import tmdb1423191 from '../../../../test-fixtures/providers/tmdb/3/movie/1423191-append_to_response-translations,images-language-en.json';
 import tmdb1607127 from '../../../../test-fixtures/providers/tmdb/3/movie/1607127-append_to_response-translations,images-language-en.json';
 import popularMoviesFixture from '../../../../test-fixtures/providers/trakt/movies/popular-limit-50-page-1.json';
-import trendingMoviesFixture from '../../../../test-fixtures/providers/trakt/movies/trending-limit-50-page-1.json';
+import trendingMoviesFixture from '../../../../test-fixtures/providers/trakt/movies/trending-limit-25-page-1.json';
 import popularShowsFixture from '../../../../test-fixtures/providers/trakt/shows/popular-limit-50-page-1.json';
 import { type HomeFixtureAssets, homeFixtureAssets, showFallbackAssets } from './home.assets';
 

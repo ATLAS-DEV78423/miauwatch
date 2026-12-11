@@ -479,15 +479,19 @@ export class TraktClient {
   /**
    * Fetch one array response and its nonnegative pagination totals; item shapes are not validated.
    * Provider/transport errors propagate. Non-array data, missing/invalid pagination headers, or
-   * inconsistent zero-page results throw TraktProviderError (502).
+   * inconsistent zero-page results throw TraktProviderError (502). An endpoint Trakt doesn't page
+   * (recommendations) is fetched with `paginated: false`: its whole answer is one page.
    */
   async page<T>(
     path: string,
-    accessToken?: string
+    accessToken?: string,
+    { paginated = true }: { paginated?: boolean } = {}
   ): Promise<{ items: T[]; totalPages: number; totalItems: number }> {
     const response = await this.requestWithHeaders(path, {}, accessToken);
     const items = z.array(z.unknown()).safeParse(response.data);
     if (!items.success) throw new TraktProviderError('Trakt API returned an invalid page', 502);
+    if (!paginated)
+      return { items: items.data as T[], totalPages: 1, totalItems: items.data.length };
     const parsePaginationHeader = (name: string, minimum: number) => {
       const value = response.headers.get(name);
       if (!value || !/^\d+$/.test(value))

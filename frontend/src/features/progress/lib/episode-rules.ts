@@ -1,6 +1,6 @@
 import type { PlayableRef, ProgressEntry } from '@miauwatch/backend';
 
-import { preferredProgress } from './continue-watching';
+import { currentProgress, preferredProgress } from './continue-watching';
 
 interface EpisodeLike {
   episodeNumber: number;
@@ -45,17 +45,22 @@ export function latestEpisodeProgress(
 
 /**
  * The episode details resume: the show's entry (in `seasonNumber` when given) that Continue
- * watching and the show's card pick, so details open the episode the card shows.
+ * watching and the show's card pick, so details open the episode the card shows. Within a
+ * season, only that season's episodes decide which ones the user has moved past.
  */
 export function resumeEpisodeProgress(
   progress: readonly ProgressEntry[],
   showMediaId: number,
   seasonNumber?: number
 ): EpisodeProgress | undefined {
+  const episodes = progress.filter(
+    entry =>
+      entry.playable.kind === 'episode' &&
+      entry.playable.showMediaId === showMediaId &&
+      (seasonNumber === undefined || entry.playable.seasonNumber === seasonNumber)
+  );
   let best: EpisodeProgress | undefined;
-  for (const entry of progress) {
-    if (entry.playable.kind !== 'episode' || entry.playable.showMediaId !== showMediaId) continue;
-    if (seasonNumber !== undefined && entry.playable.seasonNumber !== seasonNumber) continue;
+  for (const entry of currentProgress(episodes)) {
     if (!best || preferredProgress(entry, best) < 0) best = entry as EpisodeProgress;
   }
   return best;
@@ -74,7 +79,8 @@ export function isPlayableEpisode(episode: Pick<EpisodeLike, 'airDate'>, now = D
 }
 
 /**
- * The episode a season opens on: the most recently watched one if it is still playable,
+ * The episode a season opens on: the one the show's card resumes when it is in this season, else
+ * the season's own resume pick, if still playable;
  * otherwise the first playable one, otherwise the first listed (so an unaired season still
  * shows a selection).
  */
@@ -84,7 +90,12 @@ export function episodeForSeason<E extends EpisodeLike>(
   progress: readonly ProgressEntry[],
   now = Date.now()
 ): E | undefined {
-  const watched = resumeEpisodeProgress(progress, showMediaId, season.seasonNumber);
+  // The show-wide pick (the card's episode) when it is in this season; this season's own otherwise
+  const showWide = resumeEpisodeProgress(progress, showMediaId);
+  const watched =
+    showWide?.playable.seasonNumber === season.seasonNumber
+      ? showWide
+      : resumeEpisodeProgress(progress, showMediaId, season.seasonNumber);
   if (watched) {
     const matching = season.episodes.find(
       episode =>

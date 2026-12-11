@@ -1,6 +1,6 @@
 import type { MediaDto, ProgressEntry } from '@miauwatch/backend';
 
-import { preferredProgress } from './continue-watching';
+import { currentProgress, preferredProgress } from './continue-watching';
 
 /** The lookup key of a card: a movie, or a show for any of its episodes. */
 export const progressKey = (media: MediaDto) =>
@@ -21,7 +21,7 @@ export function progressByMedia(
   progress: readonly ProgressEntry[] | undefined
 ): Map<string, ProgressEntry> {
   const result = new Map<string, ProgressEntry>();
-  for (const entry of progress ?? []) {
+  for (const entry of currentProgress(progress ?? [])) {
     const key = entryKey(entry);
     if (!key) continue;
     const current = result.get(key);

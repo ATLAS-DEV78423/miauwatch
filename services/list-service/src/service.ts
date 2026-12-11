@@ -16,7 +16,7 @@ import {
 import { Database } from 'bun:sqlite';
 
 import { ListConfigService } from './config/config.service';
-import { aniListDefinitions, AniListLists } from './anilist';
+import { aniListListDefinitions, AniListLists } from './anilist';
 import { disconnectAssociation, replaceAssociation } from './association-store';
 import { listPage } from './list-page-cache';
 import { PlaybackSync } from './playback-sync';
@@ -33,20 +33,37 @@ export interface ListServiceOptions {
   aniList?: AniListLists;
 }
 
+/**
+ * Home's Trakt rows. Trending now mixes movies and shows; the weekly charts rank what was watched
+ * most in the last seven days. Related titles (`trakt-related-…`) are served without a definition.
+ */
 const publicDefinitions = [
-  ['trakt-movies-popular', 'Popular Movies', 'Popular movies from Trakt'],
-  ['trakt-movies-trending', 'Trending Movies', 'Trending movies from Trakt'],
-  ['trakt-shows-popular', 'Popular Shows', 'Popular shows from Trakt'],
-  ['trakt-shows-trending', 'Trending Shows', 'Trending shows from Trakt'],
+  ['trakt-trending', 'Trending now', 'Movies and shows trending on Trakt'],
+  [
+    'trakt-movies-watched-weekly',
+    'Most watched movies this week',
+    'The movies watched most on Trakt in the last seven days',
+  ],
+  [
+    'trakt-shows-watched-weekly',
+    'Most watched shows this week',
+    'The shows watched most on Trakt in the last seven days',
+  ],
+  ['trakt-movies-boxoffice', 'Box office', "The US weekend box office's top films"],
+  ['trakt-movies-popular', 'Popular movies', 'Popular movies from Trakt'],
+  ['trakt-shows-trending', 'Trending shows', 'Shows trending on Trakt'],
+  ['trakt-shows-popular', 'Popular shows', 'Popular shows from Trakt'],
 ] as const;
 
 const personalDefinitions = [
+  [
+    'trakt-recommendations',
+    'Top picks for you',
+    'Movies and shows Trakt recommends from what you watched and rated',
+  ],
   ['trakt-watchlist-movies', 'Movie Watchlist', 'Your Trakt movie watchlist'],
   ['trakt-watchlist-shows', 'Show Watchlist', 'Your Trakt show watchlist'],
-  ['trakt-favorites-movies', 'Favorite Movies', 'Your favorite Trakt movies'],
-  ['trakt-favorites-shows', 'Favorite Shows', 'Your favorite Trakt shows'],
-  ['trakt-history-movies', 'Movie History', 'Your recently watched Trakt movies'],
-  ['trakt-history-shows', 'Show History', 'Your recently watched Trakt shows'],
+  ['trakt-favorites', 'Your favorites', 'Your favorite movies and shows on Trakt'],
 ] as const;
 
 // Trakt serves a list by its numeric id alone; owner slugs can be null for private accounts.
@@ -62,6 +79,14 @@ const DEVICE_TOKEN_STATES: Record<number, Exclude<ConnectionResult['state'], 'co
   410: 'expired',
   418: 'denied',
 };
+
+const RETIRED_LISTS = [
+  'trakt-movies-trending',
+  'trakt-history-movies',
+  'trakt-history-shows',
+  'trakt-favorites-movies',
+  'trakt-favorites-shows',
+];
 
 const communitySlug = (listId: number) => `trakt-community-${listId}`;
 
@@ -151,6 +176,13 @@ export const createListService = (
       PRIMARY KEY (subject_id, list_id, page)
     )
   `);
+
+  // Cached pages of lists home no longer has (now Trending now and one favorites row); they would
+  // never be read again.
+  database.run(
+    `DELETE FROM list_pages WHERE list_id IN (${RETIRED_LISTS.map(() => '?').join(', ')})`,
+    RETIRED_LISTS
+  );
 
   const config = new ListConfigService();
 
@@ -258,7 +290,7 @@ export const createListService = (
   const aniList = options.aniList ?? new AniListLists(dataDir);
   const definitions = (subjectId?: string): ListServiceDefinition[] => {
     const result = publicDefinitions.map(publicDefinition);
-    for (const [id, { name, description }] of Object.entries(aniListDefinitions))
+    for (const [id, { name, description }] of aniListListDefinitions())
       result.push({
         id,
         slug: id,
@@ -330,8 +362,17 @@ export const createListService = (
         return JSON.parse(open(cached.payload)) as ListServiceDefinitionsPage;
       try {
         const popular = await client().popularLists(page, limit);
+        // Popular lists include copies of one list under another account ("1001 Movies You Must
+        // See Before You Die" twice): keep the first of each name.
+        const names = new Set<string>();
+        const unique = popular.items.filter(entry => {
+          const name = (entry.list.name || '').trim().toLowerCase();
+          if (name && names.has(name)) return false;
+          names.add(name);
+          return true;
+        });
         const result: ListServiceDefinitionsPage = {
-          results: popular.items.map((entry, index) => ({
+          results: unique.map((entry, index) => ({
             id: communitySlug(entry.list.ids.trakt),
             slug: communitySlug(entry.list.ids.trakt),
             name: entry.list.name || 'Untitled Trakt list',
@@ -375,10 +416,11 @@ export const createListService = (
           page,
           association,
           accessToken,
-          fetchPage: (path, token) => client().page(path, token),
+          fetchPage: (path, token, pageOptions) => client().page(path, token, pageOptions),
           aniList,
           seal,
           open,
+          signal: ctx.signal,
         });
         service.notifyStatus();
         return result;

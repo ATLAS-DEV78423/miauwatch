@@ -227,7 +227,11 @@ export const catalog = contract('catalog', '2.2', {
     since: 1,
   }),
   search: call<{ query: string; page: number; language: string }, SearchResponse>({ dedupe: true }),
-  discover: call<{ genre: SearchGenreKey; page: number; language: string }, SearchResponse>({
+  /** Popular titles of a genre; `mediaType` keeps one kind (a catalog genre only, not a shortcut). */
+  discover: call<
+    { genre: SearchGenreKey; page: number; language: string; mediaType?: MediaType },
+    SearchResponse
+  >({
     dedupe: true,
   }),
   /** Every catalog genre, most titles first, then the search shortcuts. */

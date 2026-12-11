@@ -47,10 +47,26 @@ describe('progressByMedia', () => {
         playable: { kind: 'episode', showMediaId: 7, seasonNumber: 1, episodeNumber },
         ...overrides,
       });
-    const watching = episode(3, { positionSeconds: 60, updatedAt: '2026-10-01T00:00:00Z' });
-    const barelyStarted = episode(4, { positionSeconds: 4, updatedAt: '2026-10-02T00:00:00Z' });
+    const barelyStarted = episode(3, { positionSeconds: 4, updatedAt: '2026-10-02T00:00:00Z' });
+    const watching = episode(4, { positionSeconds: 60, updatedAt: '2026-10-01T00:00:00Z' });
 
     const lookup = progressByMedia([watching, barelyStarted]);
     expect(lookup.get(progressKey({ _type: 'tvshow', mediaId: 7 } as MediaDto))).toBe(watching);
+  });
+
+  it('shows the episode the user moved on to, not one left unfinished before it', () => {
+    const episode = (episodeNumber: number, overrides: Partial<ProgressEntry>) =>
+      entry({
+        playable: { kind: 'episode', showMediaId: 7, seasonNumber: 1, episodeNumber },
+        ...overrides,
+      });
+    const leftInCredits = episode(4, { positionSeconds: 95, updatedAt: '2026-10-01T00:00:00Z' });
+    const finished = episode(5, { state: 'completed', updatedAt: '2026-10-02T00:00:00Z' });
+    const opened = episode(6, { positionSeconds: 1, updatedAt: '2026-10-03T00:00:00Z' });
+
+    expect(progressByMedia([leftInCredits, finished, opened]).get('show:7')).toMatchObject({
+      playable: { episodeNumber: 6 },
+      nextEpisode: true,
+    });
   });
 });

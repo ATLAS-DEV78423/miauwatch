@@ -23,8 +23,8 @@ type MediaListResponse = {
 };
 
 type HeroCase = {
-  listSlug: 'trakt-movies-popular' | 'trakt-movies-trending';
-  rowName: 'Popular Movies' | 'Trending Movies';
+  listSlug: 'trakt-movies-watched-weekly' | 'trakt-trending';
+  rowName: 'Most watched movies this week' | 'Trending now';
   mediaId: number;
 };
 
@@ -32,14 +32,26 @@ type HeroCase = {
 // detected face, a small distant subject, close-up faces, a two-person group, a large ensemble,
 // and a single face. All are served by the E2E catalog/image mocks.
 const heroCases: HeroCase[] = [
-  { listSlug: 'trakt-movies-popular', rowName: 'Popular Movies', mediaId: 1368166 },
-  { listSlug: 'trakt-movies-popular', rowName: 'Popular Movies', mediaId: 1275779 },
-  { listSlug: 'trakt-movies-popular', rowName: 'Popular Movies', mediaId: 969681 },
-  { listSlug: 'trakt-movies-trending', rowName: 'Trending Movies', mediaId: 1101383 },
-  { listSlug: 'trakt-movies-trending', rowName: 'Trending Movies', mediaId: 1423191 },
-  { listSlug: 'trakt-movies-trending', rowName: 'Trending Movies', mediaId: 1204680 },
-  { listSlug: 'trakt-movies-trending', rowName: 'Trending Movies', mediaId: 1607127 },
-  { listSlug: 'trakt-movies-trending', rowName: 'Trending Movies', mediaId: 299534 },
+  { listSlug: 'trakt-trending', rowName: 'Trending now', mediaId: 1101383 },
+  { listSlug: 'trakt-trending', rowName: 'Trending now', mediaId: 1423191 },
+  { listSlug: 'trakt-trending', rowName: 'Trending now', mediaId: 1204680 },
+  { listSlug: 'trakt-trending', rowName: 'Trending now', mediaId: 1607127 },
+  { listSlug: 'trakt-trending', rowName: 'Trending now', mediaId: 299534 },
+  {
+    listSlug: 'trakt-movies-watched-weekly',
+    rowName: 'Most watched movies this week',
+    mediaId: 1368166,
+  },
+  {
+    listSlug: 'trakt-movies-watched-weekly',
+    rowName: 'Most watched movies this week',
+    mediaId: 1275779,
+  },
+  {
+    listSlug: 'trakt-movies-watched-weekly',
+    rowName: 'Most watched movies this week',
+    mediaId: 969681,
+  },
 ];
 
 /**
@@ -184,15 +196,26 @@ test.describe('Home hero backdrop centering @snapshot', () => {
 
     const listBodies = captureListResponses(page);
     await login(page);
-    await waitForListBody(listBodies, 'trakt-movies-popular');
-    await waitForListBody(listBodies, 'trakt-movies-trending');
+    await waitForListBody(listBodies, 'trakt-trending');
 
-    let rowName: HeroCase['rowName'] = 'Popular Movies';
     for (const heroCase of heroCases) {
-      if (heroCase.rowName !== rowName) {
+      // Walk down to the case's row (Anime this season can sit between the two). Focus can rest
+      // on a row whose cards are still loading: it's there once the row holds focus, and its
+      // cards are waited for rather than pressing past it
+      const row = page.getByRole('region', { name: heroCase.rowName, exact: true });
+      // A row not rendered yet doesn't hold focus: never wait on it
+      const rowHoldsFocus = async () =>
+        (await row.count()) > 0 &&
+        (await row.evaluate(element => element.closest('[data-nav-within]') !== null));
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        if ((await row.locator('button[data-focused]').count()) > 0) break;
+        if (await rowHoldsFocus()) {
+          await expect(row.locator('button[data-focused]')).toHaveCount(1, { timeout: 30000 });
+          break;
+        }
         await page.keyboard.press('ArrowDown');
-        rowName = heroCase.rowName;
       }
+      await waitForListBody(listBodies, heroCase.listSlug);
       await focusHeroCase(page, heroCase, listBodies);
     }
   });

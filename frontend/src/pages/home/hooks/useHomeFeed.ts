@@ -7,7 +7,7 @@ import type { AppDispatch, RootState } from '@store/store';
 import { useCallback, useEffect, useMemo } from 'react';
 import { shallowEqual, useDispatch, useSelector } from 'react-redux';
 
-import { composeHomeCategories } from '../home-feed';
+import { composeHomeCategories, uniqueHomeRows } from '../home-feed';
 import { cardSelector, progressTitle } from '../media-mappers';
 import { useSessionChange } from './useSessionChange';
 
@@ -41,13 +41,10 @@ export function useHomeFeed({
     isLoading,
     isError,
   } = useGetListsInfiniteQuery({ limit: LISTS_PAGE_SIZE }, { skip: !browsing });
-  // Popular lists can shift between pages while paging; show each list once.
-  const categories = useMemo(() => {
-    const seen = new Set<string>();
-    return (listPages?.pages.flatMap(page => page.results) ?? []).filter(
-      list => !seen.has(list.slug) && Boolean(seen.add(list.slug))
-    );
-  }, [listPages]);
+  const categories = useMemo(
+    () => uniqueHomeRows(listPages?.pages.flatMap(page => page.results) ?? []),
+    [listPages]
+  );
 
   const progressFromStore = useSelector(
     (state: RootState) => progressApi.endpoints.getProgress.select(undefined)(state).data?.progress
