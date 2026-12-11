@@ -73,6 +73,9 @@ const sealedLinkSchema = z.object({
   format: z.unknown().optional(),
   mirrors: z.unknown().optional(),
   stripPrefixUntilTsSync: z.unknown().optional(),
+  // Carried through opaquely like the fields above; `httpLink` re-validates them on resolve.
+  subtitles: z.unknown().optional(),
+  skip: z.unknown().optional(),
 });
 const fileSchema = z.object({
   hash: z.string().regex(/^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$/),

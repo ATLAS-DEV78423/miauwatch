@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import { createClient, isContractError, localTransport, management } from '@miauwatch/contract';
 import {
+  type HttpLink,
   type SourceCandidate,
   sources,
   type SourceSearchRequest,
@@ -35,6 +36,67 @@ const URL_STREAM = {
     filename: 'Example.Movie.2020.1080p.WEB-DL.mkv',
     videoSize: 1_500_000_000,
     proxyHeaders: { request: { Referer: 'https://site.example/', Range: 'bytes=0-' } },
+  },
+};
+const SUBTITLED_STREAM = {
+  name: 'Example [HTTP]',
+  title: 'Example.Movie.2020.1080p.WEB-DL\n💾 1.5 GB',
+  url: 'https://files.example/v/subtitled.mkv?token=abc',
+  behaviorHints: {
+    filename: 'subtitled.mkv',
+    videoSize: 1_500_000_000,
+    proxyHeaders: { request: { Referer: 'https://site.example/' } },
+    miauwatch: {
+      subtitles: [
+        {
+          id: 'en',
+          language: 'en',
+          label: 'English',
+          format: 'vtt',
+          url: 'https://subs.example/en.vtt?token=1',
+          headers: { Referer: 'https://site.example/' },
+        },
+        { language: 'pt-BR', url: 'https://subs.example/pt.SRT' },
+      ],
+      skip: { intro: { start: 10, end: 100 }, credits: { start: 5000, end: 5400 } },
+    },
+  },
+};
+const SUBTITLED_LINK: HttpLink = {
+  url: SUBTITLED_STREAM.url,
+  headers: { referer: 'https://site.example/' },
+  subtitles: [
+    {
+      id: 'en',
+      language: 'en',
+      label: 'English',
+      format: 'vtt',
+      url: 'https://subs.example/en.vtt?token=1',
+      headers: { referer: 'https://site.example/' },
+    },
+    { language: 'pt-BR', format: 'srt', url: 'https://subs.example/pt.SRT' },
+  ],
+  skip: { intro: { start: 10, end: 100 }, credits: { start: 5000, end: 5400 } },
+};
+// Per-track headers are not counted in http-link's 8192-char subtitle URL budget, so ten
+// header-heavy tracks seal far past the 32000-char httpRef cap.
+const OVERSIZED_STREAM = {
+  name: 'Example [HTTP]',
+  title: 'Example.Movie.2020.2160p.WEB-DL\n💾 2.5 GB',
+  url: 'https://files.example/v/oversized.mkv?token=def',
+  behaviorHints: {
+    filename: 'oversized.mkv',
+    videoSize: 2_500_000_000,
+    miauwatch: {
+      subtitles: Array.from({ length: 10 }, (_, i) => ({
+        language: 'en',
+        label: `Track ${i}`,
+        format: 'vtt',
+        url: `https://subs.example/t${i}.vtt`,
+        headers: { 'x-pad': 'a'.repeat(3000), 'x-pad-two': 'b'.repeat(3000) },
+      })),
+      skip: { intro: { start: 0, end: 90 } },
+    },
   },
 };
 const movie: SourceSearchRequest = {
@@ -637,4 +699,96 @@ it('seals the torrent fileRef only when the measured sealed ref fits its cap', (
   expect(dropped).not.toBeNull();
   expect(dropped.fileRef).toBeUndefined();
   expect(dropped.magnetLink).toContain('magnet:');
+});
+
+it('seals subtitle tracks and skip into the httpRef, unreadable and within the cap', () => {
+  const { seal: realSeal, open } = createSeal('unused', 'test');
+  const raw = streamToResult(SUBTITLED_STREAM, 'tt0000001', 'movie')!;
+  const candidate = toCandidate(
+    raw,
+    provider,
+    'imdb',
+    { kind: 'movie' },
+    { ...movie, acceptHttp: true },
+    realSeal
+  )!;
+  expect(candidate.httpRef!.length).toBeLessThanOrEqual(32000);
+  expect(candidate.httpRef).not.toContain('subs.example');
+  expect(candidate.httpRef).not.toContain('files.example');
+  expect(JSON.parse(open(candidate.httpRef!))).toEqual({
+    kind: 'http',
+    provider: 'stremio-files',
+    ...SUBTITLED_LINK,
+  });
+});
+
+it('drops subtitles, never the media link, when the sealed ref would exceed the cap', () => {
+  const { seal: realSeal, open } = createSeal('unused', 'test');
+  const raw = streamToResult(OVERSIZED_STREAM, 'tt0000001', 'movie')!;
+  // Ingestion kept all ten tracks: their headers are outside the subtitle URL budget.
+  expect(raw.link!.subtitles).toHaveLength(10);
+  const candidate = toCandidate(
+    raw,
+    provider,
+    'imdb',
+    { kind: 'movie' },
+    { ...movie, acceptHttp: true },
+    realSeal
+  )!;
+  expect(candidate).not.toBeNull();
+  expect(candidate.httpRef!.length).toBeLessThanOrEqual(32000);
+  expect(candidate.httpRef).not.toContain('subs.example');
+  expect(JSON.parse(open(candidate.httpRef!))).toEqual({
+    kind: 'http',
+    provider: 'stremio-files',
+    url: OVERSIZED_STREAM.url,
+    headers: {},
+    skip: { intro: { start: 0, end: 90 } },
+  });
+});
+
+it('resolves subtitles and skip through search, and an oversized set without subtitles', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'sources-http-subs-'));
+  dirs.push(dataDir);
+  const created = createSourcesService({
+    animeListsUrl: '',
+    dataDir,
+    resolveHost: fixtureResolver,
+    keyFile: join(dataDir, '.key'),
+    encryptionKey: 'test',
+    fetch: fixtureFetch(url =>
+      url.pathname.endsWith('/manifest.json')
+        ? json(ADDON)
+        : json({ streams: [SUBTITLED_STREAM, OVERSIZED_STREAM] })
+    ),
+  });
+  stops.push(created.stop);
+  const transport = localTransport(created.service);
+  const client = createClient(sources, transport);
+  await createClient(management, transport).applyConfig({
+    values: { SOURCES_DISABLE_VPN_CHECK: 'true', SOURCES_HEDGE_MS: '10' },
+  });
+  const view = await client.addStremioProvider({ url: 'https://files.example/manifest.json' });
+  await client.updateProvider({ id: view.id, enabled: true });
+
+  const found: SourceCandidate[] = [];
+  for await (const item of client.search({ ...movie, acceptHttp: true, exhaustive: true }))
+    if (item.type === 'candidate' && item.candidate.transport === 'http')
+      found.push(item.candidate);
+  const subtitled = found.find(c => c.filename === 'subtitled.mkv')!;
+  const oversized = found.find(c => c.filename === 'oversized.mkv')!;
+  expect(subtitled).toBeDefined();
+  expect(oversized).toBeDefined();
+  for (const candidate of [subtitled, oversized]) {
+    expect(candidate.httpRef!.length).toBeLessThanOrEqual(32000);
+    expect(candidate.httpRef).not.toContain('subs.example');
+  }
+  // The sealed schema must not strip the new fields on the way back out.
+  expect(await client.resolveHttp({ ref: subtitled.httpRef! })).toEqual(SUBTITLED_LINK);
+  // Oversized subtitles dropped at sealing; media and skip intact, resolve still succeeds.
+  expect(await client.resolveHttp({ ref: oversized.httpRef! })).toEqual({
+    url: OVERSIZED_STREAM.url,
+    headers: {},
+    skip: { intro: { start: 0, end: 90 } },
+  });
 });
