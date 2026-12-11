@@ -270,6 +270,7 @@ try {
     watchOnce: watchOnceService,
     users: db.getUserRepository(),
     audioHunt: audioHuntService,
+    sourcesClient: sourcesClientService,
   });
   const audioSourcesService = new AudioSourcesService(
     mediaService,
@@ -324,6 +325,7 @@ try {
     playbackSessionService,
     streamService,
     sourceSubtitles: sourceSubtitlesService,
+    sourcesClient: sourcesClientService,
   });
 
   const serverService = {

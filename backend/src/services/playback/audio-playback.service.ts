@@ -70,6 +70,8 @@ export interface AudioPlaybackPreferences {
   playsRemux?: boolean;
   /** Plays an MPEG-TS file as it is (the TV's AVPlay); browsers can't. */
   nativeMpegTs?: boolean;
+  /** Provider-supplied skip windows for this source; merged over chapter-derived ones. */
+  externalSkip?: ExternalSkip;
 }
 
 /**
@@ -170,6 +172,77 @@ const INTRO_CHAPTER =
   /^(?:intro|opening(?:\s+(?:song|theme|credits|titles))?|op\d*|title\s+sequence|main\s+titles)$/;
 /** Longer "intros" are mislabelled episode content and are not offered for skipping. */
 const MAX_INTRO_SECONDS = 5 * 60;
+/** Provider-supplied intros longer than this are mislabelled content, not an opening. */
+const MAX_EXTERNAL_INTRO_SECONDS = 600;
+
+/** Provider-supplied skip windows (from an http source's resolved link), in seconds. */
+export interface ExternalSkip {
+  introStartSeconds?: number;
+  introEndSeconds?: number;
+  creditsStartSeconds?: number;
+  creditsEndSeconds?: number;
+}
+
+type SkipFields = Pick<
+  PlaybackDelivery,
+  'creditsEndSeconds' | 'creditsStartSeconds' | 'introEndSeconds' | 'introStartSeconds'
+>;
+
+/**
+ * Provider skip windows over chapter-derived ones, per pair: a valid external intro replaces
+ * the chapter intro without touching credits, and vice versa. A pair that is invalid (negative,
+ * non-finite, unordered, starting at or past the duration, or an intro over 600s) is dropped
+ * whole, leaving the chapter pair standing. Ends are clamped to a known duration. Credits may
+ * be start-only: only `creditsStartSeconds` is set, as for chapters without a resume point.
+ */
+export function mergeExternalSkip(
+  chapter: SkipFields,
+  external: ExternalSkip | undefined,
+  durationSeconds: number
+): SkipFields {
+  const result = { ...chapter };
+  if (!external) return result;
+  const knownDuration =
+    Number.isFinite(durationSeconds) && durationSeconds > 0 ? durationSeconds : undefined;
+  const finite = (value: number | undefined): value is number =>
+    value !== undefined && Number.isFinite(value);
+
+  if (finite(external.introStartSeconds) && finite(external.introEndSeconds)) {
+    const start = external.introStartSeconds;
+    const end = knownDuration
+      ? Math.min(external.introEndSeconds, knownDuration)
+      : external.introEndSeconds;
+    if (
+      start >= 0 &&
+      external.introEndSeconds > start &&
+      external.introEndSeconds - start <= MAX_EXTERNAL_INTRO_SECONDS &&
+      (!knownDuration || start < knownDuration) &&
+      end > start
+    ) {
+      result.introStartSeconds = start;
+      result.introEndSeconds = end;
+    }
+  }
+
+  if (finite(external.creditsStartSeconds)) {
+    const start = external.creditsStartSeconds;
+    if (start >= 0 && (!knownDuration || start < knownDuration)) {
+      if (external.creditsEndSeconds === undefined) {
+        result.creditsStartSeconds = start;
+        delete result.creditsEndSeconds;
+      } else if (finite(external.creditsEndSeconds) && external.creditsEndSeconds > start) {
+        const end = knownDuration
+          ? Math.min(external.creditsEndSeconds, knownDuration)
+          : external.creditsEndSeconds;
+        if (end > start) {
+          result.creditsStartSeconds = start;
+          result.creditsEndSeconds = end;
+        }
+      }
+    }
+  }
+  return result;
+}
 
 function chapterTitle(chapter: { tags?: { title?: string } }): string {
   return (chapter.tags?.title ?? '').trim().toLowerCase();
@@ -239,13 +312,7 @@ export function explicitIntro(
   return { start, end };
 }
 
-function chapterFields(
-  probe: ProbeResult,
-  durationSeconds: number
-): Pick<
-  PlaybackDelivery,
-  'creditsEndSeconds' | 'creditsStartSeconds' | 'introEndSeconds' | 'introStartSeconds'
-> {
+function chapterFields(probe: ProbeResult, durationSeconds: number): SkipFields {
   const credits = explicitCredits(probe, durationSeconds);
   const intro = explicitIntro(probe, durationSeconds);
   return {
@@ -357,6 +424,11 @@ export function deliveryFromProbe(
   if (!video || !Number.isFinite(durationSeconds) || durationSeconds <= 0) {
     throw new AudioPlaybackError('The selected source has no usable video duration.', 422);
   }
+  const skipFields = mergeExternalSkip(
+    chapterFields(probe, durationSeconds),
+    preferences.externalSkip,
+    durationSeconds
+  );
   const supported = preferences.supportedAudioCodecs ?? ['aac', 'mp3', 'opus', 'vorbis', 'flac'];
   if (audio && !supported.includes(audio.codec ?? '') && preferences.nativeAudioTracks) {
     // A player that switches tracks itself plays a decodable track (e.g. the AC-3 beside a
@@ -460,7 +532,7 @@ export function deliveryFromProbe(
       videoCodec: video.codec_name === 'hevc' ? 'hevc' : 'h264',
       audioCodec,
       durationSeconds,
-      ...chapterFields(probe, durationSeconds),
+      ...skipFields,
       mimeType: '',
       audioTracks,
       defaultAudioTrackIndex,
@@ -490,7 +562,7 @@ export function deliveryFromProbe(
     audioTracks,
     defaultAudioTrackIndex,
     durationSeconds,
-    ...chapterFields(probe, durationSeconds),
+    ...skipFields,
     mimeType: audio?.mimeType ?? `video/mp4; codecs="${videoCodec}, mp4a.40.2"`,
   };
 }
