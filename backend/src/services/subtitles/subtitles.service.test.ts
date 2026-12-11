@@ -7,6 +7,7 @@ import { join } from 'node:path';
 
 import parseTorrent from 'parse-torrent';
 
+import { ExternalSubtitleRefusedError } from './external-subtitle-fetch';
 import { SubtitlesService } from './subtitles.service';
 
 const video = 'Movie.Title.2026.1080p.WEB-DL.H264-GROUP.mkv';
@@ -57,6 +58,7 @@ const setupTest = (directory: string) => {
     getFonts: jest.fn(),
   };
   const sourcesClient = { resolveHttp: jest.fn() };
+  const externalSubtitleFetch = jest.fn();
   const service = new SubtitlesService({
     config: config as never,
     requestService: { request } as never,
@@ -64,6 +66,7 @@ const setupTest = (directory: string) => {
     streamService: streamService as never,
     sourceSubtitles: sourceSubtitles as never,
     sourcesClient: sourcesClient as never,
+    externalSubtitleFetch: externalSubtitleFetch as never,
   });
   const search = (results: unknown[]) => {
     answerSearch(request, results);
@@ -79,6 +82,7 @@ const setupTest = (directory: string) => {
     sourceSubtitles,
     streamService,
     sourcesClient,
+    externalSubtitleFetch,
   };
 };
 
@@ -750,5 +754,102 @@ describe('subtitle ranking and durable downloads', () => {
     await expect(restarted.service.getFont(candidate.id, 'streaming-key')).rejects.toThrow(
       'Subtitle is unavailable'
     );
+  });
+
+  const httpTrack = (token = 'AAA') => ({
+    id: 'en-1',
+    language: 'en',
+    label: 'English',
+    format: 'srt' as const,
+    url: `https://subs.example/en.srt?token=${token}`,
+  });
+  /** Searches an http source carrying `track`, returning the service and its candidate. */
+  const searchHttpTrack = async (
+    setup: ReturnType<typeof setupTest>,
+    track: ReturnType<typeof httpTrack>
+  ) => {
+    setup.config.get.mockReturnValue(undefined);
+    httpSource(setup.source as never);
+    setup.sourcesClient.resolveHttp.mockResolvedValue({
+      url: 'https://media.example/m.mkv',
+      headers: {},
+      subtitles: [track],
+    });
+    return (await setup.service.search('streaming-key', 'user', 'en', false, true)).candidates[0];
+  };
+
+  it('serves an http-source SRT as converted VTT and caches it on disk by fileId', async () => {
+    const setup = setupTest(directory);
+    const candidate = await searchHttpTrack(setup, httpTrack());
+    setup.externalSubtitleFetch.mockResolvedValue(
+      '1\n00:00:01,000 --> 00:00:02,000\nHello café — 中文\n\n'
+    );
+    const track = await setup.service.getTrack(candidate.id, 'streaming-key');
+    expect(track).toContain('WEBVTT');
+    expect(track).toContain('00:00:01.000 --> 00:00:02.000');
+    expect(track).toContain('Hello café — 中文');
+    expect(
+      await readFile(join(directory, `subtitles/http-sources/${candidate.fileId}.vtt`), 'utf8')
+    ).toBe(track);
+    // Served from the disk cache afterwards, without another fetch.
+    expect(await setup.service.getTrack(candidate.id, 'streaming-key')).toBe(track);
+    expect(setup.externalSubtitleFetch).toHaveBeenCalledTimes(1);
+    expect(setup.externalSubtitleFetch.mock.calls[0][0].url).toContain('subs.example');
+  });
+
+  it('keeps non-ASCII VTT cue text intact', async () => {
+    const setup = setupTest(directory);
+    const candidate = await searchHttpTrack(setup, httpTrack());
+    setup.externalSubtitleFetch.mockResolvedValue(
+      'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n«Bonjour» — こんにちは 🎬\n'
+    );
+    const track = await setup.service.getTrack(candidate.id, 'streaming-key');
+    expect(track).toContain('«Bonjour» — こんにちは 🎬');
+  });
+
+  it('serves an empty track, not a crash, for a garbage body', async () => {
+    const setup = setupTest(directory);
+    const candidate = await searchHttpTrack(setup, httpTrack());
+    setup.externalSubtitleFetch.mockResolvedValue('<html>provider error page</html>');
+    await expect(setup.service.getTrack(candidate.id, 'streaming-key')).resolves.toBe('WEBVTT\n\n');
+    // The garbage is not cached: a later request fetches again.
+    await expect(
+      readFile(join(directory, `subtitles/http-sources/${candidate.fileId}.vtt`), 'utf8')
+    ).rejects.toThrow();
+  });
+
+  it('re-resolves once after an expired link (403) and serves the fresh track', async () => {
+    const setup = setupTest(directory);
+    const candidate = await searchHttpTrack(setup, httpTrack('AAA'));
+    setup.externalSubtitleFetch
+      .mockRejectedValueOnce(new ExternalSubtitleRefusedError(403))
+      .mockResolvedValueOnce('1\n00:00:01,000 --> 00:00:02,000\nFresh cue\n');
+    setup.sourcesClient.resolveHttp.mockResolvedValueOnce({
+      url: 'https://media.example/m.mkv',
+      headers: {},
+      subtitles: [httpTrack('BBB')],
+    });
+    const track = await setup.service.getTrack(candidate.id, 'streaming-key');
+    expect(track).toContain('Fresh cue');
+    expect(setup.sourcesClient.resolveHttp).toHaveBeenCalledTimes(2);
+    expect(setup.externalSubtitleFetch).toHaveBeenCalledTimes(2);
+    expect(setup.externalSubtitleFetch.mock.calls[1][0].url).toContain('token=BBB');
+  });
+
+  it('reports unavailable when the re-resolved link is also refused (second 403)', async () => {
+    const setup = setupTest(directory);
+    const candidate = await searchHttpTrack(setup, httpTrack('AAA'));
+    setup.externalSubtitleFetch.mockRejectedValue(new ExternalSubtitleRefusedError(403));
+    setup.sourcesClient.resolveHttp.mockResolvedValue({
+      url: 'https://media.example/m.mkv',
+      headers: {},
+      subtitles: [httpTrack('BBB')],
+    });
+    await expect(setup.service.getTrack(candidate.id, 'streaming-key')).rejects.toThrow(
+      'Subtitle is unavailable'
+    );
+    // One retry only: search resolve + one re-resolve, two fetches.
+    expect(setup.sourcesClient.resolveHttp).toHaveBeenCalledTimes(2);
+    expect(setup.externalSubtitleFetch).toHaveBeenCalledTimes(2);
   });
 });
