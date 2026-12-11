@@ -256,6 +256,149 @@ it('marks HLS links and keeps their mirrors and prefix option', () => {
   ).toEqual({ url: 'https://cdn.example/a.m3u8', headers: {} });
 });
 
+it('keeps valid subtitle tracks and skip on file links (not lost to the format early return)', () => {
+  expect(
+    httpLink(
+      'https://cdn.example/movie.mkv',
+      {},
+      {
+        format: 'file',
+        subtitles: [
+          {
+            id: 'en',
+            language: 'en',
+            label: 'English',
+            format: 'vtt',
+            url: 'https://subs.example/en.vtt?token=1',
+            headers: { Referer: 'https://site.example/', Range: 'bytes=0-', 'X-Bad': 'a\r\nB: 1' },
+          },
+          { language: 'pt-BR', url: 'https://subs.example/pt.SRT' },
+          { id: 5, language: 'not a lang!', label: '  Weird  ', url: 'https://subs.example/w.vtt' },
+        ],
+        skip: { intro: { start: 10, end: 100 }, credits: { start: 5000, end: 5400 } },
+      }
+    )
+  ).toEqual({
+    url: 'https://cdn.example/movie.mkv',
+    headers: {},
+    subtitles: [
+      {
+        id: 'en',
+        language: 'en',
+        label: 'English',
+        format: 'vtt',
+        url: 'https://subs.example/en.vtt?token=1',
+        headers: { referer: 'https://site.example/' },
+      },
+      { language: 'pt-BR', format: 'srt', url: 'https://subs.example/pt.SRT' },
+      { label: 'Weird', format: 'vtt', url: 'https://subs.example/w.vtt' },
+    ],
+    skip: { intro: { start: 10, end: 100 }, credits: { start: 5000, end: 5400 } },
+  });
+  // HLS links carry them too.
+  expect(
+    httpLink(
+      'https://cdn.example/v/index.m3u8',
+      {},
+      {
+        subtitles: [{ url: 'https://subs.example/en.vtt' }],
+        skip: { credits: { start: 300, end: 360 } },
+      }
+    )
+  ).toEqual({
+    url: 'https://cdn.example/v/index.m3u8',
+    headers: {},
+    format: 'hls',
+    subtitles: [{ format: 'vtt', url: 'https://subs.example/en.vtt' }],
+    skip: { credits: { start: 300, end: 360 } },
+  });
+});
+
+it('drops bad subtitle tracks individually and never the link', () => {
+  expect(
+    httpLink(
+      'https://cdn.example/movie.mkv',
+      {},
+      {
+        subtitles: [
+          { format: 'ass', url: 'https://subs.example/en.ass' },
+          { url: 'https://subs.example/en.txt' },
+          { url: 'ftp://subs.example/en.vtt' },
+          { url: 'https://user:pass@subs.example/en.vtt' },
+          { url: 42 },
+          'nonsense',
+          null,
+          { format: 'WEBVTT', url: 'https://subs.example/ok?dl=1' },
+        ],
+      }
+    )
+  ).toEqual({
+    url: 'https://cdn.example/movie.mkv',
+    headers: {},
+    subtitles: [{ format: 'vtt', url: 'https://subs.example/ok?dl=1' }],
+  });
+  // Non-array subtitles / non-object skip: link intact, no fields.
+  expect(httpLink('https://cdn.example/movie.mkv', {}, { subtitles: 'nope', skip: 5 })).toEqual({
+    url: 'https://cdn.example/movie.mkv',
+    headers: {},
+  });
+});
+
+it('caps subtitle tracks at 10, dedupes by language/label/pathname, and enforces a cumulative URL budget', () => {
+  const many = Array.from({ length: 12 }, (_, i) => ({
+    language: 'en',
+    label: `Track ${i}`,
+    url: `https://subs.example/t${i}.vtt`,
+  }));
+  const capped = httpLink('https://cdn.example/movie.mkv', {}, { subtitles: many })!;
+  expect(capped.subtitles).toHaveLength(10);
+  expect(capped.subtitles!.at(-1)!.label).toBe('Track 9');
+
+  const dup = httpLink(
+    'https://cdn.example/movie.mkv',
+    {},
+    {
+      subtitles: [
+        { language: 'en', label: 'English', url: 'https://subs.example/en.vtt?token=1' },
+        { language: 'en', label: 'English', url: 'https://subs.example/en.vtt?token=2' },
+        { language: 'en', label: 'Other', url: 'https://subs.example/en.vtt?token=3' },
+      ],
+    }
+  )!;
+  expect(dup.subtitles).toHaveLength(2);
+
+  // Each URL is 2027 chars; the 8192-char cumulative budget admits four.
+  const big = Array.from({ length: 6 }, (_, i) => ({
+    url: `https://subs.example/${'a'.repeat(2000)}-${i}.vtt`,
+  }));
+  const budgeted = httpLink('https://cdn.example/movie.mkv', {}, { subtitles: big })!;
+  expect(budgeted.subtitles).toHaveLength(4);
+  expect(budgeted.subtitles!.every(t => t.url.includes('subs.example'))).toBe(true);
+});
+
+it('validates skip windows per-window: finite, ordered, non-negative, intro at most 600s', () => {
+  const link = (skip: unknown) => httpLink('https://cdn.example/movie.mkv', {}, { skip })!;
+  expect(link({ intro: { start: 0, end: 90 }, credits: { start: 100, end: 200 } }).skip).toEqual({
+    intro: { start: 0, end: 90 },
+    credits: { start: 100, end: 200 },
+  });
+  // Bad intro never kills good credits, and vice versa.
+  expect(link({ intro: { start: -1, end: 90 }, credits: { start: 100, end: 200 } }).skip).toEqual({
+    credits: { start: 100, end: 200 },
+  });
+  expect(link({ intro: { start: 0, end: 90 }, credits: { start: 200, end: 100 } }).skip).toEqual({
+    intro: { start: 0, end: 90 },
+  });
+  expect(link({ intro: { start: 0, end: Number.NaN } }).skip).toBeUndefined();
+  expect(link({ credits: { start: 0, end: Infinity } }).skip).toBeUndefined();
+  expect(link({ intro: { start: 10, end: 10 } }).skip).toBeUndefined();
+  expect(link({ intro: { start: 0, end: 601 }, credits: { start: 10, end: 20 } }).skip).toEqual({
+    credits: { start: 10, end: 20 },
+  });
+  expect(link({ intro: { start: 0, end: 600 } }).skip).toEqual({ intro: { start: 0, end: 600 } });
+  expect(link({ intro: 'soon' }).skip).toBeUndefined();
+});
+
 it('turns an addon HLS stream into a .ts file', () => {
   const result = streamToResult(
     {
