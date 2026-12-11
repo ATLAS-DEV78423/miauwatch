@@ -506,7 +506,7 @@ describe('PlaybackSessionService', () => {
         preparation: preparation as never,
         config: { getOrThrow: () => 60000 } as never,
         audioPlaybackService: { knownDelivery } as never,
-        sources: { resolveHttp } as never,
+        sourcesClient: { resolveHttp } as never,
       });
 
       const session = await service.create(
