@@ -1,12 +1,13 @@
 import fs from 'fs';
 import os from 'os';
 
-import type { ClaimKind } from '../../src/storage/types';
+import type { ClaimKind, EncryptedStorageLayout } from '../../src/storage/types';
 import { createSource, mockEngineModules, testConfig, testDatabase } from '../helpers/engine';
 
 mockEngineModules();
 
 const { StorageService } = await import('../../src/storage/storage.service');
+const { DownloadLifecycle } = await import('../../src/engine/download/download-lifecycle');
 type StorageService = InstanceType<typeof StorageService>;
 
 /** Bitfields as the backend's TestDataFactory built them (most significant bit first). */
@@ -143,6 +144,195 @@ describe('StorageService', () => {
     });
 
     expect((await storageService.getStorageBySource(source.id))?.encryptedLayout).toBeNull();
+  });
+
+  describe('append-only layout expansion', () => {
+    const video = { path: 'movie.mkv', length: 8, offset: 0 };
+    const sidecar = { path: 'movie.en.vtt', length: 4, offset: 8 };
+    const single: EncryptedStorageLayout = {
+      storeName: 'movie - abcdef12',
+      filenameSalt: 'download-abcdef12',
+      pieceLength: 4,
+      files: [video],
+    };
+    const expanded: EncryptedStorageLayout = { ...single, files: [video, sidecar] };
+
+    /** A pre-feature single-file storage, first attached exactly as production callers do. */
+    const setupSingle = async (storageService: StorageService) => {
+      const source = await testDataFactory.createTestContentSource(0);
+      await storageService.createStorage({
+        sourceId: source.id,
+        location: '/tmp/test/expansion',
+        size: 8,
+        totalPieces: 2,
+        pieceLength: 4,
+        downloadedPieces: testDataFactory.createBitfield(2, 100),
+      });
+      const seen: EncryptedStorageLayout[] = [];
+      storageService.onLayout((id, layout) => {
+        if (id === source.id) seen.push(layout);
+      });
+      await storageService.updateEncryptedLayout(source.id, single);
+      await storageService.recordFiles(source.id, single);
+      return { source, seen };
+    };
+
+    it('accepts an append-only expansion on re-attach (same salt), persists it, upserts rows, re-emits, keeps the bitfield', async () => {
+      const { storageService } = setupTest();
+      const { source, seen } = await setupSingle(storageService);
+
+      // Re-attach with grown piece count: store reopens with the persisted salt, the
+      // learned layout appends the sidecar to the identical video file.
+      await storageService.updateEncryptedLayout(source.id, expanded);
+      await storageService.recordFiles(source.id, expanded);
+
+      const storage = await storageService.getStorageBySource(source.id);
+      expect(storage?.encryptedLayout).toEqual(expanded);
+      // Layout expansion alone never touches progress: the persisted bitfield prefix stands.
+      expect(storage?.downloadedPieces).toEqual(testDataFactory.createBitfield(2, 100));
+      expect(storage?.totalPieces).toBe(2);
+      // storage_file rows agree with the persisted layout (no split-brain).
+      expect(
+        (await storageService.getFiles(source.id)).map(file => [
+          file.path,
+          file.offset,
+          file.length,
+        ])
+      ).toEqual([
+        ['movie.mkv', 0, 8],
+        ['movie.en.vtt', 8, 4],
+      ]);
+      // layoutKnown fires for the first layout and again for the expansion only.
+      expect(seen.map(layout => layout.files.map(file => file.path))).toEqual([
+        ['movie.mkv'],
+        ['movie.mkv', 'movie.en.vtt'],
+      ]);
+      await storageService.updateEncryptedLayout(source.id, expanded);
+      expect(seen).toHaveLength(2);
+    });
+
+    it('rejects a mutated existing file (same salt): layout and rows unchanged, no re-emit', async () => {
+      const { storageService } = setupTest();
+      const { source, seen } = await setupSingle(storageService);
+      const mutated: EncryptedStorageLayout = {
+        ...single,
+        files: [{ ...video, offset: 4 }, sidecar],
+      };
+
+      await storageService.updateEncryptedLayout(source.id, mutated);
+      // Production callers recordFiles right after; it must not diverge from the layout.
+      await storageService.recordFiles(source.id, mutated);
+
+      expect((await storageService.getStorageBySource(source.id))?.encryptedLayout).toEqual(single);
+      expect(
+        (await storageService.getFiles(source.id)).map(file => [
+          file.path,
+          file.offset,
+          file.length,
+        ])
+      ).toEqual([['movie.mkv', 0, 8]]);
+      expect(seen).toHaveLength(1);
+      // Removal is the same mutation class: still first layout wins.
+      await storageService.updateEncryptedLayout(source.id, { ...single, files: [] });
+      expect((await storageService.getStorageBySource(source.id))?.encryptedLayout).toEqual(single);
+    });
+
+    it('keeps salts-only semantics for a different-salt mutation, and expands under a repaired salt', async () => {
+      const { storageService } = setupTest();
+      const { source, seen } = await setupSingle(storageService);
+
+      await storageService.updateEncryptedLayout(source.id, {
+        ...single,
+        storeName: 'must not replace',
+        filenameSalt: 'fixed',
+        files: [{ ...video, length: 12 }, sidecar],
+      });
+      expect((await storageService.getStorageBySource(source.id))?.encryptedLayout).toEqual({
+        ...single,
+        filenameSalt: 'fixed',
+      });
+      expect(seen).toHaveLength(1);
+
+      await storageService.updateEncryptedLayout(source.id, {
+        ...expanded,
+        filenameSalt: 'fixed',
+        storeName: 'must not replace',
+      });
+      expect((await storageService.getStorageBySource(source.id))?.encryptedLayout).toEqual({
+        ...expanded,
+        filenameSalt: 'fixed',
+      });
+      expect(seen.map(layout => layout.files.map(file => file.path))).toEqual([
+        ['movie.mkv'],
+        ['movie.mkv', 'movie.en.vtt'],
+      ]);
+    });
+
+    it('caps an 11-file (video + 10 sidecars) reservation at packBytes', async () => {
+      const { storageService } = setupTest();
+      const source = await testDataFactory.createTestContentSource(0);
+      const pieceLength = 16;
+      const files = [
+        { path: 'movie.mkv', offset: 0, length: 1600 },
+        ...Array.from({ length: 10 }, (_unused, index) => ({
+          path: `movie.${index}.vtt`,
+          offset: 1600 + index * 32,
+          length: 32,
+        })),
+      ];
+      const layout: EncryptedStorageLayout = {
+        storeName: 'movie - abcdef12',
+        filenameSalt: 'download-abcdef12',
+        pieceLength,
+        files,
+      };
+      const packBytes = files.reduce((total, file) => total + file.length, 0); // 1920, unpadded
+
+      // The admission helper is private and its other collaborators unused by it.
+      const lifecycle = new DownloadLifecycle(
+        storageService,
+        testConfig(),
+        {} as never,
+        {} as never,
+        {} as never,
+        {} as never,
+        {} as never,
+        {} as never
+      );
+      const reservationOf = (
+        lifecycle as unknown as {
+          getSelectedFilesReservation: (
+            source: unknown,
+            paths: string[],
+            knownLayout?: EncryptedStorageLayout
+          ) => Promise<{ bytes: number; known: boolean }>;
+        }
+      ).getSelectedFilesReservation.bind(lifecycle);
+
+      // Claiming all 11 files adds 2 boundary pieces each (2272 uncapped); the min() caps at the pack.
+      await expect(
+        reservationOf(
+          { size: 0 },
+          files.map(file => file.path),
+          layout
+        )
+      ).resolves.toEqual({ bytes: packBytes, known: true });
+      await expect(reservationOf({ size: 0 }, ['movie.mkv'], layout)).resolves.toEqual({
+        bytes: 1600 + 2 * pieceLength,
+        known: true,
+      });
+
+      // And admission accepts that capped reservation for the expanded source.
+      await storageService.createStorage({
+        sourceId: source.id,
+        location: '/tmp/test/reservation-11',
+        size: 1600,
+      });
+      await storageService.reserveStorage(source.id, packBytes);
+      expect(
+        (await storageService.getStorageBySource(source.id))?.reservedBytes
+      ).toBeLessThanOrEqual(packBytes);
+    });
   });
 
   describe('claims', () => {

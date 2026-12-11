@@ -433,14 +433,41 @@ export class StorageService extends (EventEmitter as new () => TypedEmitter<{
   ): Promise<void> {
     const storage = await this.storageRepository.findBySourceId(sourceId);
     if (!storage) return;
-    if (storage.encryptedLayout?.filenameSalt === encryptedLayout.filenameSalt) return;
-    const next = storage.encryptedLayout
-      ? { ...storage.encryptedLayout, filenameSalt: encryptedLayout.filenameSalt }
-      : encryptedLayout;
-    await this.storageRepository.update(storage.id, { encryptedLayout: next });
-    if (!storage.encryptedLayout) {
-      for (const listener of this.layoutListeners) listener(sourceId, next);
+    const existing = storage.encryptedLayout;
+    if (!existing) {
+      await this.storageRepository.update(storage.id, { encryptedLayout });
+      await this.storageFiles.upsertFiles(storage.id, encryptedLayout.files);
+      for (const listener of this.layoutListeners) listener(sourceId, encryptedLayout);
+      return;
     }
+    // Append-only expansion (a pre-feature single-file layout re-attached after multi-file
+    // learning): existing files keep path/offset/length and new files sit strictly after
+    // them, so the piece space and stored chunks stay valid. Checked before the same-salt
+    // no-op, because a re-attach reopens the store with the persisted salt.
+    const expanded =
+      encryptedLayout.files.length > existing.files.length &&
+      existing.files.every((file, index) => {
+        const next = encryptedLayout.files[index];
+        return (
+          next.path === file.path && next.offset === file.offset && next.length === file.length
+        );
+      });
+    if (expanded) {
+      const next = {
+        ...existing,
+        filenameSalt: encryptedLayout.filenameSalt,
+        files: encryptedLayout.files,
+      };
+      await this.storageRepository.update(storage.id, { encryptedLayout: next });
+      await this.storageFiles.upsertFiles(storage.id, next.files);
+      for (const listener of this.layoutListeners) listener(sourceId, next);
+      return;
+    }
+    if (existing.filenameSalt === encryptedLayout.filenameSalt) return;
+    // Any other update keeps the first layout; only a repaired filename salt is persisted.
+    await this.storageRepository.update(storage.id, {
+      encryptedLayout: { ...existing, filenameSalt: encryptedLayout.filenameSalt },
+    });
   }
 
   /** Hear each source whose file list becomes known; returns the unsubscribe function. */
@@ -449,10 +476,18 @@ export class StorageService extends (EventEmitter as new () => TypedEmitter<{
     return () => this.layoutListeners.delete(listener);
   }
 
-  /** Record a source's file table once its layout is known. */
+  /**
+   * Record a source's file table once its layout is known. The persisted layout is the
+   * truth: a caller-passed layout the guard rejected must never leak into storage_file.
+   * Before any layout is stored, the caller's list is recorded as given.
+   */
   async recordFiles(sourceId: number, layout: EncryptedStorageLayout): Promise<void> {
     const storage = await this.storageRepository.findBySourceId(sourceId);
-    if (storage) await this.storageFiles.upsertFiles(storage.id, layout.files);
+    if (storage)
+      await this.storageFiles.upsertFiles(
+        storage.id,
+        storage.encryptedLayout?.files ?? layout.files
+      );
   }
 
   async getFiles(sourceId: number): Promise<StorageFile[]> {
