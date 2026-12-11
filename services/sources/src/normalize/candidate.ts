@@ -31,15 +31,22 @@ const MAX_HTTP_REF = 31000;
 const MAX_FILE_REF = 15000;
 
 /**
- * Seal an http link, dropping the longest-valued header and re-sealing while the measured
- * sealed ref exceeds the guard cap. Ingestion budgets bound the normal path; this enforces the
- * invariant at the seal site regardless. Mirrors are never dropped here: with no headers left,
- * the media term at its ingestion-bounded worst (href escaped ≤16,384 + mirrors escaped ≤4,000
- * + provider ≤318 + JSON structure) seals to ~27.8k, under the guard cap (measured 27,634).
+ * Seal an http link within the guard cap, measured on the actual sealed string: subtitles drop
+ * first (enrichment, never the media link), then the longest-valued header at a time. Ingestion
+ * budgets bound the normal path; this enforces the invariant at the seal site regardless.
+ * Mirrors are never dropped here: with no headers or subtitles left, the media term at its
+ * ingestion-bounded worst (href escaped ≤16,384 + mirrors escaped ≤4,000 + provider ≤318 +
+ * JSON structure) seals to ~27.8k, under the guard cap (measured 27,634).
  */
 function sealHttpRef(providerId: string, link: HttpLink, seal: (value: string) => string): string {
   const headers = { ...link.headers };
-  let sealed = seal(JSON.stringify({ kind: 'http', provider: providerId, ...link, headers }));
+  let payload: Record<string, unknown> = { kind: 'http', provider: providerId, ...link, headers };
+  let sealed = seal(JSON.stringify(payload));
+  if (sealed.length > MAX_HTTP_REF && link.subtitles?.length) {
+    const { subtitles: _dropped, ...withoutSubtitles } = payload;
+    payload = withoutSubtitles;
+    sealed = seal(JSON.stringify(payload));
+  }
   while (sealed.length > MAX_HTTP_REF && Object.keys(headers).length) {
     const longest = Object.keys(headers).reduce((top, name) =>
       Buffer.byteLength(JSON.stringify(headers[name])) >
@@ -48,7 +55,7 @@ function sealHttpRef(providerId: string, link: HttpLink, seal: (value: string) =
         : top
     );
     delete headers[longest];
-    sealed = seal(JSON.stringify({ kind: 'http', provider: providerId, ...link, headers }));
+    sealed = seal(JSON.stringify({ ...payload, headers }));
   }
   return sealed;
 }
