@@ -432,7 +432,7 @@ export class HttpTorrent extends EventEmitter {
       const start = first * this.pieceLength;
       const end = Math.min(this.length, (last + 1) * this.pieceLength) - 1;
       const chunks = this.hls
-        ? this.hlsReader.read(this.hls, this.currentLink(), start, end, controller.signal)
+        ? this.hlsChunks(start, end, controller.signal)
         : await this.fileChunks(first, start, end, controller.signal);
       let buffer: Uint8Array = new Uint8Array(0);
       for await (const value of chunks) {
@@ -467,6 +467,37 @@ export class HttpTorrent extends EventEmitter {
       this.requests.delete(controller);
       for (let index = first; index <= last; index++) this.inFlight.delete(index);
       if (!this.destroyed) this.schedule();
+    }
+  }
+
+  /**
+   * The bytes `start`-`end` of the HLS piece space, split at file boundaries: each span is
+   * read through its own segment list (the video's, then each sidecar's) with offsets rebased
+   * within that file, so a piece crossing a boundary assembles from both sources. Failures
+   * (expiry included) propagate to fetchRun's retry/`fail()` handling unchanged.
+   */
+  private async *hlsChunks(
+    start: number,
+    end: number,
+    signal: AbortSignal
+  ): AsyncGenerator<Uint8Array> {
+    const layout = this.hls!;
+    const link = this.currentLink();
+    const segmentLists = [layout.segments, ...layout.subtitles.map(subtitle => subtitle.segments)];
+    const lengths = [layout.length, ...layout.subtitles.map(subtitle => subtitle.length)];
+    let fileStart = 0;
+    for (let index = 0; index < segmentLists.length; index++) {
+      const from = Math.max(start, fileStart);
+      const to = Math.min(end, fileStart + lengths[index]! - 1);
+      if (from <= to)
+        yield* this.hlsReader.readSegments(
+          segmentLists[index]!,
+          link,
+          from - fileStart,
+          to - fileStart,
+          signal
+        );
+      fileStart += lengths[index]!;
     }
   }
 

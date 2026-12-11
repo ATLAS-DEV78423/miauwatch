@@ -6,7 +6,8 @@ import type { HttpLink } from '@miauwatch/service-contracts';
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 
 import EncryptedChunkStore from '../../src/chunk-stores/encrypted-chunk-store/encrypted-chunk-store';
-import type { HlsLayout, HlsReader } from '../../src/engine/download/hls-source';
+import type { HlsLayout, HlsReader, HlsSegment } from '../../src/engine/download/hls-source';
+import { LinkRefusedError } from '../../src/engine/download/http-request';
 import {
   HTTP_PIECE_LENGTH,
   HttpTorrent,
@@ -517,6 +518,214 @@ describe('HttpTorrent HLS multi-file layout', () => {
     expect(download.pieces).toHaveLength(3);
     expect(opened[0]!.files).toHaveLength(11);
     expect(opened[0]!.length).toBe(download.length);
+    download.destroy();
+  });
+});
+
+/** CP2.2: fetchRun range dispatch across file boundaries (fake reader serving segment bytes). */
+describe('HttpTorrent HLS range dispatch', () => {
+  const P = HTTP_PIECE_LENGTH;
+  const bytes = (length: number, seed: number) =>
+    new Uint8Array(length).map((_, index) => (index * 31 + seed) % 251);
+  const concatBytes = (...parts: Uint8Array[]): Uint8Array => {
+    const out = new Uint8Array(parts.reduce((total, part) => total + part.length, 0));
+    let offset = 0;
+    for (const part of parts) {
+      out.set(part, offset);
+      offset += part.length;
+    }
+    return out;
+  };
+
+  // Video 2P+100 in two segments; en sidecar P in two segments; es sidecar 50.
+  // Piece 2 spans the video tail and the en head; piece 3 the en tail and es.
+  const videoA = bytes(P + 500, 7);
+  const videoB = bytes(P - 400, 71);
+  const enA = bytes(600, 13);
+  const enB = bytes(P - 600, 97);
+  const es = bytes(50, 171);
+  const whole = concatBytes(videoA, videoB, enA, enB, es);
+  const pieceBytes = (index: number) =>
+    whole.slice(index * P, Math.min(whole.length, (index + 1) * P));
+
+  interface Seen {
+    paths: string[];
+    start: number;
+    end: number;
+  }
+
+  function dispatchDownload(
+    options: { refuseSubtitles?: boolean; failSubtitlesOnce?: boolean } = {}
+  ) {
+    const bodies = new Map([
+      ['/v/a.ts', videoA],
+      ['/v/b.ts', videoB],
+      ['/subs/en0.vtt', enA],
+      ['/subs/en1.vtt', enB],
+      ['/subs/es0.vtt', es],
+    ]);
+    const segmentList = (parts: Array<[string, Uint8Array]>): HlsSegment[] => {
+      let offset = 0;
+      return parts.map(([path, data]) => {
+        const segment = {
+          url: new URL(`https://cdn.example${path}`),
+          skip: 0,
+          length: data.length,
+          offset,
+        };
+        offset += data.length;
+        return segment;
+      });
+    };
+    const videoSegments = segmentList([
+      ['/v/a.ts', videoA],
+      ['/v/b.ts', videoB],
+    ]);
+    const enSegments = segmentList([
+      ['/subs/en0.vtt', enA],
+      ['/subs/en1.vtt', enB],
+    ]);
+    const esSegments = segmentList([['/subs/es0.vtt', es]]);
+    const layout: HlsLayout = {
+      segments: videoSegments,
+      length: videoA.length + videoB.length,
+      subtitles: [
+        { name: 'Episode 01.en.vtt', segments: enSegments, length: enA.length + enB.length },
+        { name: 'Episode 01.es.vtt', segments: esSegments, length: es.length },
+      ],
+    };
+    const calls: Seen[] = [];
+    let failedOnce = false;
+    const reader = {
+      layout: async () => layout,
+      // fetchRun must dispatch every span through readSegments; the old whole-layout
+      // read (video segments only) is refused so a regression fails fast and visibly.
+      read: async function* (): AsyncGenerator<Uint8Array> {
+        throw new LinkRefusedError('whole-layout read is not used for dispatch');
+      },
+      readSegments: async function* (
+        segments: HlsSegment[],
+        _link: HttpLink,
+        start: number,
+        end: number
+      ): AsyncGenerator<Uint8Array> {
+        calls.push({ paths: segments.map(segment => segment.url.pathname), start, end });
+        const overlapped = segments.filter(
+          segment => segment.offset + segment.length - 1 >= start && segment.offset <= end
+        );
+        const touchesSubtitles = overlapped.some(segment =>
+          segment.url.pathname.startsWith('/subs/')
+        );
+        if (touchesSubtitles && options.refuseSubtitles)
+          throw new LinkRefusedError('The http source’s host refused the link (403)');
+        if (touchesSubtitles && options.failSubtitlesOnce && !failedOnce) {
+          failedOnce = true;
+          throw new Error('subtitle segment down');
+        }
+        for (const segment of overlapped) {
+          const data = bodies.get(segment.url.pathname)!;
+          const from = Math.max(start, segment.offset) - segment.offset;
+          const to = Math.min(end, segment.offset + segment.length - 1) - segment.offset;
+          yield data.slice(from, to + 1);
+        }
+      },
+    } as unknown as HlsReader;
+    const refused: number[] = [];
+    const store = { value: null as EncryptedChunkStore | null };
+    const download = new HttpTorrent({
+      hash: 'D'.repeat(40),
+      filename: 'Episode 01.ts',
+      size: layout.length,
+      path: dir,
+      allowInternal: true,
+      link: () => ({ url: 'https://cdn.example/master.m3u8', headers: {}, format: 'hls' }),
+      onLinkRefused: () => {
+        refused.push(1);
+      },
+      hls: reader,
+      openStore: (pieceLength, length, files) =>
+        (store.value = new EncryptedChunkStore(pieceLength, {
+          path: dir,
+          files,
+          length,
+          encryptionKey: 'test-key',
+          encryptionVersion: 2,
+          filenameSalt: 'a'.repeat(64),
+          contentSalt: 'b'.repeat(64),
+        })),
+    });
+    return { download, calls, refused, store };
+  }
+
+  /** Resolves with the index of the next verified piece equal to `wanted`. */
+  const verifiedPiece = (download: HttpTorrent, wanted: number) =>
+    new Promise<number>((resolve, reject) => {
+      download.on('verified', (index: unknown) => {
+        if (index === wanted) resolve(wanted);
+      });
+      download.once('error', reject);
+    });
+
+  it('assembles the boundary piece byte-exactly from the video tail and the first sidecar', async () => {
+    const { download, calls, store } = dispatchDownload();
+    await download.attach();
+    download.files[0]!.select();
+    await verifiedPiece(download, 2);
+
+    expect(new Uint8Array(await readPiece(store.value!, 2))).toEqual(pieceBytes(2));
+    expect(new Uint8Array(await readPiece(store.value!, 0))).toEqual(pieceBytes(0));
+    // One run for pieces 0-2: the video span, then the en span rebased within its file.
+    expect(calls).toEqual([
+      { paths: ['/v/a.ts', '/v/b.ts'], start: 0, end: 2 * P + 99 },
+      { paths: ['/subs/en0.vtt', '/subs/en1.vtt'], start: 0, end: P - 101 },
+    ]);
+    download.destroy();
+  });
+
+  it('fetches just the overlapping pieces for a sidecar-only claim', async () => {
+    const { download, calls, store } = dispatchDownload();
+    await download.attach();
+    download.files[2]!.select();
+    await verifiedPiece(download, 3);
+
+    expect(new Uint8Array(await readPiece(store.value!, 3))).toEqual(pieceBytes(3));
+    expect([0, 1, 2, 3].map(index => download.bitfield.get(index))).toEqual([
+      false,
+      false,
+      false,
+      true,
+    ]);
+    // Piece 3 overlaps the en tail and all of es: nothing of the video is read.
+    expect(calls).toEqual([
+      { paths: ['/subs/en0.vtt', '/subs/en1.vtt'], start: P - 100, end: P - 1 },
+      { paths: ['/subs/es0.vtt'], start: 0, end: 49 },
+    ]);
+    download.destroy();
+  });
+
+  it('reports source_link_expired when a subtitle segment is refused', async () => {
+    const { download, refused } = dispatchDownload({ refuseSubtitles: true });
+    await download.attach();
+    const failed = until(download, 'error');
+    download.files[2]!.select();
+    expect(((await failed) as ErrorWithStatus).status).toBe('source_link_expired');
+    expect(refused).toHaveLength(1);
+    expect(download.destroyed).toBe(true);
+  });
+
+  it('retries a transient subtitle segment failure through the existing machinery', async () => {
+    const { download, calls, store } = dispatchDownload({ failSubtitlesOnce: true });
+    await download.attach();
+    download.files[2]!.select();
+    await verifiedPiece(download, 3);
+
+    expect(new Uint8Array(await readPiece(store.value!, 3))).toEqual(pieceBytes(3));
+    // en span attempted (failed), then the run retried: en span again, then es.
+    expect(calls.map(call => call.paths[0])).toEqual([
+      '/subs/en0.vtt',
+      '/subs/en0.vtt',
+      '/subs/es0.vtt',
+    ]);
     download.destroy();
   });
 });

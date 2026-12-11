@@ -331,7 +331,7 @@ export class HlsReader {
     return sized;
   }
 
-  /** The bytes `start`-`end` (inclusive) of the file, segment after segment. */
+  /** The bytes `start`-`end` (inclusive) of the video file, segment after segment. */
   async *read(
     layout: HlsLayout,
     link: HttpLink,
@@ -339,10 +339,25 @@ export class HlsReader {
     end: number,
     signal?: AbortSignal
   ): AsyncGenerator<Uint8Array> {
-    let index = segmentAt(layout, start);
+    yield* this.readSegments(layout.segments, link, start, end, signal);
+  }
+
+  /**
+   * The bytes `start`-`end` (inclusive) of one file in the layout, segment after segment.
+   * `start`/`end` and the segments' offsets are within that file (subtitle renditions carry
+   * their own 0-based offsets); mirrors and headers are the link's, per segment.
+   */
+  async *readSegments(
+    segments: HlsSegment[],
+    link: HttpLink,
+    start: number,
+    end: number,
+    signal?: AbortSignal
+  ): AsyncGenerator<Uint8Array> {
+    let index = segmentIndexAt(segments, start);
     let position = start;
-    while (position <= end && index < layout.segments.length) {
-      const segment = layout.segments[index]!;
+    while (position <= end && index < segments.length) {
+      const segment = segments[index]!;
       const from = position - segment.offset;
       const to = Math.min(end, segment.offset + segment.length - 1) - segment.offset;
       // The resource's own bytes: after the skipped prefix, inside any byte range.
@@ -468,11 +483,16 @@ export class HlsReader {
 
 /** The segment holding byte `offset`. */
 export function segmentAt(layout: HlsLayout, offset: number): number {
+  return segmentIndexAt(layout.segments, offset);
+}
+
+/** The segment of `segments` holding byte `offset` (offsets within their file). */
+function segmentIndexAt(segments: HlsSegment[], offset: number): number {
   let low = 0;
-  let high = layout.segments.length - 1;
+  let high = segments.length - 1;
   while (low < high) {
     const middle = (low + high + 1) >> 1;
-    if (layout.segments[middle]!.offset <= offset) low = middle;
+    if (segments[middle]!.offset <= offset) low = middle;
     else high = middle - 1;
   }
   return low;
