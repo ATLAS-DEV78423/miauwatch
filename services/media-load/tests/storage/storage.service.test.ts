@@ -237,6 +237,57 @@ describe('StorageService', () => {
       expect((await storageService.getStorageBySource(source.id))?.encryptedLayout).toEqual(single);
     });
 
+    it('rejects an appended entry duplicating an existing path (upsert would drop it and diverge)', async () => {
+      const { storageService } = setupTest();
+      const { source, seen } = await setupSingle(storageService);
+
+      const duplicate: EncryptedStorageLayout = { ...single, files: [video, { ...video }] };
+      await storageService.updateEncryptedLayout(source.id, duplicate);
+      await storageService.recordFiles(source.id, duplicate);
+      expect((await storageService.getStorageBySource(source.id))?.encryptedLayout).toEqual(single);
+      expect(
+        (await storageService.getFiles(source.id)).map(file => [
+          file.path,
+          file.offset,
+          file.length,
+        ])
+      ).toEqual([['movie.mkv', 0, 8]]);
+      expect(seen).toHaveLength(1);
+
+      // Duplicates among the appended entries themselves are rejected too.
+      await storageService.updateEncryptedLayout(source.id, {
+        ...single,
+        files: [video, sidecar, { ...sidecar, offset: 12 }],
+      });
+      expect((await storageService.getStorageBySource(source.id))?.encryptedLayout).toEqual(single);
+      expect(seen).toHaveLength(1);
+    });
+
+    it('rejects appended entries that are not contiguously offset (gap or overlap)', async () => {
+      const { storageService } = setupTest();
+      const { source, seen } = await setupSingle(storageService);
+
+      // Gap: first appended offset must equal the sum of existing lengths (8, not 12).
+      await storageService.updateEncryptedLayout(source.id, {
+        ...single,
+        files: [video, { ...sidecar, offset: 12 }],
+      });
+      expect((await storageService.getStorageBySource(source.id))?.encryptedLayout).toEqual(single);
+      // Overlap: offset inside the video file.
+      await storageService.updateEncryptedLayout(source.id, {
+        ...single,
+        files: [video, { ...sidecar, offset: 4 }],
+      });
+      expect((await storageService.getStorageBySource(source.id))?.encryptedLayout).toEqual(single);
+      // Each subsequent append must follow the previous appended entry (12, not 20).
+      await storageService.updateEncryptedLayout(source.id, {
+        ...single,
+        files: [video, sidecar, { path: 'movie.fr.vtt', offset: 20, length: 4 }],
+      });
+      expect((await storageService.getStorageBySource(source.id))?.encryptedLayout).toEqual(single);
+      expect(seen).toHaveLength(1);
+    });
+
     it('keeps salts-only semantics for a different-salt mutation, and expands under a repaired salt', async () => {
       const { storageService } = setupTest();
       const { source, seen } = await setupSingle(storageService);
