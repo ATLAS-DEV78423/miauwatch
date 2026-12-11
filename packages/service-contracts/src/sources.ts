@@ -25,6 +25,26 @@ export interface SourceMediaRef {
   isAnime?: boolean;
 }
 /**
+ * A provider-supplied subtitle track for an http source (since 1.9). Its `url` (and
+ * `headers`) are short-lived secrets like the media link's: sealed inside the `httpRef`,
+ * resolved at playback time, never persisted raw or sent to the client.
+ */
+export interface HttpSubtitle {
+  /** Provider-side id when it gives one (Stremio subtitle id). */
+  id?: string;
+  /** ISO/BCP47 language code when known; absent renders as undetermined. */
+  language?: string;
+  label?: string;
+  format: 'vtt' | 'srt';
+  url: string;
+  headers?: Record<string, string>;
+}
+/** A skip window in seconds (since 1.9), resolved at playback like the media link. */
+export interface SkipWindow {
+  start: number;
+  end: number;
+}
+/**
  * Where an http source's bytes are, and the headers its host wants (`Referer`, a clearance
  * cookie). Short-lived: never stored, asked for again with `resolveHttp` when it stops working.
  */
@@ -49,6 +69,16 @@ export interface HttpLink {
    * them); each is cut at its first run of TS sync bytes.
    */
   stripPrefixUntilTsSync?: boolean;
+  /**
+   * Provider-supplied subtitle tracks (since 1.9): resolved at playback time with the
+   * link, sealed inside the `httpRef`, never persisted raw or sent to the client.
+   */
+  subtitles?: HttpSubtitle[];
+  /**
+   * Provider-supplied intro/credits skip windows in seconds (since 1.9): resolved at
+   * playback time with the link, never persisted raw.
+   */
+  skip?: { intro?: SkipWindow; credits?: SkipWindow };
 }
 /** How a source's bytes are fetched: a swarm download, or a direct http link. */
 export type SourceTransport = 'torrent' | 'http';
@@ -303,7 +333,7 @@ export interface CardigannCatalog {
   sync: CardigannSyncStatus;
 }
 
-export const sources = contract('sources', '1.8', {
+export const sources = contract('sources', '1.9', {
   search: stream<SourceSearchRequest, SourceSearchItem, 'vpn_required'>(),
   /** Bytes of the .torrent (base64), or null. Tries fileRef → itorrents → torrage. */
   torrentFile: call<{ hash: string; fileRef?: string }, string | null, 'vpn_required'>(),
