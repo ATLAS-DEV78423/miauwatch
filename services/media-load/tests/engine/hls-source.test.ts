@@ -123,7 +123,92 @@ describe('parseHlsPlaylist', () => {
         '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=5000\nhigh.m3u8\n',
         base
       )
-    ).toEqual({ kind: 'master', variant: new URL('https://cdn.example/a/high.m3u8') });
+    ).toEqual({
+      kind: 'master',
+      variant: new URL('https://cdn.example/a/high.m3u8'),
+      subtitles: [],
+    });
+  });
+
+  it('captures the chosen variant subtitle renditions with resolved URIs', () => {
+    expect(
+      parseHlsPlaylist(
+        '#EXTM3U\n' +
+          '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",LANGUAGE="en",NAME="English",DEFAULT=YES,URI="subs/en.m3u8"\n' +
+          '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",LANGUAGE="es",NAME="Spanish, European",FORCED=YES,URI="/subs/es.m3u8"\n' +
+          '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",URI="subs/und.m3u8"\n' +
+          '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",LANGUAGE="fr",NAME="No URI"\n' +
+          '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="subs",URI="audio.m3u8"\n' +
+          '#EXT-X-STREAM-INF:BANDWIDTH=5000,SUBTITLES="subs"\nhigh.m3u8\n',
+        base
+      )
+    ).toEqual({
+      kind: 'master',
+      variant: new URL('https://cdn.example/a/high.m3u8'),
+      subtitles: [
+        {
+          groupId: 'subs',
+          language: 'en',
+          name: 'English',
+          uri: 'https://cdn.example/a/subs/en.m3u8',
+          default: true,
+          forced: false,
+        },
+        {
+          groupId: 'subs',
+          language: 'es',
+          name: 'Spanish, European',
+          uri: 'https://cdn.example/subs/es.m3u8',
+          default: false,
+          forced: true,
+        },
+        {
+          groupId: 'subs',
+          uri: 'https://cdn.example/a/subs/und.m3u8',
+          default: false,
+          forced: false,
+        },
+      ],
+    });
+  });
+
+  it('returns no subtitles when the chosen variant names no SUBTITLES group', () => {
+    expect(
+      parseHlsPlaylist(
+        '#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",LANGUAGE="en",URI="subs/en.m3u8"\n' +
+          '#EXT-X-STREAM-INF:BANDWIDTH=5000\nhigh.m3u8\n',
+        base
+      )
+    ).toEqual({
+      kind: 'master',
+      variant: new URL('https://cdn.example/a/high.m3u8'),
+      subtitles: [],
+    });
+  });
+
+  it('captures only the highest-bandwidth variant subtitle group', () => {
+    expect(
+      parseHlsPlaylist(
+        '#EXTM3U\n' +
+          '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="other",LANGUAGE="de",URI="subs/de.m3u8"\n' +
+          '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",LANGUAGE="en",URI="subs/en.m3u8"\n' +
+          '#EXT-X-STREAM-INF:BANDWIDTH=900,SUBTITLES="other"\nlow.m3u8\n' +
+          '#EXT-X-STREAM-INF:BANDWIDTH=5000,SUBTITLES="subs"\nhigh.m3u8\n',
+        base
+      )
+    ).toEqual({
+      kind: 'master',
+      variant: new URL('https://cdn.example/a/high.m3u8'),
+      subtitles: [
+        {
+          groupId: 'subs',
+          language: 'en',
+          uri: 'https://cdn.example/a/subs/en.m3u8',
+          default: false,
+          forced: false,
+        },
+      ],
+    });
   });
 
   it('lists segments and continues byte ranges of the same resource', () => {

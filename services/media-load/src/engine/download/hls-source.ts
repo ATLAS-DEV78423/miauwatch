@@ -54,9 +54,19 @@ interface PlaylistEntry {
   range?: { offset: number; length: number };
 }
 
+export interface HlsSubtitleRendition {
+  groupId: string;
+  language?: string;
+  name?: string;
+  /** Resolved absolute against the master playlist's final URL. */
+  uri: string;
+  default: boolean;
+  forced: boolean;
+}
+
 /** What a media playlist lists, or the variant a master playlist points to. */
 export type ParsedPlaylist =
-  | { kind: 'master'; variant: URL }
+  | { kind: 'master'; variant: URL; subtitles: HlsSubtitleRendition[] }
   | { kind: 'media'; segments: PlaylistEntry[] };
 
 const attribute = (line: string, name: string): string | undefined =>
@@ -81,18 +91,42 @@ export function parseHlsPlaylist(text: string, base: URL): ParsedPlaylist {
         .filter(line => attribute(line, 'URI'))
         .map(line => attribute(line, 'GROUP-ID'))
     );
-    let best: { bandwidth: number; url: URL; audio?: string } | null = null;
+    let best: { bandwidth: number; url: URL; audio?: string; subtitles?: string } | null = null;
     for (const [index, line] of lines.entries()) {
       if (!line.startsWith('#EXT-X-STREAM-INF')) continue;
       const uri = lines.slice(index + 1).find(next => next && !next.startsWith('#'));
       if (!uri) continue;
       const bandwidth = Number(attribute(line, 'BANDWIDTH')) || 0;
       if (!best || bandwidth > best.bandwidth)
-        best = { bandwidth, url: new URL(uri, base), audio: attribute(line, 'AUDIO') };
+        best = {
+          bandwidth,
+          url: new URL(uri, base),
+          audio: attribute(line, 'AUDIO'),
+          subtitles: attribute(line, 'SUBTITLES'),
+        };
     }
     if (!best) throw new ErrorWithStatus('The HLS master playlist lists no stream', 'add_error');
     if (best.audio && audioWithUri.has(best.audio)) throw unsupported('has its audio apart');
-    return { kind: 'master', variant: best.url };
+    const subtitles: HlsSubtitleRendition[] = [];
+    if (best.subtitles) {
+      for (const line of lines) {
+        if (!line.startsWith('#EXT-X-MEDIA:') || attribute(line, 'TYPE') !== 'SUBTITLES') continue;
+        const groupId = attribute(line, 'GROUP-ID');
+        const uri = attribute(line, 'URI');
+        if (groupId !== best.subtitles || !uri) continue;
+        const language = attribute(line, 'LANGUAGE');
+        const name = attribute(line, 'NAME');
+        subtitles.push({
+          groupId,
+          ...(language ? { language } : {}),
+          ...(name ? { name } : {}),
+          uri: new URL(uri, base).href,
+          default: attribute(line, 'DEFAULT') === 'YES',
+          forced: attribute(line, 'FORCED') === 'YES',
+        });
+      }
+    }
+    return { kind: 'master', variant: best.url, subtitles };
   }
   if (!lines.includes('#EXT-X-ENDLIST')) throw unsupported('is live');
   const segments: PlaylistEntry[] = [];
