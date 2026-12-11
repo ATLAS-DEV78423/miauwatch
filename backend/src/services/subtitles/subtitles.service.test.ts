@@ -7,6 +7,8 @@ import { join } from 'node:path';
 
 import parseTorrent from 'parse-torrent';
 
+import { deliveryFromProbe, type ProbeResult } from '../playback/audio-playback.service';
+import { PlaybackSessionService } from '../playback/playback-session.service';
 import { ExternalSubtitleRefusedError } from './external-subtitle-fetch';
 import { SubtitlesService } from './subtitles.service';
 
@@ -851,5 +853,118 @@ describe('subtitle ranking and durable downloads', () => {
     // One retry only: search resolve + one re-resolve, two fetches.
     expect(setup.sourcesClient.resolveHttp).toHaveBeenCalledTimes(2);
     expect(setup.externalSubtitleFetch).toHaveBeenCalledTimes(2);
+  });
+
+  // CP4.1 composed flow: a single fake resolveHttp (subtitles + skip on one HttpLink)
+  // drives SubtitlesService search/getTrack and PlaybackSessionService delivery. The
+  // playback half reuses the probe/deliveryFromProbe pattern already pinned in
+  // playback-session.service.test.ts ('external skip from http sources'); here it is
+  // only asserted against the same link and source, not re-proven in isolation.
+  const flowProbe: ProbeResult = {
+    format: { duration: '3600' },
+    chapters: [
+      { start_time: '10', tags: { title: 'Intro' } },
+      { start_time: '40', tags: { title: 'Part1' } },
+      { start_time: '3000', tags: { title: 'Credits' } },
+      { start_time: '3300', tags: { title: 'Epilogue' } },
+    ],
+    streams: [
+      { codec_type: 'video', codec_name: 'h264', extradata: '\n00000000: 0164 0028 ffe1 00ab' },
+      { codec_type: 'audio', codec_name: 'aac' },
+    ],
+  };
+  const flowChapterSkip = {
+    introStartSeconds: 10,
+    introEndSeconds: 40,
+    creditsStartSeconds: 3000,
+    creditsEndSeconds: 3300,
+  };
+  const flowLink = {
+    url: 'https://media.example/m.mkv',
+    headers: {},
+    subtitles: [httpTrack('AAA')],
+    skip: { intro: { start: 5, end: 35 }, credits: { start: 3500, end: 9999 } },
+  };
+  const flowSession = (source: unknown, resolveHttp: jest.Mock) =>
+    new PlaybackSessionService({
+      db: { getPlaybackGrantRepository: () => ({ create: jest.fn() }) } as never,
+      preparation: {
+        prepare: async () => ({
+          source,
+          target: { source, filePath: 'Movie.mkv', matchKind: 'movie' },
+          state: 'cold',
+        }),
+      } as never,
+      config: { getOrThrow: () => 60000 } as never,
+      audioPlaybackService: {
+        knownDelivery: jest.fn(async (_target: unknown, prefs: never) =>
+          deliveryFromProbe(flowProbe, prefs)
+        ),
+      } as never,
+      sourcesClient: { resolveHttp } as never,
+    });
+  const createFlowSession = (service: PlaybackSessionService) =>
+    service.create('user', { kind: 'movie', mediaId: 1 }, { quality: 'auto', allowHevc: false });
+
+  it('CP4.1 http flow: one resolved link lists the track, serves converted VTT, and supplies skip', async () => {
+    const setup = setupTest(directory);
+    setup.config.get.mockReturnValue(undefined);
+    httpSource(setup.source as never);
+    setup.sourcesClient.resolveHttp.mockResolvedValue(flowLink);
+
+    // (1) Search lists the http-source candidate from that link, with no raw URL leaked.
+    const { candidates } = await setup.service.search('streaming-key', 'user', 'en', false, true);
+    expect(setup.sourcesClient.resolveHttp).toHaveBeenCalledWith('sealed-ref-1');
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]).toMatchObject({
+      provider: 'http-source',
+      fileId: httpSha1(httpTrack('AAA')),
+      language: 'en',
+    });
+    expect(JSON.stringify(candidates)).not.toContain('subs.example');
+
+    // (2) Track bytes come through the injected fetch seam (SRT body -> converted VTT);
+    // no real server is contacted, so the SSRF guard is never in play here.
+    setup.externalSubtitleFetch.mockResolvedValue('1\n00:00:01,000 --> 00:00:02,000\nFlow cue\n\n');
+    const body = await setup.service.getTrack(candidates[0].id, 'streaming-key');
+    expect(body).toContain('WEBVTT');
+    expect(body).toContain('00:00:01.000 --> 00:00:02.000');
+    expect(body).toContain('Flow cue');
+    expect(setup.externalSubtitleFetch).toHaveBeenCalledTimes(1);
+    expect(setup.externalSubtitleFetch.mock.calls[0][0].url).toContain('subs.example');
+
+    // (3) Session delivery from the same resolveHttp fake overrides the chapters,
+    // with the external credits end clamped to the probed duration.
+    const session = await createFlowSession(
+      flowSession(setup.source.source, setup.sourcesClient.resolveHttp)
+    );
+    expect(setup.sourcesClient.resolveHttp).toHaveBeenCalledWith('sealed-ref-1');
+    expect(session?.delivery).toMatchObject({
+      introStartSeconds: 5,
+      introEndSeconds: 35,
+      creditsStartSeconds: 3500,
+      creditsEndSeconds: 3600,
+    });
+  });
+
+  it('CP4.1 torrent regression: no external candidate and chapter skip intact', async () => {
+    const setup = setupTest(directory);
+    setup.config.get.mockReturnValue(undefined);
+    Object.assign(setup.source.source, {
+      transport: 'torrent',
+      hash: 'hash123',
+      url: 'sealed-ref-1',
+    });
+    setup.sourcesClient.resolveHttp.mockResolvedValue(flowLink);
+
+    const result = await setup.service.search('streaming-key', 'user', 'en', false, true);
+    expect(result.candidates.filter(candidate => candidate.provider === 'http-source')).toEqual([]);
+    expect(setup.sourcesClient.resolveHttp).not.toHaveBeenCalled();
+
+    const session = await createFlowSession(
+      flowSession(setup.source.source, setup.sourcesClient.resolveHttp)
+    );
+    expect(setup.sourcesClient.resolveHttp).not.toHaveBeenCalled();
+    expect(session?.delivery).toMatchObject(flowChapterSkip);
   });
 });
