@@ -532,12 +532,17 @@ export class RemuxService {
       repository.setState(record.id, 'running');
       this.emit(record.id);
       const base = `http://127.0.0.1:${server.port}/${job.token}`;
+      // One loopback URL per external track, in plan order: sub<N> is the track's position among
+      // the file tracks (the same token handle() resolves), never its subtitleIndex.
+      const externalInputs = record.plan.subtitles
+        .filter(track => track.source?.kind === 'file')
+        .map((_track, position) => `${base}/sub${position}`);
       const started = Date.now();
       logger.info('Remux', `Remuxing source ${record.sourceId} for the TV (${record.priority})`);
       const code = await new Promise<number | null>((resolve, reject) => {
         const child = spawn(
           this.deps.ffmpegPath ?? 'ffmpeg',
-          remuxArgs(`${base}/input`, base, record.plan),
+          remuxArgs(`${base}/input`, base, record.plan, externalInputs),
           { stdio: ['ignore', 'ignore', 'pipe'] }
         );
         job.child = child;

@@ -471,8 +471,9 @@ describe('RemuxService', () => {
     await service.request(1, 'Show/E01.mkv', externalPlan, 'next');
     while (service.find(1, 'Show/E01.mkv')?.state !== 'running') await Bun.sleep(5);
     const base = await loopbackBase(root);
-    // Let the fake FFmpeg's own input fetch land, so the call count below is stable.
-    for (let tries = 0; readSource.mock.calls.length === 0; tries++) {
+    // Let the fake FFmpeg's own input fetches land (main plus both externals), so the call count
+    // below is stable.
+    for (let tries = 0; readSource.mock.calls.length < 3; tries++) {
       expect(tries).toBeLessThan(200);
       await Bun.sleep(10);
     }
@@ -496,5 +497,41 @@ describe('RemuxService', () => {
     }
     expect(readSource.mock.calls.length).toBe(calls);
     delete process.env.FAKE_FFMPEG_HANG;
+  });
+
+  it('carries external sidecars into the remux as s<N>.vtt outputs in status', async () => {
+    const { root, service, settled, readSource } = await setup();
+    const done = settled(1);
+    await service.request(1, 'Show/E01.mkv', externalPlan, 'next');
+    const status = await done;
+
+    expect(status.state).toBe('complete');
+    // Embedded s0 plus the two externals under their allocated indices 1 and 2.
+    expect(status.subtitles.map(sidecar => sidecar.name).sort()).toEqual([
+      's0.vtt',
+      's1.vtt',
+      's2.vtt',
+    ]);
+    expect(status.subtitles).toContainEqual(
+      expect.objectContaining({ name: 's2.vtt', format: 'vtt', language: 'fra' })
+    );
+    expect(await text(await service.read(1, 'Show/E01.mkv', 's2.vtt'))).toStartWith('WEBVTT');
+
+    // The fake FFmpeg fetches every -i: the externals reached readSource through their tokens.
+    expect(readSource).toHaveBeenCalledWith(1, 'Show/Subs/English forced.vtt', undefined);
+    expect(readSource).toHaveBeenCalledWith(1, 'Show/Subs/Français.srt', undefined);
+
+    // Token mapping: sub<N> is the position among file tracks, not the subtitleIndex (1, 2);
+    // both extra inputs come after the main -i and before every output.
+    const argv = (await readFile(join(root, 'ffmpeg-argv'), 'utf8')).trim().split('\n');
+    const base = await loopbackBase(root);
+    expect(argv).toContain(`${base}/sub0`);
+    expect(argv).toContain(`${base}/sub1`);
+    expect(argv.indexOf(`${base}/sub0`)).toBeGreaterThan(argv.indexOf(`${base}/input`));
+    expect(argv.indexOf(`${base}/sub1`)).toBeLessThan(argv.indexOf('-map'));
+    const line = argv.join(' ');
+    expect(line).toContain(`-map 1:s:0 -c:s webvtt -f webvtt -method PUT ${base}/s1.vtt`);
+    expect(line).toContain(`-map 2:s:0 -c:s webvtt -f webvtt -method PUT ${base}/s2.vtt`);
+    expect(line).toContain(`-map 0:s:0 -c:s webvtt -f webvtt -method PUT ${base}/s0.vtt`);
   });
 });
