@@ -40,6 +40,8 @@ export interface SourceSubtitle {
   language: string;
   release: string;
   hearingImpaired: boolean;
+  /** A forced sidecar, from the filename token; only torrent sidecars carry it. */
+  forced?: boolean;
   path?: string;
   videoFilePath?: string;
   streamIndex?: number;
@@ -140,6 +142,7 @@ export function matchingSubtitleFiles(
         hearingImpaired: parts.some(
           part => part !== languageToken && ['sdh', 'cc', 'hi'].includes(part)
         ),
+        forced: parts.includes('forced'),
       },
     ];
   });
