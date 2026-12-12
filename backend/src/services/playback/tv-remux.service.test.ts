@@ -108,11 +108,12 @@ describe('remuxPlan', () => {
       },
       { path: 'S01E02.es.txt', language: 'es', release: 'S01E02.es.txt', hearingImpaired: false },
     ])!;
-    // mobland's mappable embedded indices are 0, 1, 2 (eia_608 at 3 is dropped).
+    // mobland has 4 subtitle streams (eia_608 at 3 is dropped, trailing): allocation
+    // starts past every embedded stream index, dropped kinds included, at 4.
     expect(plan.subtitles).toHaveLength(7);
     expect(plan.subtitles.slice(3)).toEqual([
       {
-        subtitleIndex: 3,
+        subtitleIndex: 4,
         kind: 'text',
         codec: 'webvtt',
         language: 'en',
@@ -123,7 +124,7 @@ describe('remuxPlan', () => {
         source: { kind: 'file', path: 'S01E02.en.vtt' },
       },
       {
-        subtitleIndex: 4,
+        subtitleIndex: 5,
         kind: 'text',
         codec: 'subrip',
         language: 'fr',
@@ -134,7 +135,7 @@ describe('remuxPlan', () => {
         source: { kind: 'file', path: 'S01E02.fr.forced.srt' },
       },
       {
-        subtitleIndex: 5,
+        subtitleIndex: 6,
         kind: 'styled',
         codec: 'ass',
         language: 'ja',
@@ -145,7 +146,7 @@ describe('remuxPlan', () => {
         source: { kind: 'file', path: 'S01E02.ja.ass' },
       },
       {
-        subtitleIndex: 6,
+        subtitleIndex: 7,
         kind: 'styled',
         codec: 'ass',
         language: 'de',
@@ -160,31 +161,33 @@ describe('remuxPlan', () => {
     expect(plan.subtitles[0]).not.toHaveProperty('source');
   });
 
-  it('starts externals at max(embedded)+1, not the embedded count, and at 0 with none', () => {
-    const gapped: ProbeResult = {
-      format: { duration: '60' },
-      streams: [
-        stream('video', 'h264'),
-        stream('audio', 'truehd', { channels: 6 }),
-        stream('subtitle', 'subrip', { tags: { language: 'eng' } }),
-        stream('subtitle', 'eia_608'),
-        stream('subtitle', 'ass', { tags: { language: 'jpn' } }),
-      ],
-    };
+  it('starts externals past every embedded subtitle stream, dropped kinds included', () => {
     const sidecar = {
       path: 'a.en.vtt',
       language: 'en',
       release: 'a.en.vtt',
       hearingImpaired: false,
     };
-    expect(remuxPlan(gapped, [sidecar])!.subtitles.map(track => track.subtitleIndex)).toEqual([
-      0, 2, 3,
-    ]);
-    const bare: ProbeResult = {
-      format: { duration: '60' },
-      streams: [stream('video', 'h264'), stream('audio', 'truehd', { channels: 6 })],
-    };
-    expect(remuxPlan(bare, [sidecar])!.subtitles.map(track => track.subtitleIndex)).toEqual([0]);
+    const indices = (codecs: string[]) =>
+      remuxPlan(
+        {
+          format: { duration: '60' },
+          streams: [
+            stream('video', 'h264'),
+            stream('audio', 'truehd', { channels: 6 }),
+            ...codecs.map(codec => stream('subtitle', codec)),
+          ],
+        },
+        [sidecar]
+      )!.subtitles.map(track => track.subtitleIndex);
+    // Dropped kind in the middle: kept 0 and 2, allocation at the stream count, 3.
+    expect(indices(['subrip', 'eia_608', 'ass'])).toEqual([0, 2, 3]);
+    // Dropped kind trailing: allocation still starts after it, at 3, never reusing 2.
+    expect(indices(['subrip', 'ass', 'eia_608'])).toEqual([0, 1, 3]);
+    // Every embedded stream dropped: allocation starts at the stream count, not 0.
+    expect(indices(['eia_608', 'eia_708'])).toEqual([2]);
+    // No subtitle streams at all: allocation starts at 0.
+    expect(indices([])).toEqual([0]);
   });
 
   it('never lets sidecars cause a remux the audio gate rejected', () => {
@@ -210,9 +213,9 @@ describe('remuxPlan', () => {
     }));
     const subtitles = remuxPlan(mobland, sidecars)!.subtitles;
     expect(subtitles).toHaveLength(999);
-    // 3 embedded (indices 0-2), then externals take 3..998; the rest are dropped.
+    // 3 embedded kept (indices 0-2, eia_608@3 dropped), externals take 4..999.
     expect(subtitles.at(-1)).toMatchObject({
-      subtitleIndex: 998,
+      subtitleIndex: 999,
       source: { kind: 'file', path: 'a.995.vtt' },
     });
   });
@@ -366,7 +369,7 @@ describe('TvRemuxService', () => {
     expect(subtitles.discover).toHaveBeenCalledWith(target);
     expect(requested?.plan.subtitles).toHaveLength(4);
     expect(requested?.plan.subtitles.at(-1)).toEqual({
-      subtitleIndex: 3,
+      subtitleIndex: 4,
       kind: 'text',
       codec: 'webvtt',
       language: 'en',
@@ -458,7 +461,7 @@ describe('TvRemuxService', () => {
       };
       expect(plan.subtitles).toHaveLength(4);
       expect(plan.subtitles.at(-1)).toMatchObject({
-        subtitleIndex: 3,
+        subtitleIndex: 4,
         codec: 'subrip',
         hearingImpaired: true,
         source: { kind: 'file', path: 'S01E02.en.srt' },
@@ -561,7 +564,7 @@ describe('OpenedPlaylists', () => {
 
 describe('TV versions recorded as versions of their file', () => {
   const target = { source: { id: 4 }, filePath: 'S01E02.mkv', matchKind: 'single' } as never;
-  const setupTest = () => {
+  const setupTest = (discovered: Array<Record<string, unknown>> = []) => {
     const rows = new Map<
       string,
       { state: string; videoCodec: string | null; audioCodecs: string[] }
@@ -604,6 +607,7 @@ describe('TV versions recorded as versions of their file', () => {
       }),
     };
     const audio = { knownProbe: jest.fn(async () => mobland), probeFile: jest.fn() };
+    const subtitles = { discover: jest.fn(async () => discovered) };
     const lookups: Array<() => void> = [];
     let slowProbes = false;
     const probes = {
@@ -616,7 +620,8 @@ describe('TV versions recorded as versions of their file', () => {
       mediaLoad as never,
       audio as never,
       variants as never,
-      probes as never
+      probes as never,
+      subtitles as never
     );
     const report = async (state: string, sourceId = 4) => {
       changed?.({ sourceId, filePath: 'S01E02.mkv', state } as RemuxStatus);
@@ -627,7 +632,7 @@ describe('TV versions recorded as versions of their file', () => {
       slowProbes = true;
       return () => lookups.splice(0).forEach(release => release());
     };
-    return { service, report, row, holdProbes, mediaLoad };
+    return { service, report, row, holdProbes, mediaLoad, subtitles };
   };
   const tv = { supportedAudioCodecs: ['aac', 'ac3', 'eac3'], allowHevc: true };
 
@@ -644,6 +649,31 @@ describe('TV versions recorded as versions of their file', () => {
     await report('failed');
     expect(row()).toBeUndefined();
     expect(await service.usable(target, tv)).toBe(false);
+  });
+
+  it('merges sidecars into the plan of an existing remux lookup', async () => {
+    const { service, mediaLoad, subtitles } = setupTest([
+      {
+        provider: 'torrent',
+        path: 'S01E02.en.vtt',
+        language: 'en',
+        release: 'S01E02.en.vtt',
+        hearingImpaired: false,
+      },
+    ]);
+    mediaLoad.getRemuxStatus.mockResolvedValueOnce({
+      sourceId: 4,
+      filePath: 'S01E02.mkv',
+      state: 'complete',
+    } as never);
+    const found = await service.existing(target);
+    expect(subtitles.discover).toHaveBeenCalledWith(target);
+    expect(found?.plan.subtitles).toHaveLength(4);
+    expect(found?.plan.subtitles.at(-1)).toMatchObject({
+      subtitleIndex: 4,
+      codec: 'webvtt',
+      source: { kind: 'file', path: 'S01E02.en.vtt' },
+    });
   });
 
   it('records a TV version media-load reports from the stored probe', async () => {

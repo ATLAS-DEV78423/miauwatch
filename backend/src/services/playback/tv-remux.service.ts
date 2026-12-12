@@ -157,11 +157,12 @@ export function remuxPlan(
       ];
     });
   if (sidecars?.length) {
-    // Externals continue past the highest embedded index (dropped kinds leave gaps), in order.
-    let next = subtitles.reduce((max, track) => Math.max(max, track.subtitleIndex + 1), 0);
+    // Allocation starts past every embedded subtitle stream: embedded indices are
+    // positions among those streams, dropped kinds included, so a trailing dropped
+    // kind never leaves its index to be reused.
+    let next = streams.filter(stream => stream.codec_type === 'subtitle').length;
     for (const sidecar of sidecars) {
-      // ponytail: cap by count and index — the route serves s<0-999>; a gapped embedded
-      // index can pass 999 while the count is still small.
+      // ponytail: dual cap — ≤999 tracks total, and index ≤999 so every s<N> name is servable.
       if (subtitles.length >= 999 || next > 999) break;
       const format =
         SIDECAR_FORMATS[/\.(vtt|srt|ass|ssa)$/i.exec(sidecar.path)?.[1].toLowerCase() ?? ''];
