@@ -4,7 +4,7 @@ Status: Draft for approval — no code yet. Written 2026-12-12 from parallel exp
 (media-load remux / backend tv-remux plan / frontend consumption). Builds on PR #147
 (`feat/hls-subtitle-renditions`): HLS WebVTT renditions are ingested as layout sidecars
 and already reach TV playback via the custom cue pipeline; this plan carries them
-*into* the TV remux output as well.
+_into_ the TV remux output as well.
 
 > **For agentic workers: REQUIRED SUB-SKILL:** superpowers:subagent-driven-development.
 > Execution: parallel subagent waves per §Execution protocol. Ponytail (full) stays
@@ -74,7 +74,7 @@ Completed remuxes whose external set changes are requeued.
 4. **Completeness gating:** job waits (existing 60 s retry loop) until video AND each
    external sidecar `isFileComplete`; a sidecar that never completes must not hang the
    queue forever — trace the existing wait semantics and pin behavior.
-5. **Rebuild churn:** external-set change on a *queued/running* row vs *complete* row —
+5. **Rebuild churn:** external-set change on a _queued/running_ row vs _complete_ row —
    reset semantics (files deleted? status transitions?) pinned; no silent plan divergence
    between `remux` row JSON (encrypted) and `remux_file` rows.
 6. **Version skew:** older media-load ignoring `source` discriminator must not corrupt
@@ -99,7 +99,7 @@ this checkpoint** unless outcome (a) trivially proves current shapes safe.
       generated or existing remux fixtures) + external continuing-style VTT (CP3.1 fixture
       style) + reset-style VTT (segment-relative cues + `X-TIMESTAMP-MAP`).
 - [ ] Run the exact proposed multi-input argv shape (`-i video -i sub.vtt … -map 1:s:0
-      -c:s webvtt -f webvtt`) with the local ffmpeg; measure output cue timestamps vs video
+    -c:s webvtt -f webvtt`) with the local ffmpeg; measure output cue timestamps vs video
       timeline for both styles.
 - [ ] Also measure: per-file normalization spawn (standalone `ffmpeg -i sub.vtt -c:s webvtt`)
       output timestamps for both styles (does standalone extraction retime correctly?).
@@ -115,13 +115,16 @@ this checkpoint** unless outcome (a) trivially proves current shapes safe.
 ### CP1.1 Contract: external track discriminator
 
 **Files:**
+
 - Modify: `packages/service-contracts/src/media-load.ts` (`RemuxSubtitleTrack` ~L298–309)
 - Test: contract compile via `bun run build:libs` + backend/media-load typecheck (shape-only checkpoint)
 
 **Produces (frozen):**
+
 ```ts
 source?: { kind: 'embedded' } | { kind: 'file'; path: string }
 ```
+
 Absent = embedded (persisted plans stay valid). `subtitleIndex` semantics unchanged
 (position among the file's subtitle streams for embedded; allocator-assigned for externals).
 Contract version/`since` annotations updated per file conventions (check how `requestRemux`
@@ -133,6 +136,7 @@ since:2 / contract 1.4 evolved; follow it).
 ### CP1.2 Backend plan merge (TvRemuxService)
 
 **Files:**
+
 - Modify: `backend/src/services/playback/tv-remux.service.ts` (`remuxPlan` + callers),
   `backend/src/services/subtitles/source-subtitles.service.ts` (surface `forced` on `SourceSubtitle` if trace shows token currently discarded — extend type + mapping, minimal)
 - Test: `backend/src/services/playback/tv-remux.service.test.ts`
@@ -142,6 +146,7 @@ unchanged). Sidecar input shape = discover()'s torrent-provider tracks
 (`{path, language, hearingImpaired, styled, release}` + new `forced`).
 
 Rules:
+
 - Inject `SourceSubtitlesService` (narrow `Pick<…,'discover'>`) into TvRemuxService;
   callers (`existing/request/requestWhenDownloaded`) resolve sidecars via `discover(target)`
   filtered to `provider === 'torrent'`, non-speculative (prepares/downloads sidecar bytes —
@@ -165,6 +170,7 @@ Rules:
 ### CP2.1 Loopback multi-input serving
 
 **Files:**
+
 - Modify: `services/media-load/src/remux/remux.service.ts` (`handle()` GET branch)
 - Test: `services/media-load/tests/remux/remux.service.test.ts`
 
@@ -180,6 +186,7 @@ Range forwarding inherited.
 ### CP2.2 remuxArgs multi-input + name allocation
 
 **Files:**
+
 - Modify: `services/media-load/src/remux/remux.service.ts` (job sidecar map construction),
   `services/media-load/src/remux/remux-command.ts` (`remuxArgs`, `sidecarFor`)
 - Test: `services/media-load/tests/remux/remux-command.test.ts`, `remux.service.test.ts`
@@ -198,10 +205,12 @@ real-ffmpeg test per spike outcome).
 ### CP2.3 Normalization pre-pass + completeness gating
 
 **Files:**
+
 - Modify: `services/media-load/src/remux/remux.service.ts` (job run path: normalize → expected set → verify)
 - Test: `services/media-load/tests/remux/remux.service.test.ts`
 
 Rules (freeze from CP0.1 outcome):
+
 - Before main spawn, for each external: normalization spawn (standalone ffmpeg webvtt→webvtt
   via loopback `sub<N>` input, output via loopback PUT to a staging name or temp buffer —
   trace existing loopback PUT mechanics and reuse). Failure → drop track (remove from
@@ -221,6 +230,7 @@ Rules (freeze from CP0.1 outcome):
 ### CP2.4 Rebuild invalidation on external-set change
 
 **Files:**
+
 - Modify: `services/media-load/src/remux/remux.service.ts` (`request()` upsert path) and/or `remux.repository.ts`
 - Test: `services/media-load/tests/remux/remux.service.test.ts`
 
