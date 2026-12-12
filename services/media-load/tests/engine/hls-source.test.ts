@@ -866,6 +866,67 @@ describe('HlsReader subtitle rendition learning', () => {
   });
 });
 
+describe('HlsReader rendition language validation and sizing bounds', () => {
+  it('omits language tokens the backend matcher rejects (und-US, unrecognized xx), keeps valid ones', async () => {
+    const server = subsHost({
+      master: masterWith([
+        subLine('LANGUAGE="und-US",NAME="Unknown SDH",URI="subs/undus.m3u8"'),
+        subLine('LANGUAGE="xx",NAME="Mystery",URI="subs/xx.m3u8"'),
+        subLine('LANGUAGE="en-US",NAME="English US",URI="subs/enus.m3u8"'),
+        subLine('LANGUAGE="eng",NAME="English",URI="subs/eng.m3u8"'),
+        subLine('LANGUAGE="en",NAME="English",URI="subs/en.m3u8"'),
+      ]),
+      playlists: {
+        '/subs/undus.m3u8': subPlaylist(['/subs/undus.vtt']),
+        '/subs/xx.m3u8': subPlaylist(['/subs/xx.vtt']),
+        '/subs/enus.m3u8': subPlaylist(['/subs/enus.vtt']),
+        '/subs/eng.m3u8': subPlaylist(['/subs/eng.vtt']),
+        '/subs/en.m3u8': subPlaylist(['/subs/en.vtt']),
+      },
+      segments: {
+        '/subs/undus.vtt': enc('WEBVTT\n\nund-us\n'),
+        '/subs/xx.vtt': enc('WEBVTT\n\nxx\n'),
+        '/subs/enus.vtt': enc('WEBVTT\n\nen-us\n'),
+        '/subs/eng.vtt': enc('WEBVTT\n\neng\n'),
+        '/subs/en.vtt': enc('WEBVTT\n\nen\n'),
+      },
+    });
+    stops.push(server.stop);
+    const layout = await reader().layout(subsLink(server.url), 'Episode 01');
+    expect(layout.subtitles.map(subtitle => subtitle.name)).toEqual([
+      'Episode 01.sdh.vtt',
+      'Episode 01.vtt',
+      'Episode 01.en-us.vtt',
+      'Episode 01.eng.vtt',
+      'Episode 01.en.vtt',
+    ]);
+    expect(layout.subtitles.map(subtitle => subtitle.language)).toEqual([
+      undefined,
+      undefined,
+      'en-us',
+      'eng',
+      'en',
+    ]);
+  });
+
+  it('stops sizing an oversize rendition early instead of probing every segment', async () => {
+    const server = subsHost({
+      master: masterWith([subLine('LANGUAGE="en",NAME="English",URI="subs/big.m3u8"')]),
+      playlists: {
+        '/subs/big.m3u8': subPlaylist(Array.from({ length: 100 }, () => '/subs/big.vtt')),
+      },
+      segments: { '/subs/big.vtt': new Uint8Array(1024 * 1024) },
+    });
+    stops.push(server.stop);
+    const layout = await reader().layout(subsLink(server.url), 'Episode 01');
+    expect(layout.subtitles).toEqual([]);
+    const probes = server.seen.filter(path => path === '/subs/big.vtt').length;
+    // 1 MiB segments: cumulative exceeds 2 MiB after the 3rd sizing, plus the workers
+    // already in flight (16) and their immediate successors — far under all 100 segments.
+    expect(probes).toBeLessThanOrEqual(20);
+  });
+});
+
 describe('HttpTorrent on an HLS link', () => {
   it('stores the stream as one file, piece by piece', async () => {
     const server = host({ prefix: true });

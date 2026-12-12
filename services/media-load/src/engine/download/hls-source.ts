@@ -312,7 +312,12 @@ export class HlsReader {
     };
   }
 
-  /** Segment sizes for a whole playlist, `LAYOUT_CONCURRENCY` requests at a time. */
+  /**
+   * Segment sizes for a whole playlist, `LAYOUT_CONCURRENCY` requests at a time. A subtitle
+   * rendition (`vtt`) stops being sized once its cumulative length exceeds the cap — the
+   * in-flight workers finish their current segment, no further segments are probed, and the
+   * caller drops the rendition as a policy refusal (bounding pathological attach cost).
+   */
   private async sizeAll(
     entries: PlaylistEntry[],
     link: HttpLink,
@@ -321,13 +326,18 @@ export class HlsReader {
   ): Promise<Array<{ skip: number; length: number }>> {
     const sized: Array<{ skip: number; length: number }> = new Array(entries.length);
     let next = 0;
+    let sizedLength = 0;
+    let oversize = false;
     const worker = async () => {
-      while (next < entries.length) {
+      while (!oversize && next < entries.length) {
         const index = next++;
-        sized[index] = await this.size(entries[index]!, link, signal, vtt);
+        const size = await this.size(entries[index]!, link, signal, vtt);
+        sized[index] = size;
+        if (vtt && (sizedLength += size.length) > MAX_RENDITION_LENGTH) oversize = true;
       }
     };
     await Promise.all(Array.from({ length: Math.min(LAYOUT_CONCURRENCY, entries.length) }, worker));
+    if (oversize) throw new RenditionRefusedError('The subtitle rendition is too large');
     return sized;
   }
 
@@ -498,12 +508,25 @@ function segmentIndexAt(segments: HlsSegment[], offset: number): number {
   return low;
 }
 
-/** The LANGUAGE token usable in a sidecar name: lowercased BCP-47-ish, else none (undetermined). */
+const languageDisplayNames = new Intl.DisplayNames(['en'], { type: 'language' });
+
+/**
+ * The LANGUAGE token usable in a sidecar name: lowercased BCP-47-ish, else none (undetermined).
+ * The primary subtag is validated the way the backend matcher validates it (`Intl.Locale`
+ * canonical language must be a recognized, determined language): `und`/`und-US` and
+ * unrecognized codes like `xx` name no language the matcher accepts, so they are omitted here
+ * instead of being silently dropped downstream after probe+download cost. A valid token is
+ * kept verbatim (matcher canonicalization, e.g. `eng`→`en`, stays downstream).
+ */
 function renditionLanguage(rendition: HlsSubtitleRendition): string | undefined {
   const token = rendition.language?.trim().toLowerCase().replace(/_/g, '-');
-  return token && token !== 'und' && /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/.test(token)
-    ? token
-    : undefined;
+  if (!token || !/^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/.test(token)) return undefined;
+  try {
+    const language = new Intl.Locale(token).language;
+    return language !== 'und' && languageDisplayNames.of(language) !== language ? token : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** `<stem>.<lang>[.sdh][.forced].vtt`; an SDH/CC token in NAME marks the SDH rendition. */
