@@ -168,13 +168,14 @@ try {
     db.getMediaProbeRepository()
   );
   const seekThumbnailService = new SeekThumbnailService(mediaLoadClient);
+  const sourceSubtitlesService = new SourceSubtitlesService(mediaLoadClient);
   const tvRemuxService = new TvRemuxService(
     mediaLoadClient,
     audioPlaybackService,
     db.getMediaVariantRepository(),
-    db.getMediaProbeRepository()
+    db.getMediaProbeRepository(),
+    sourceSubtitlesService
   );
-  const sourceSubtitlesService = new SourceSubtitlesService(mediaLoadClient);
   const sourceWarmupController = new SourceWarmupController(
     mediaLoadClient,
     async (target, playableKey, subtitleLanguage, signal) => {

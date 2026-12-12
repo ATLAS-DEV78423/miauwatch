@@ -75,6 +75,23 @@ describe('torrent subtitle matching', () => {
     expect(matches.map(track => track.language)).toEqual(['en', 'fr', 'pt']);
   });
 
+  it('surfaces the forced filename token, false when absent', () => {
+    const matches = matchingSubtitleFiles(
+      layout([
+        'Show.S01E02.mkv',
+        'Show.S01E02.en.forced.vtt',
+        'Show.S01E02.fr.srt',
+        'Show.S01E02.forced.ass',
+      ]),
+      VIDEO
+    );
+    expect(matches.map(track => [track.path, track.forced])).toEqual([
+      ['Show.S01E02.en.forced.vtt', true],
+      ['Show.S01E02.fr.srt', false],
+      ['Show.S01E02.forced.ass', true],
+    ]);
+  });
+
   it('rejects oversized subtitle files', () => {
     const media = layout(['Show.S01E02.mkv', 'Show.S01E02.en.srt']);
     media.files[1].length = 3 * 1024 * 1024;
