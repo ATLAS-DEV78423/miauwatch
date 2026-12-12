@@ -9,6 +9,7 @@ import type {
   RemuxPriority,
   RemuxSidecar,
   RemuxStatus,
+  RemuxSubtitleTrack,
 } from '@miauwatch/service-contracts';
 
 import type { Encryption } from '../lib/encryption';
@@ -91,6 +92,9 @@ interface Job {
   writes: Promise<unknown>;
   /** Sidecar uploads: each streams for the whole run, so they are not queued with the rest. */
   sidecarWrites: Set<Promise<unknown>>;
+  /** Normalization staging uploads captured in memory, keyed by staging name; never stored. */
+  staging: Map<string, Uint8Array>;
+  stagingWrites: Set<Promise<unknown>>;
 }
 
 const contentType = (name: string): string =>
@@ -103,6 +107,61 @@ const contentType = (name: string): string =>
         : name.endsWith('.sup')
           ? 'application/octet-stream'
           : 'video/mp2t';
+
+/** Seconds of a WebVTT timestamp (`00:01.000` or `00:00:01.000`), or null when unparseable. */
+const parseTimestamp = (token: string): number | null => {
+  const parts = token.split(':');
+  const seconds = Number(parts.at(-1));
+  if (!parts.length || !Number.isFinite(seconds)) return null;
+  let total = 0;
+  for (const part of parts.slice(0, -1)) {
+    const value = Number(part);
+    if (!Number.isFinite(value)) return null;
+    total = (total + value) * 60;
+  }
+  return total + seconds;
+};
+
+/**
+ * Whether a WebVTT file is reset-style (CP0.1 outcome c): a later segment's `X-TIMESTAMP-MAP`
+ * LOCAL regresses to 0 while its first cue also regresses (against the previous cue-bearing
+ * segment or the first segment's). Segment 1's LOCAL=0 alone is normal — continuing-style files
+ * start at 0 too — so only coupled LOCAL + cue regression in segment 2 or later counts.
+ */
+const isResetStyleWebVtt = (text: string): boolean => {
+  const segments: Array<{ local: number | null; firstCue: number | null }> = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (line.startsWith('WEBVTT')) {
+      segments.push({ local: null, firstCue: null });
+      continue;
+    }
+    const segment = segments.at(-1);
+    if (!segment) continue;
+    if (segment.local === null) {
+      const map = line.match(/X-TIMESTAMP-MAP.*LOCAL:([0-9:.]+)/);
+      if (map) segment.local = parseTimestamp(map[1]);
+    }
+    if (segment.firstCue === null) {
+      const cue = line.match(/^([0-9:.]+)\s*-->/);
+      if (cue) segment.firstCue = parseTimestamp(cue[1]);
+    }
+  }
+  let firstCue: number | null = null;
+  let previousCue: number | null = null;
+  for (const [index, segment] of segments.entries()) {
+    if (index === 0) firstCue = segment.firstCue;
+    if (
+      index > 0 &&
+      segment.local === 0 &&
+      segment.firstCue !== null &&
+      ((previousCue !== null && segment.firstCue <= previousCue) ||
+        (firstCue !== null && segment.firstCue <= firstCue))
+    )
+      return true;
+    if (segment.firstCue !== null) previousCue = segment.firstCue;
+  }
+  return false;
+};
 
 /** A byte range of `size` bytes, or null for the whole file; throws on an unsatisfiable one. */
 const parseRange = (header: string | undefined, size: number): [number, number] | null => {
@@ -361,10 +420,20 @@ export class RemuxService {
     }
   }
 
-  /** Whether a remux's file is downloaded; a failed check counts as not yet, and is retried. */
+  /**
+   * Whether a remux's video and each of its external sidecar files are downloaded; a failed
+   * check counts as not yet, and is retried by the queue's retry loop.
+   */
   private async fileComplete(record: RemuxRecord): Promise<boolean> {
     try {
-      return await this.deps.isFileComplete(record.sourceId, record.filePath);
+      if (!(await this.deps.isFileComplete(record.sourceId, record.filePath))) return false;
+      for (const track of record.plan.subtitles)
+        if (
+          track.source?.kind === 'file' &&
+          !(await this.deps.isFileComplete(record.sourceId, track.source.path))
+        )
+          return false;
+      return true;
     } catch (error) {
       logger.warn('Remux', `Could not check whether remux ${record.id} can run`, error);
       return false;
@@ -407,7 +476,15 @@ export class RemuxService {
     // Read later, after the uploads ahead of it: a failed read must not go unhandled meanwhile.
     body.catch(() => undefined);
     let write: Promise<void>;
-    if (job.sidecars.has(name)) {
+    if (job.staging.has(name)) {
+      // A normalization staging upload: captured in memory for the pre-pass check, never stored.
+      write = body.then(async data => {
+        job.staging.set(name, new Uint8Array(data));
+      });
+      const settled = write.catch(() => undefined);
+      job.stagingWrites.add(settled);
+      void settled.then(() => job.stagingWrites.delete(settled));
+    } else if (job.sidecars.has(name)) {
       // A sidecar upload lasts until FFmpeg ends: queued, it would hold back every segment.
       write = body.then(async data => this.store(job, name, new Uint8Array(data)));
       const settled = write.catch(() => undefined);
@@ -477,6 +554,144 @@ export class RemuxService {
     }
   }
 
+  /**
+   * The plan the main spawn runs: embedded tracks plus the external tracks that survive the
+   * per-file pre-pass, with one loopback URL per survivor. A dropped track leaves the plan and
+   * the input list together (remuxArgs refuses a count mismatch), while its token stays the
+   * plan-order position handle() resolves — survivors keep their original sub<N> URLs. Fills
+   * the job's sidecar map, which verify() and settle() read as the expected written set.
+   */
+  private async prepareExternals(
+    job: Job,
+    base: string
+  ): Promise<{ plan: RemuxPlan; externalInputs: string[] }> {
+    const tracks: RemuxSubtitleTrack[] = [];
+    const externalInputs: string[] = [];
+    let position = 0;
+    for (const track of job.record.plan.subtitles) {
+      if (job.stopped) break;
+      if (track.source?.kind !== 'file') {
+        tracks.push(track);
+        continue;
+      }
+      const externalPosition = position++;
+      if (await this.normalizeExternal(job, base, track, externalPosition)) {
+        tracks.push(track);
+        externalInputs.push(`${base}/sub${externalPosition}`);
+      }
+    }
+    for (const track of tracks) {
+      const sidecar = sidecarFor(track);
+      job.sidecars.set(sidecar.name, sidecar);
+    }
+    return { plan: { ...job.record.plan, subtitles: tracks }, externalInputs };
+  }
+
+  /**
+   * Whether one external track may enter the main spawn. Reset-style WebVTT (CP0.1 outcome c,
+   * unfixable by any constant shift) is policy-dropped from the local bytes before any spawn;
+   * then a standalone normalization spawn converts it to WebVTT through the loopback — the
+   * backend extraction shape, staged to `norm<N>.vtt` and captured in memory. A nonzero exit
+   * or garbage staged output drops only this track; a spawn failure (FFmpeg missing) throws,
+   * following the main spawn's precedent of failing the whole job.
+   */
+  private async normalizeExternal(
+    job: Job,
+    base: string,
+    track: RemuxSubtitleTrack,
+    position: number
+  ): Promise<boolean> {
+    const source = track.source?.kind === 'file' ? track.source : null;
+    if (!source) return false;
+    if (track.codec === 'webvtt') {
+      let text: string;
+      try {
+        text = await (await this.deps.readSource(job.record.sourceId, source.path)).text();
+      } catch (error) {
+        logger.warn(
+          'Remux',
+          `Dropping external subtitle ${source.path}: it could not be read`,
+          error
+        );
+        return false;
+      }
+      if (isResetStyleWebVtt(text)) {
+        logger.warn(
+          'Remux',
+          `Dropping external subtitle ${source.path}: reset-style WebVTT cues cannot be retimed`
+        );
+        return false;
+      }
+    }
+    // ponytail: every external (styled included) is validated by this one webvtt conversion;
+    // the main spawn still carries styled tracks through its copy-to-mkv path (no fonts).
+    const staging = `norm${position}.vtt`;
+    job.staging.set(staging, new Uint8Array());
+    let stderr = '';
+    let code: number | null;
+    try {
+      code = await new Promise<number | null>((resolve, reject) => {
+        const child = spawn(
+          this.deps.ffmpegPath ?? 'ffmpeg',
+          [
+            '-nostdin',
+            '-hide_banner',
+            '-loglevel',
+            'error',
+            '-y',
+            '-i',
+            `${base}/sub${position}`,
+            '-map',
+            '0:s:0',
+            '-vn',
+            '-an',
+            '-c:s',
+            'webvtt',
+            '-f',
+            'webvtt',
+            '-method',
+            'PUT',
+            `${base}/${staging}`,
+          ],
+          { stdio: ['ignore', 'ignore', 'pipe'] }
+        );
+        job.child = child;
+        if (child.pid)
+          this.renice(
+            child.pid,
+            job.record.priority === 'watching' ? WATCHING_NICE : BACKGROUND_NICE
+          );
+        child.stderr?.on('data', (chunk: Buffer) => {
+          stderr = (stderr + chunk.toString()).slice(-STDERR_TAIL);
+        });
+        child.on('error', reject);
+        child.on('close', resolve);
+      });
+    } finally {
+      job.child = null;
+    }
+    await Promise.allSettled([...job.stagingWrites]);
+    const staged = job.staging.get(staging) ?? new Uint8Array();
+    job.staging.delete(staging);
+    if (job.stopped) return false;
+    if (code !== 0) {
+      logger.warn(
+        'Remux',
+        `Dropping external subtitle ${source.path}: normalization exited with ${code}: ${stderr.trim()}`
+      );
+      return false;
+    }
+    const head = new TextDecoder().decode(staged.subarray(0, 16)).replace(/^\uFEFF/, '');
+    if (!head.startsWith('WEBVTT')) {
+      logger.warn(
+        'Remux',
+        `Dropping external subtitle ${source.path}: normalization produced no WebVTT`
+      );
+      return false;
+    }
+    return true;
+  }
+
   private async run(record: RemuxRecord): Promise<void> {
     const { repository } = this.deps;
     const server = this.loopback();
@@ -485,12 +700,10 @@ export class RemuxService {
       token: randomBytes(16).toString('hex'),
       dir: this.dirOf(record),
       child: null,
-      sidecars: new Map(
-        record.plan.subtitles.map(track => {
-          const sidecar = sidecarFor(track);
-          return [sidecar.name, sidecar];
-        })
-      ),
+      // Filled by the pre-pass (embedded tracks plus surviving externals) before the main spawn.
+      sidecars: new Map(),
+      staging: new Map(),
+      stagingWrites: new Set(),
       segments: [],
       ended: false,
       stopped: null,
@@ -532,17 +745,19 @@ export class RemuxService {
       repository.setState(record.id, 'running');
       this.emit(record.id);
       const base = `http://127.0.0.1:${server.port}/${job.token}`;
-      // One loopback URL per external track, in plan order: sub<N> is the track's position among
-      // the file tracks (the same token handle() resolves), never its subtitleIndex.
-      const externalInputs = record.plan.subtitles
-        .filter(track => track.source?.kind === 'file')
-        .map((_track, position) => `${base}/sub${position}`);
+      // Pre-pass: surviving externals only reach the main spawn, its sidecar map and verify().
+      const { plan: effectivePlan, externalInputs } = await this.prepareExternals(job, base);
+      if (job.stopped === 'drop') return;
+      if (job.stopped === 'requeue') {
+        await this.discard(record);
+        return;
+      }
       const started = Date.now();
       logger.info('Remux', `Remuxing source ${record.sourceId} for the TV (${record.priority})`);
       const code = await new Promise<number | null>((resolve, reject) => {
         const child = spawn(
           this.deps.ffmpegPath ?? 'ffmpeg',
-          remuxArgs(`${base}/input`, base, record.plan, externalInputs),
+          remuxArgs(`${base}/input`, base, effectivePlan, externalInputs),
           { stdio: ['ignore', 'ignore', 'pipe'] }
         );
         job.child = child;

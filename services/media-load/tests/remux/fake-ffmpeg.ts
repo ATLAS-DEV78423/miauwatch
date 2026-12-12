@@ -3,6 +3,8 @@
  * and streams it until the end (as FFmpeg does), and uploads two segments with their playlists
  * with PUT, as FFmpeg's HLS muxer does. FAKE_FFMPEG_EXIT sets the exit code; FAKE_FFMPEG_HANG
  * keeps it running; FAKE_FFMPEG_RELEASE holds the sidecars open until that file exists.
+ * A normalization spawn (no playlist argument, one staging PUT) instead answers its single input:
+ * FAKE_NORM_EXIT in the input exits 1, FAKE_NORM_GARBAGE uploads garbage, otherwise WebVTT.
  */
 import { existsSync } from 'node:fs';
 
@@ -10,8 +12,11 @@ const args = process.argv.slice(2);
 // Every input, main first: a multi-input job's external (-i sub<N>) URLs are fetched too, and a
 // failed fetch fails the fake the way FFmpeg would fail on an unservable input.
 const inputs = args.flatMap((arg, index) => (arg === '-i' ? [args[index + 1]] : []));
-const playlist = args.find(arg => arg.endsWith('/index.m3u8'))!;
-const base = playlist.slice(0, playlist.lastIndexOf('/'));
+const playlist = args.find(arg => arg.endsWith('/index.m3u8'));
+const base = (playlist ?? args[args.indexOf('-method') + 2]).slice(
+  0,
+  (playlist ?? args[args.indexOf('-method') + 2]).lastIndexOf('/')
+);
 const put = (url: string, body: string) => fetch(url, { method: 'PUT', body });
 
 const fetched = await Promise.all(
@@ -22,6 +27,17 @@ const fetched = await Promise.all(
   })
 );
 const source = fetched[0];
+if (!playlist) {
+  // A pre-pass normalization spawn: fetch the one input (done above), PUT the converted
+  // staging file. FAKE_FFMPEG_EXIT/HANG/RELEASE apply to the main spawn only.
+  const output = args[args.indexOf('-method') + 2];
+  if (source.includes('FAKE_NORM_EXIT')) process.exit(1);
+  await put(
+    output,
+    source.includes('FAKE_NORM_GARBAGE') ? 'garbage-output' : `WEBVTT\n\n${source}`
+  );
+  process.exit(0);
+}
 const sidecars: Array<{ close: () => void; done: Promise<Response> }> = [];
 for (let index = 0; index < args.length; index++) {
   if (args[index] !== '-method' || args[index + 2] === playlist) continue;
