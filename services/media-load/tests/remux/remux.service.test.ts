@@ -29,6 +29,37 @@ const plan: RemuxPlan = {
   ],
 };
 
+// External tracks carry allocator subtitleIndices 1 and 2; their loopback tokens are their
+// positions among the external tracks alone (sub0, sub1), never their subtitleIndex.
+const externalPlan: RemuxPlan = {
+  ...plan,
+  subtitles: [
+    ...plan.subtitles,
+    {
+      subtitleIndex: 1,
+      kind: 'text',
+      codec: 'webvtt',
+      language: 'eng',
+      title: 'English',
+      isDefault: false,
+      forced: false,
+      hearingImpaired: false,
+      source: { kind: 'file', path: 'Show/Subs/English forced.vtt' },
+    },
+    {
+      subtitleIndex: 2,
+      kind: 'text',
+      codec: 'subrip',
+      language: 'fra',
+      title: 'Français',
+      isDefault: false,
+      forced: false,
+      hearingImpaired: false,
+      source: { kind: 'file', path: 'Show/Subs/Français.srt' },
+    },
+  ],
+};
+
 const cleanups: Array<() => Promise<unknown>> = [];
 afterEach(async () => {
   while (cleanups.length) await cleanups.pop()!();
@@ -41,9 +72,11 @@ const setup = async (options: { complete?: boolean } = {}) => {
   const root = await mkdtemp(join(tmpdir(), 'remux-test-'));
   cleanups.push(() => rm(root, { recursive: true, force: true }));
   const ffmpeg = join(root, 'ffmpeg');
+  // Record each spawn's argv so a test can find the running job's loopback base (token included)
+  // and probe it over HTTP while the fake FFmpeg hangs.
   await writeFile(
     ffmpeg,
-    `#!/bin/sh\nexec "${process.execPath}" "${join(import.meta.dir, 'fake-ffmpeg.ts')}" "$@"\n`
+    `#!/bin/sh\nprintf '%s\\n' "$@" > "${join(root, 'ffmpeg-argv')}"\nexec "${process.execPath}" "${join(import.meta.dir, 'fake-ffmpeg.ts')}" "$@"\n`
   );
   await chmod(ffmpeg, 0o755);
   const database = await testDatabase();
@@ -84,6 +117,19 @@ const setup = async (options: { complete?: boolean } = {}) => {
       deleteListener = listener;
     }),
   };
+  // Stands in for the file-streamer: the main file's bytes, per-path bytes for anything else,
+  // honouring a bounded Range the way the streamer does.
+  const readSource = jest.fn(async (_sourceId: number, filePath: string, range?: string) => {
+    const bytes = filePath.endsWith('.mkv') ? 'source bytes' : `external bytes for ${filePath}`;
+    const match = range?.match(/^bytes=(\d+)-(\d*)$/);
+    if (!match) return new Response(bytes);
+    const start = Number(match[1]);
+    const end = match[2] ? Number(match[2]) : bytes.length - 1;
+    return new Response(bytes.slice(start, end + 1), {
+      status: 206,
+      headers: { 'content-range': `bytes ${start}-${end}/${bytes.length}` },
+    });
+  });
   const service = new RemuxService({
     repository: database.getRemuxRepository(),
     encryption: database.encryption,
@@ -93,7 +139,7 @@ const setup = async (options: { complete?: boolean } = {}) => {
       if (complete.error) throw complete.error;
       return complete.value && !complete.downloading.has(sourceId);
     },
-    readSource: async () => new Response('source bytes'),
+    readSource,
     ffmpegPath: ffmpeg,
     retryMs: 20,
   });
@@ -122,11 +168,28 @@ const setup = async (options: { complete?: boolean } = {}) => {
     events,
     settled,
     complete,
+    readSource,
     removeStorage: (s: Storage) => deleteListener?.(s),
   };
 };
 
 const text = async (response: Response) => response.text();
+
+/** The running job's loopback base (`http://127.0.0.1:<port>/<token>`), from the spawn's argv. */
+const loopbackBase = async (root: string): Promise<string> => {
+  const argvFile = join(root, 'ffmpeg-argv');
+  for (let tries = 0; tries < 200; tries++) {
+    try {
+      const args = (await readFile(argvFile, 'utf8')).trim().split('\n');
+      const input = args[args.indexOf('-i') + 1];
+      if (input?.endsWith('/input')) return input.slice(0, -'/input'.length);
+    } catch {
+      // The spawn has not happened yet.
+    }
+    await Bun.sleep(10);
+  }
+  throw new Error('FFmpeg argv never appeared');
+};
 
 describe('RemuxService', () => {
   it('places segments while a sidecar upload is still open', async () => {
@@ -367,5 +430,71 @@ describe('RemuxService', () => {
     removeStorage(stored[0]);
     await Bun.sleep(100);
     expect(service.find(1, 'Show/E01.mkv')).toBeNull();
+  });
+
+  it('serves plan external sidecars over the loopback by index token, with Range forwarded', async () => {
+    const { root, service, readSource } = await setup();
+    process.env.FAKE_FFMPEG_HANG = '1';
+    await service.request(1, 'Show/E01.mkv', externalPlan, 'next');
+    while (service.find(1, 'Show/E01.mkv')?.state !== 'running') await Bun.sleep(5);
+    const base = await loopbackBase(root);
+
+    // sub0 is the first external track in plan order (its subtitleIndex is 1, not 0).
+    const first = await fetch(`${base}/sub0`);
+    expect(first.status).toBe(200);
+    expect(await first.text()).toBe('external bytes for Show/Subs/English forced.vtt');
+    expect(readSource).toHaveBeenCalledWith(1, 'Show/Subs/English forced.vtt', undefined);
+
+    const second = await fetch(`${base}/sub1`, { headers: { range: 'bytes=2-5' } });
+    expect(second.status).toBe(206);
+    expect(second.headers.get('content-range')).toBe(
+      `bytes 2-5/${'external bytes for Show/Subs/Français.srt'.length}`
+    );
+    expect(await second.text()).toBe('tern');
+    expect(readSource).toHaveBeenCalledWith(1, 'Show/Subs/Français.srt', 'bytes=2-5');
+
+    const head = await fetch(`${base}/sub0`, { method: 'HEAD' });
+    expect(head.status).toBe(200);
+    expect(await head.text()).toBe('');
+
+    // The main input is unchanged: same path, same Range forwarding.
+    const input = await fetch(`${base}/input`, { headers: { range: 'bytes=0-3' } });
+    expect(input.status).toBe(206);
+    expect(await input.text()).toBe('sour');
+    expect(readSource).toHaveBeenCalledWith(1, 'Show/E01.mkv', 'bytes=0-3');
+    delete process.env.FAKE_FFMPEG_HANG;
+  });
+
+  it('rejects loopback subtitle tokens outside the plan external set, without reading any source', async () => {
+    const { root, service, readSource } = await setup();
+    process.env.FAKE_FFMPEG_HANG = '1';
+    await service.request(1, 'Show/E01.mkv', externalPlan, 'next');
+    while (service.find(1, 'Show/E01.mkv')?.state !== 'running') await Bun.sleep(5);
+    const base = await loopbackBase(root);
+    // Let the fake FFmpeg's own input fetch land, so the call count below is stable.
+    for (let tries = 0; readSource.mock.calls.length === 0; tries++) {
+      expect(tries).toBeLessThan(200);
+      await Bun.sleep(10);
+    }
+    const calls = readSource.mock.calls.length;
+    // sub2/sub999 are well-formed but past this job's two externals; the rest never match the
+    // token shape — including raw layout-path pieces and encoded traversal.
+    for (const name of [
+      'sub2',
+      'sub999',
+      'sub1234',
+      'sub-1',
+      'sub',
+      'subx',
+      '..%2finput',
+      '%2e%2e%2finput',
+      'sub0%2f..%2fsecret',
+      'Show',
+    ]) {
+      const response = await fetch(`${base}/${name}`);
+      expect(`${name}: ${response.status}`).toBe(`${name}: 404`);
+    }
+    expect(readSource.mock.calls.length).toBe(calls);
+    delete process.env.FAKE_FFMPEG_HANG;
   });
 });

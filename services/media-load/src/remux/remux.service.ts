@@ -45,6 +45,12 @@ const STDERR_TAIL = 2_000;
  * smaller than the TrueHD/DTS it replaces, and MPEG-TS adds a few percent of packet overhead.
  */
 const REMUX_SIZE_RATIO = 1.05;
+/**
+ * Loopback name of an external subtitle track: `sub<N>` where N is the track's position among
+ * the plan's external (file) tracks, in plan order — not its `subtitleIndex`. Index tokens only,
+ * never layout paths (which contain `/`, spaces and unicode; the loopback splits on `/`).
+ */
+const SUBTITLE_TOKEN = /^sub(\d{1,3})$/;
 
 export interface RemuxServiceDeps {
   repository: RemuxRepository;
@@ -383,12 +389,17 @@ export class RemuxService {
     const job = this.job;
     if (!job || !token || token !== job.token || !name) return new Response(null, { status: 404 });
     if (request.method === 'GET' || request.method === 'HEAD') {
-      if (name !== 'input') return new Response(null, { status: 404 });
-      return this.deps.readSource(
-        job.record.sourceId,
-        job.record.filePath,
-        request.headers.get('range') ?? undefined
-      );
+      const range = request.headers.get('range') ?? undefined;
+      if (name === 'input')
+        return this.deps.readSource(job.record.sourceId, job.record.filePath, range);
+      const index = SUBTITLE_TOKEN.exec(name)?.[1];
+      if (index === undefined) return new Response(null, { status: 404 });
+      // The token resolves only through this job's plan: the Nth external track's layout path.
+      const path = job.record.plan.subtitles.flatMap(track =>
+        track.source?.kind === 'file' ? [track.source.path] : []
+      )[Number(index)];
+      if (path === undefined) return new Response(null, { status: 404 });
+      return this.deps.readSource(job.record.sourceId, path, range);
     }
     if (request.method !== 'PUT' && request.method !== 'POST')
       return new Response(null, { status: 405 });
