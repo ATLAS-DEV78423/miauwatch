@@ -299,15 +299,72 @@ describe('TvRemuxService', () => {
     } = {}
   ) => {
     const complete = [...(options.complete ?? [true])];
+    // A fake media-load in miniature: it keeps the plan it was asked for, and once
+    // `finishRemux` flips it, reports the sidecars it would have written from that
+    // plan (named as media-load's `sidecarFor` names them) and serves their bytes.
+    type CapturedTrack = { subtitleIndex: number; kind: string; codec: string } & Record<
+      string,
+      unknown
+    >;
+    let captured: { durationSeconds: number; subtitles: CapturedTrack[] } | null = null;
+    let finished = false;
+    const formatOf = (track: CapturedTrack) =>
+      track.kind === 'text' ? 'vtt' : track.codec === 'hdmv_pgs_subtitle' ? 'sup' : 'mkv';
+    const written = () =>
+      finished && captured
+        ? captured.subtitles.map(track => ({
+            ...track,
+            name: `s${track.subtitleIndex}.${formatOf(track)}`,
+            format: formatOf(track),
+          }))
+        : [];
     const mediaLoad = {
       requestRemux: jest.fn(
-        async (_target: unknown, plan: { durationSeconds: number }, priority: string) => ({
-          state: 'queued',
-          priority,
-          durationSeconds: plan.durationSeconds,
-        })
+        async (
+          _target: unknown,
+          plan: { durationSeconds: number; subtitles: CapturedTrack[] },
+          priority: string
+        ) => {
+          captured = plan;
+          return {
+            sourceId: 4,
+            filePath: 'S01E02.mkv',
+            state: 'queued',
+            priority,
+            readySeconds: 0,
+            durationSeconds: plan.durationSeconds,
+            bytes: 0,
+            subtitles: [],
+          };
+        }
       ),
-      getRemuxStatus: jest.fn(async () => null),
+      getRemuxStatus: jest.fn(async () =>
+        captured
+          ? {
+              sourceId: 4,
+              filePath: 'S01E02.mkv',
+              state: finished ? 'complete' : 'queued',
+              priority: 'watching',
+              readySeconds: finished ? captured.durationSeconds : 0,
+              durationSeconds: captured.durationSeconds,
+              bytes: 0,
+              subtitles: written(),
+            }
+          : null
+      ),
+      readRemux: jest.fn(async (_target: unknown, name: string) => {
+        const sidecar = written().find(entry => entry.name === name);
+        if (!sidecar) throw new Error(`no such remux file: ${name}`);
+        const contentType =
+          sidecar.format === 'vtt'
+            ? 'text/vtt; charset=utf-8'
+            : sidecar.format === 'mkv'
+              ? 'video/x-matroska'
+              : 'application/octet-stream';
+        return new Response(`WEBVTT\n\n00:00.000 --> 00:01.000\n${name}\n`, {
+          headers: { 'Content-Type': contentType },
+        });
+      }),
       isFileComplete: jest.fn(async () => complete.shift() ?? true),
       onRemuxChanged: jest.fn(() => () => undefined),
     };
@@ -329,6 +386,10 @@ describe('TvRemuxService', () => {
       mediaLoad,
       audio,
       subtitles,
+      finishRemux: () => {
+        finished = true;
+      },
+      capturedPlan: () => captured,
     };
   };
 
@@ -383,6 +444,104 @@ describe('TvRemuxService', () => {
       target,
       expect.objectContaining({ subtitles: requested?.plan.subtitles }),
       'watching'
+    );
+  });
+
+  it('carries a layout sidecar from the requested plan through status to its served bytes', async () => {
+    const { service, mediaLoad, finishRemux, capturedPlan } = setupTest({
+      discovered: [
+        {
+          provider: 'torrent',
+          path: 'S01E02.en.forced.vtt',
+          language: 'en',
+          release: 'S01E02.en.forced.vtt',
+          hearingImpaired: false,
+          forced: true,
+        },
+      ],
+    });
+    await service.request(target, 'watching');
+    // (1) The plan media-load was asked for carries the external track past the embedded
+    // ones (mobland's dropped eia_608 holds index 3, so the sidecar is allocated 4).
+    expect(capturedPlan()?.subtitles).toHaveLength(4);
+    expect(capturedPlan()?.subtitles.at(-1)).toEqual({
+      subtitleIndex: 4,
+      kind: 'text',
+      codec: 'webvtt',
+      language: 'en',
+      title: 'S01E02.en.forced.vtt',
+      isDefault: false,
+      forced: true,
+      hearingImpaired: false,
+      source: { kind: 'file', path: 'S01E02.en.forced.vtt' },
+    });
+    // Nothing is written yet.
+    expect(await service.status(4, 'S01E02.mkv')).toMatchObject({
+      state: 'queued',
+      subtitles: [],
+    });
+    finishRemux();
+    // (2) Status lists every written sidecar, the external under its allocated name.
+    const status = await service.status(4, 'S01E02.mkv');
+    expect(status?.state).toBe('complete');
+    expect(status?.subtitles.map(sidecar => sidecar.name)).toEqual([
+      's0.vtt',
+      's1.sup',
+      's2.mkv',
+      's4.vtt',
+    ]);
+    expect(status?.subtitles.at(-1)).toMatchObject({
+      subtitleIndex: 4,
+      format: 'vtt',
+      source: { kind: 'file', path: 'S01E02.en.forced.vtt' },
+    });
+    // (3) The allocated name reads back its bytes; the gap at 3 was never written.
+    const bytes = await mediaLoad.readRemux(target, 's4.vtt');
+    expect(bytes.headers.get('content-type')).toBe('text/vtt; charset=utf-8');
+    expect(await bytes.text()).toBe('WEBVTT\n\n00:00.000 --> 00:01.000\ns4.vtt\n');
+    await expect(mediaLoad.readRemux(target, 's3.vtt')).rejects.toThrow('no such remux file');
+  });
+
+  it('requests the embedded-only plan byte for byte when no sidecars are discovered', async () => {
+    const { service, mediaLoad } = setupTest();
+    await service.request(target, 'watching');
+    const plan = mediaLoad.requestRemux.mock.calls[0]?.[1] as unknown as {
+      subtitles: unknown[];
+    };
+    // Serialized: embedded tracks carry no `source`, and nothing else changed.
+    expect(JSON.stringify(plan.subtitles)).toBe(
+      JSON.stringify([
+        {
+          subtitleIndex: 0,
+          kind: 'text',
+          codec: 'subrip',
+          language: 'eng',
+          title: null,
+          isDefault: false,
+          forced: true,
+          hearingImpaired: false,
+        },
+        {
+          subtitleIndex: 1,
+          kind: 'image',
+          codec: 'hdmv_pgs_subtitle',
+          language: 'eng',
+          title: null,
+          isDefault: false,
+          forced: false,
+          hearingImpaired: true,
+        },
+        {
+          subtitleIndex: 2,
+          kind: 'styled',
+          codec: 'ass',
+          language: 'jpn',
+          title: 'Signs',
+          isDefault: false,
+          forced: false,
+          hearingImpaired: false,
+        },
+      ])
     );
   });
 
