@@ -1,5 +1,5 @@
 /**
- * Stands in for FFmpeg in the remux tests: reads the input, opens each sidecar upload at the start
+ * Stands in for FFmpeg in the remux tests: reads every input, opens each sidecar upload at the start
  * and streams it until the end (as FFmpeg does), and uploads two segments with their playlists
  * with PUT, as FFmpeg's HLS muxer does. FAKE_FFMPEG_EXIT sets the exit code; FAKE_FFMPEG_HANG
  * keeps it running; FAKE_FFMPEG_RELEASE holds the sidecars open until that file exists.
@@ -7,12 +7,21 @@
 import { existsSync } from 'node:fs';
 
 const args = process.argv.slice(2);
-const input = args[args.indexOf('-i') + 1];
+// Every input, main first: a multi-input job's external (-i sub<N>) URLs are fetched too, and a
+// failed fetch fails the fake the way FFmpeg would fail on an unservable input.
+const inputs = args.flatMap((arg, index) => (arg === '-i' ? [args[index + 1]] : []));
 const playlist = args.find(arg => arg.endsWith('/index.m3u8'))!;
 const base = playlist.slice(0, playlist.lastIndexOf('/'));
 const put = (url: string, body: string) => fetch(url, { method: 'PUT', body });
 
-const source = await (await fetch(input)).text();
+const fetched = await Promise.all(
+  inputs.map(async url => {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`Fake FFmpeg could not read ${url}: ${response.status}`);
+    return response.text();
+  })
+);
+const source = fetched[0];
 const sidecars: Array<{ close: () => void; done: Promise<Response> }> = [];
 for (let index = 0; index < args.length; index++) {
   if (args[index] !== '-method' || args[index + 2] === playlist) continue;

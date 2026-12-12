@@ -60,8 +60,27 @@ const trackMetadata = (
  * FFmpeg arguments for a remux: the video copied, the plan's audio tracks copied or converted
  * to AC-3, as MPEG-TS HLS (AVPlay on Tizen 5.5 never finishes preparing fMP4 HLS) uploaded with `PUT` under `outputBase`; and each subtitle track as its
  * own sidecar upload. Runs on one thread.
+ *
+ * `externalInputs` holds one URL per plan subtitle track with `source.kind === 'file'`, in plan
+ * order (the i-th file track is input i+1): each maps its only subtitle stream (`<i+1>:s:0`) to
+ * the webvtt sidecar named by its plan-allocated `subtitleIndex`. Embedded tracks keep mapping
+ * the main input (`0:s:<subtitleIndex>`), so an embedded-only plan's argv is unchanged.
  */
-export function remuxArgs(input: string, outputBase: string, plan: RemuxPlan): string[] {
+export function remuxArgs(
+  input: string,
+  outputBase: string,
+  plan: RemuxPlan,
+  externalInputs: readonly string[] = []
+): string[] {
+  const externalPositions = new Map(
+    plan.subtitles
+      .filter(track => track.source?.kind === 'file')
+      .map((track, position) => [track, position] as const)
+  );
+  if (externalInputs.length !== externalPositions.size)
+    throw new Error(
+      `Expected ${externalPositions.size} external inputs, got ${externalInputs.length}`
+    );
   const hasDefault = plan.audio.some(track => track.isDefault);
   const audio = plan.audio.flatMap((track, output) => [
     '-map',
@@ -103,7 +122,11 @@ export function remuxArgs(input: string, outputBase: string, plan: RemuxPlan): s
   ];
   const sidecars = plan.subtitles.flatMap(track => {
     const sidecar = sidecarFor(track);
-    const map = ['-map', `0:s:${track.subtitleIndex}`];
+    const external = externalPositions.get(track);
+    const map = [
+      '-map',
+      external === undefined ? `0:s:${track.subtitleIndex}` : `${external + 1}:s:0`,
+    ];
     const target = ['-method', 'PUT', `${outputBase}/${sidecar.name}`];
     if (sidecar.format === 'vtt') return [...map, '-c:s', 'webvtt', '-f', 'webvtt', ...target];
     if (sidecar.format === 'sup') return [...map, '-c:s', 'copy', '-f', 'sup', ...target];
@@ -120,6 +143,7 @@ export function remuxArgs(input: string, outputBase: string, plan: RemuxPlan): s
     '1',
     '-i',
     input,
+    ...externalInputs.flatMap(url => ['-i', url]),
     ...hls,
     ...sidecars,
   ];
