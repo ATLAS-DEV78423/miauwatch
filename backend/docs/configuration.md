@@ -34,30 +34,16 @@ Implementation: [configuration routes](../src/routes/config.routes.ts) and [conf
 
 ## Command-line options
 
-Run these commands from the repository root. For local execution, the backend's supporting services must also be available; `npm run dev` starts the backend, frontend, catalog, list, and sources processes together.
-
 ### `--config`
 
-Force the terminal wizard to offer all configuration groups, even if settings already exist:
-
-```bash
-npm run config
-```
-
-This runs the backend with `--config` and continues startup after setup. Interactive prompts require a terminal; the flag does not make a non-interactive container prompt for input.
+Force the terminal wizard to offer all configuration groups, even if settings already exist, then continue startup. Interactive prompts require a terminal; the flag does not make a non-interactive container prompt for input.
 
 ### `--only-config`
 
-Run the same forced configuration setup, then exit without starting the application server:
+Run the same forced configuration setup, then exit without starting the application server. From a repository checkout, run it in Docker from the repository root:
 
 ```bash
-npm run config-only
-```
-
-For the Docker-based wizard from a repository checkout, use:
-
-```bash
-npm run config-only:docker
+npm run config
 ```
 
 The browser editor is the simpler setup path for the supplied prebuilt-image deployment. See [Getting Started](../../docs/setup/getting-started.md).

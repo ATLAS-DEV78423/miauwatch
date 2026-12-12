@@ -6,7 +6,7 @@
   "scripts": {
     "start": "bun --env-file=../.env src/app.ts",
     "start:prod": "bun --env-file=../.env src/app.ts",
-    "dev": "bun --watch --env-file=../.env src/app.ts",
+    "dev": "bun --watch --conditions=source --env-file=../.env src/app.ts",
     "config": "npm start -- --config",
     "config-only": "npm start -- --only-config",
     "build:client": "mkdir -p dist/client && dts-bundle-generator --project tsconfig.client.json ./src/client.ts -o dist/client/index.d.ts --external-imports hono --no-check && tsc --project tsconfig.client.json && mv dist/client/client.js dist/client/index.js && test -f dist/client/index.js",
@@ -18,6 +18,7 @@
   "exports": {
     ".": {
       "types": "./dist/client/index.d.ts",
+      "source": "./src/client.ts",
       "default": "./dist/client/index.js"
     }
   },

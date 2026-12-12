@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # Run the initial-user setup E2E flow in the Linux Playwright image.
-# Usage: npm run test:frontend:e2e:initial-setup:update or :check
+# Usage: npm run snapshots:update -- initial-setup, or this script with --check
 
 set -euo pipefail
 

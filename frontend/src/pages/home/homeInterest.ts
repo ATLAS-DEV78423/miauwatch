@@ -51,7 +51,8 @@ export function buildHomeRealtimeInterest(input: {
   }
 
   return {
-    focus: { view, media: view === 'player' ? null : selectedMedia },
+    // Watch promotes the details warmup. Clearing focus here would detach its peers.
+    focus: { view, media: selectedMedia },
     map: {
       center: view === 'browse' ? center : null,
       mediaIds: view === 'browse' ? rows : [],

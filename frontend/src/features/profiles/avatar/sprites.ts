@@ -3,7 +3,7 @@ import geometry from './sprite-sheets.json';
 
 /**
  * A sheet of option pictures, in the library's option order without `none`, left to right then
- * top to bottom. `npm run generate:profile-sprites` builds it from the originals in
+ * top to bottom. `node scripts/generate-profile-sprites.mjs` builds it from the originals in
  * `assets/profile/` as `public/assets/profile/<file>@<density>.png`: a grid of equal cells, each
  * one tile picture (`SPRITE_AREA_RATIO`) with its option centred.
  */

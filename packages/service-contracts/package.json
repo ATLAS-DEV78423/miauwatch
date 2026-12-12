@@ -8,18 +8,22 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
+      "source": "./src/index.ts",
       "default": "./dist/index.js"
     },
     "./catalog/v1": {
       "types": "./dist/catalog.d.ts",
+      "source": "./src/catalog.ts",
       "default": "./dist/catalog.js"
     },
     "./card-image/v1": {
       "types": "./dist/card-image.d.ts",
+      "source": "./src/card-image.ts",
       "default": "./dist/card-image.js"
     },
     "./profiles/v1": {
       "types": "./dist/profiles.d.ts",
+      "source": "./src/profiles.ts",
       "default": "./dist/profiles.js"
     }
   },

@@ -49,6 +49,11 @@ const LIST_MIN_PRIORITY = 20;
 const LIST_PREFETCH_PRIORITY_OFFSET = 20;
 const VIEWPORT_PRIORITY = 100;
 const WATCHLIST_SETTLE_MS = 5_000;
+/**
+ * How long a prepared watchlist item is not prepared again on reads. Long enough that paging and
+ * refreshing a watchlist do not repeat it; short enough that a lost queue submission is retried.
+ */
+const WATCHLIST_PREPARED_MS = 10 * 60_000;
 
 export type ListLoadPriority = 'prefetch' | 'visible';
 export type MediaPriorityRequest = {
@@ -79,6 +84,8 @@ export class ListService {
   private readonly movieRepository;
   private readonly tvShowRepository;
   private readonly listRanks = new Map<string, number>();
+  /** Watchlist items prepared (or being prepared) recently, by `type:id`, until when. */
+  private readonly preparedWatchlistItems = new Map<string, number>();
   private readonly listDefinitions = new Map<string, ListServiceDefinition>();
   /**
    * Unstored lists: the entries that resolved to a catalog item, in list order, and how many
@@ -537,7 +544,7 @@ export class ListService {
     const { list, total } = await this.getLocalWatchlist(subjectId);
     const items = await this.mediaListRepository.getPage(list.id, 'local', page * limit, limit);
     // Retry preparation on reads so temporary catalog or queue outages do not strand local items.
-    void Promise.all(items.map(item => this.prepareWatchlistItem(item.mediaType, item.mediaId)));
+    for (const item of items) this.prepareWatchlistItemOnRead(item.mediaType, item.mediaId);
     const batch = await this.catalogClient.batch(
       items.map(item => ({ mediaType: item.mediaType, mediaId: item.mediaId })),
       language,
@@ -553,7 +560,23 @@ export class ListService {
     return { medias, total };
   }
 
+  /** Prepare an item on a watchlist read, unless it was prepared recently or is being prepared. */
+  private prepareWatchlistItemOnRead(mediaType: MediaListItemType, mediaId: number): void {
+    const now = Date.now();
+    const key = `${mediaType}:${mediaId}`;
+    if ((this.preparedWatchlistItems.get(key) ?? 0) > now) return;
+    for (const [prepared, until] of this.preparedWatchlistItems)
+      if (until <= now) this.preparedWatchlistItems.delete(prepared);
+    void this.prepareWatchlistItem(mediaType, mediaId);
+  }
+
+  /**
+   * Fetch what the item's detail page and acquisition need and queue its acquisition. Adding an
+   * item always prepares it, so a new owner's priority reaches the queue; reads skip recent ones.
+   */
   private async prepareWatchlistItem(mediaType: MediaListItemType, mediaId: number): Promise<void> {
+    const key = `${mediaType}:${mediaId}`;
+    this.preparedWatchlistItems.set(key, Date.now() + WATCHLIST_PREPARED_MS);
     try {
       if (mediaType === 'movie') {
         await this.catalogClient.getMovie(mediaId, 'en');
@@ -584,6 +607,8 @@ export class ListService {
         options: { priority: 50 },
       });
     } catch (error) {
+      // Not prepared: the next read tries again.
+      this.preparedWatchlistItems.delete(key);
       logger.warn('ListService', `Watchlist preparation failed for ${mediaType} ${mediaId}`, error);
     }
   }

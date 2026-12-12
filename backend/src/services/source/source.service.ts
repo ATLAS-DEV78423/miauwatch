@@ -182,6 +182,8 @@ export interface SourceServiceOptions {
 export class SourceService {
   /** On-demand movie searches in flight, by movie and the audio language that ordered them. */
   private readonly pendingOnDemandSearches = new Map<number, Map<string, Promise<unknown>>>();
+  /** Wakes on-demand callers waiting for a movie's next stored batch. */
+  private readonly storedBatches = new Map<number, PromiseWithResolvers<void>>();
   private readonly movieRepository: MovieRepository;
   private readonly contentSourceRepository: ContentSourceRepository;
   private readonly episodeSourceRepository: EpisodeSourceRepository;
@@ -343,6 +345,7 @@ export class SourceService {
             const rows = providerSourcesToEntities(batch, undefined, languageContext());
             const stored = await this.contentSourceRepository.upsertForMovie(movie.id, rows);
             createdSources.push(...stored);
+            if (stored.length) this.notifyStoredBatch(movie.id);
             for (const source of stored) {
               const candidate = providersOf.get(source.hash);
               if (candidate)
@@ -1198,47 +1201,87 @@ export class SourceService {
     },
     timeoutMs: number = 1200,
     /** The audio language the viewer wants: the providers bringing it for movies go first. */
-    audioLanguage?: string
+    audioLanguage?: string,
+    /**
+     * Whether the sources found so far will do. Until they do, later batches are awaited within
+     * the same timeout (a first batch of only AV1 releases is no use to a TV that can't decode it).
+     */
+    accept?: (sources: ContentSource[]) => boolean
   ): Promise<ContentSource[]> {
-    // First check if we already have sources
+    // First check if we already have sources. Ones the caller can't use still return at once,
+    // unless a search for the movie is running that may yet find better.
     const existingSources = await this.getSourcesForMovie(movie.id);
-    if (existingSources.length > 0) {
+    let pending = this.pendingOnDemandSearches.get(movie.id);
+    if (existingSources.length > 0 && (!accept || accept(existingSources) || !pending)) {
       return existingSources;
     }
 
     // Concurrent callers join the in-flight search instead of returning before it has results.
     // The audio language orders the providers, so a caller wanting another one searches in its
-    // own order; one with no preference joins any.
-    let pending = this.pendingOnDemandSearches.get(movie.id);
+    // own order; one with no preference (or with sources already) joins any.
     const languageKey = audioLanguage ?? '';
     let search =
-      pending?.get(languageKey) ?? (audioLanguage ? undefined : pending?.values().next().value);
+      pending?.get(languageKey) ??
+      (audioLanguage && !existingSources.length ? undefined : pending?.values().next().value);
     if (!search) {
       if (!pending) {
         pending = new Map();
         this.pendingOnDemandSearches.set(movie.id, pending);
       }
       const searches = pending;
+      // Keep the search registered until providers finish so verification and concurrent
+      // lookups still see it in progress.
       search = this.searchSourcesForMovie(movie, true, 20, undefined, audioLanguage).finally(() => {
         searches.delete(languageKey);
-        if (!searches.size && this.pendingOnDemandSearches.get(movie.id) === searches)
+        if (!searches.size && this.pendingOnDemandSearches.get(movie.id) === searches) {
           this.pendingOnDemandSearches.delete(movie.id);
+          this.storedBatches.delete(movie.id);
+        }
       });
       searches.set(languageKey, search);
     }
+    const finished = search;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<true>(resolve => {
+      timer = setTimeout(() => resolve(true), timeoutMs);
+    });
     try {
-      await Promise.race([
-        search,
-        new Promise<void>(resolve => {
-          timer = setTimeout(resolve, timeoutMs);
-        }),
-      ]);
-      // The stream continues to drain after the caller's deadline; each batch remains usable.
-      return await this.getSourcesForMovie(movie.id);
+      for (;;) {
+        // Taken before reading, so a batch stored during the read wakes the wait below
+        const batch = this.nextStoredBatch(movie.id);
+        // The stream continues to drain after the caller's deadline; each batch remains usable.
+        const sources = await this.getSourcesForMovie(movie.id);
+        if (sources.length && (!accept || accept(sources))) return sources;
+        const done = await Promise.race([
+          batch.then(() => false),
+          finished.then(() => true),
+          timedOut,
+        ]);
+        if (done) return await this.getSourcesForMovie(movie.id);
+      }
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /**
+   * Settles when any search next stores sources for the movie. Searches share their run with
+   * `@SingleFlight`, so a caller joining one can't hand it a callback of its own.
+   */
+  private nextStoredBatch(movieId: number): Promise<void> {
+    let next = this.storedBatches.get(movieId);
+    if (!next) {
+      next = Promise.withResolvers<void>();
+      this.storedBatches.set(movieId, next);
+    }
+    return next.promise;
+  }
+
+  private notifyStoredBatch(movieId: number): void {
+    const next = this.storedBatches.get(movieId);
+    if (!next) return;
+    this.storedBatches.delete(movieId);
+    next.resolve();
   }
 
   /** Queue background checks of whether unverified sources hold real video. */

@@ -7,12 +7,10 @@ these numbers feed is [tv-performance-plan.md](../plans/tv-performance-plan.md),
 
 ## How to measure
 
-1. Install the build on the TV (`scripts/install-tizen.sh`) and open its DevTools at
-   `127.0.0.1:9222` with `node scripts/tv-debug.mjs <tv-ip>`: it closes the app, launches it in
-   debug mode over SDB (no Tizen SDK needed) and forwards the inspector until stopped. Quit the
-   Apps2Samsung desktop app first: while it's open it holds the TV's only SDB connection, and
-   installs and the debug launch get `Connection reset by peer`. A reinstall ends the debug
-   session; run the script again. `localStorage['miauwatch:gl-tuning'] = '{}'`, then a reload
+1. Install the build on the TV (`scripts/install-tizen.sh`) and run
+   `npm run debug:tizen -- <tv-ip>` to relaunch the installed app and forward its inspector to
+   `127.0.0.1:9222`. See [Debug the installed app](../setup/samsung-tv.md#debug-the-installed-app).
+   `localStorage['miauwatch:gl-tuning'] = '{}'`, then a reload
    (it's read at start), exposes the GL stats as `window.__glRows` without changing anything else.
 2. Run the scenarios with [`scripts/tv-bench.mjs`](../../scripts/tv-bench.mjs). It finds the
    Miauwatch page, sends remote keys over the DevTools protocol, and records
@@ -900,3 +898,86 @@ row and two moving down, about 83 ms at 4× and 135–150 ms at 6×, so about 20
 main-thread work in a single frame at full speed. They scale with the CPU, so they're
 JavaScript (rows brought into view mounting, syncing or baking their pictures at once), not GPU
 time; on the TV the same work would be several times longer.
+
+## 2026-12-12 — Home row 3, reusing local transforms
+
+Samsung Chromium 69, installed `index-DUhVD2fa.js`, 1920×1080. Swapped SceneSync.sync in
+memory through DevTools, keeping the installed renderer for the control. Four presses 600 ms
+apart per pass, from The Substance to Kaiju No. 8 and back. The following consecutive passes
+include a timer around syncRoot. Only the first pass was cold.
+
+| Direction    | Renderer | fps | p95 ms | Median syncRoot ms | Frames over 50 ms |
+| ------------ | -------- | --: | -----: | -----------------: | ----------------: |
+| Right (cold) | Original |  47 |   51.6 |                1.5 |                 8 |
+| Left         | Reuse    |  53 |   28.2 |                1.3 |                 4 |
+| Right        | Reuse    |  54 |   25.5 |                1.0 |                 0 |
+| Left         | Original |  53 |   28.7 |                1.0 |                 0 |
+| Right        | Original |  54 |   26.2 |                0.9 |                 0 |
+| Left         | Reuse    |  54 |   27.0 |                0.7 |                 0 |
+
+Zero renderer errors. Warm navigation stayed around 53–54 fps. The last return saved
+0.3 ms in median sync time against the previous return, but the rightward passes showed
+no saving. No consistent frame rate improvement. A separate cold run at 1440×810 gave
+47 fps out and 53 back, so Home keeps its native resolution.
+
+## 2026-12-12 — Canvas alone on Samsung Chromium 69
+
+The [canvas probe](../../scripts/tv-canvas-probe.js) blocks page scripts before Home
+starts. One opaque 1920×1080 WebGL canvas, preserved drawing buffer as in Home,
+synthetic textures uploaded once, no React, Pixi, requests or key events. A card
+moves 320 px every 600 ms continuously. Each run waits 500 ms then samples 3.2 s.
+The proof reads a card pixel at two offsets before timing (different RGB values,
+no GL error). Resource timing reported zero entries before and after each series.
+
+| Work per animation frame            | fps        | p95 ms           |
+| ----------------------------------- | ---------- | ---------------- |
+| Idle, timing callback only          | 59         | 17.1             |
+| Moving strip alone, one draw        | 50, 50, 50 | 36.0, 35.7, 36.0 |
+| Full background and strip           | 50, 50, 50 | 36.2, 24.1, 36.2 |
+| Background, blending hero and strip | 50, 50, 50 | 21.7, 21.2, 21.1 |
+
+This measures callback cadence during continuous drawing. Home's four-key windows
+include settling and idle time. These numbers do not isolate React's cost or establish
+a hardware limit. A separate React commit probe on Home's third row recorded 18
+commits, 195 component renders and 12 store notifications around one Right press.
+The selection update reached the navigation provider, GL surface, layers and scroller.
+The trace includes background updates and the probe adds overhead.
+
+Run from the repo root. Change the mode to idle, slide or fade for the other cases.
+The second command restores the app after the debugger with the injection disconnects.
+
+```sh
+node scripts/tv-bench.mjs '[
+  {"inject":"scripts/tv-canvas-probe.js"},{"reload":true},{"wait":2000},
+  {"eval":"[canvasProof,performance.getEntriesByType(\"resource\").length]"},
+  {"eval":"canvasTest(\"row\")"},{"wait":500},{"start":true},{"wait":3200},{"stop":true}
+]'
+node scripts/tv-bench.mjs '[{"reload":true}]'
+```
+
+## 2026-12-12 — Home React layout and TV prefetch
+
+Samsung Chromium 69, 1920×1080. Alternated the new Tizen build
+(`index-TqrEpndD.js`, loaded through the debugger with the installed entry script
+blocked, same stylesheet) and installed `index-DUhVD2fa.js`. The new build also
+includes the scene sync change above. Reloaded for each pair of row 3 passes.
+The Substance to Kaiju No. 8 and back. Each cell gives fps, p95 ms, max ms,
+then the number of frames over 50 ms.
+
+| Run         | Four Right           | Four Left           |
+| ----------- | -------------------- | ------------------- |
+| New 1       | 41 / 55.4 / 169 / 9  | 53 / 26.3 / 152 / 1 |
+| Installed 1 | 38 / 83.8 / 173 / 13 | 53 / 27.2 / 45 / 0  |
+| New 2       | 50 / 36.1 / 237 / 6  | 51 / 27.8 / 152 / 2 |
+| Installed 2 | 45 / 56.0 / 120 / 14 | 53 / 31.2 / 61 / 1  |
+
+Held Right for 2.5 s after returning, settling 500 ms, ending on The Dropout.
+Installed 1 ran at 52 fps, new 2 at 51, both with four frames over 50 ms.
+Cold passes had fewer long frames, but the longest stalls were worse on the new
+build. Two samples per build cannot establish a consistent speedup.
+
+Separate React probe, one Right press and a 900 ms wait. The selection commit
+went from 27 renders to 10, including a drop from 14 layout-effect components
+to 3. GL wrappers skipped that commit. Whole windows varied in length and
+background work (195 renders installed, 266 new, both 18 commits and 12 store
+notifications). The change isolates layout work without proving lower total work.

@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 
 import path from 'path';
-import { defineConfig, loadConfigFromFile, mergeConfig } from 'vite';
+import { defaultServerConditions, defineConfig, loadConfigFromFile, mergeConfig } from 'vite';
 
 const dirname =
   typeof __dirname !== 'undefined' ? __dirname : path.dirname(fileURLToPath(import.meta.url));
@@ -54,6 +54,9 @@ export default defineConfig(async env => {
     },
     ssr: {
       noExternal: ['zod'],
+      // SSR resolves with its own conditions, not `resolve.conditions`: read workspace packages'
+      // source here too, so the build needs none of them built first.
+      resolve: { conditions: ['source', ...defaultServerConditions] },
     },
   });
 });

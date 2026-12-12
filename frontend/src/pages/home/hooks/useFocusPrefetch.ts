@@ -2,8 +2,10 @@ import { firstSeason } from '@features/details/lib/first-season';
 import { mediaApi } from '@features/media/api/media.api';
 import type { MediaDto, ProgressEntry } from '@miauwatch/backend';
 import type { AppDispatch, RootState } from '@store/store';
-import { useEffect } from 'react';
+import { memo, useEffect, useMemo } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
+
+import { useRestingValue } from './useRestingValue';
 
 /** Cached details younger than this (seconds) are not fetched again on focus. */
 const PREFETCH_IF_OLDER_THAN_S = 30;
@@ -30,11 +32,14 @@ export function useFocusPrefetch(
     );
   }, [dispatch, kind, mediaId, sessionId]);
 
-  const show = useSelector((state: RootState) =>
-    kind === 'show' && mediaId !== undefined
-      ? mediaApi.endpoints.getShow.select(mediaId)(state).data
-      : undefined
+  const selectShow = useMemo(
+    () =>
+      kind === 'show' && mediaId !== undefined
+        ? mediaApi.endpoints.getShow.select(mediaId)
+        : undefined,
+    [kind, mediaId]
   );
+  const show = useSelector((state: RootState) => selectShow?.(state).data);
   const season = show ? firstSeason(show, progress) : undefined;
   const showId = show?.mediaId;
   useEffect(() => {
@@ -48,3 +53,23 @@ export function useFocusPrefetch(
     );
   }, [dispatch, season, sessionId, showId]);
 }
+
+// Keep query responses local. A fast pass over a TV row should not fetch
+// details and seasons for every intermediate card.
+export const FocusPrefetch = memo(function FocusPrefetch({
+  focused,
+  sessionId,
+  progress,
+  defer,
+}: {
+  focused: MediaDto | null;
+  sessionId: string | null;
+  progress: ProgressEntry[];
+  defer: boolean;
+}) {
+  const key =
+    focused && sessionId ? JSON.stringify([sessionId, focused._type, focused.mediaId]) : '';
+  const settled = useRestingValue(key, key, defer ? 300 : 0);
+  useFocusPrefetch(key === settled ? focused : null, sessionId, progress);
+  return null;
+});

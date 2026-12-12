@@ -160,6 +160,25 @@ function keyedFilename(filePath: string, encryptionKey: Buffer, salt: string): s
     .substring(0, 24);
 }
 
+/**
+ * Where a version 2 store opened on `location` (without a UID folder) keeps a file of its layout.
+ * Lets a caller look at a file on disk without opening the store, which would pad it.
+ */
+export const storedFilePath = (
+  location: string,
+  filePath: string,
+  encryptionKey: string,
+  filenameSalt: string
+): string =>
+  path.join(
+    path.resolve(location),
+    keyedFilename(
+      filePath,
+      createHash('sha256').update(encryptionKey).digest(),
+      filenameSalt
+    ).replace(RESERVED_FILENAME_REGEX, '')
+  );
+
 let TMP: string;
 try {
   TMP = fs.statSync('/tmp') && '/tmp';

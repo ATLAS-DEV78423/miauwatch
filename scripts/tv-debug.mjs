@@ -8,7 +8,7 @@
 //   tv-ip     the TV (or MIAUWATCH_TV_IP); `apps2samsung-cli scan` finds it. Developer Mode must
 //             point to this machine, and nothing else may hold the TV's SDB connection (the
 //             Apps2Samsung desktop app does while it's open: quit it first)
-//   app id    default 8nvJKZYaJb.Mauflix (frontend/tizen/config.xml)
+//   app id    detected from the TV (including package IDs renamed by Apps2Samsung)
 //   port      default 9222
 //
 // Reinstalling the app (scripts/install-tizen.sh) ends the debug session: run this again.
@@ -17,7 +17,7 @@ import net from 'node:net';
 
 const args = process.argv.slice(2);
 const tvIp = args[0] ?? process.env.MIAUWATCH_TV_IP;
-const appId = args[1] ?? '8nvJKZYaJb.Mauflix';
+const defaultAppId = '8nvJKZYaJb.Mauflix';
 const localPort = Number(args[2] ?? 9222);
 if (!tvIp) {
   console.error('Usage: node scripts/tv-debug.mjs <tv-ip> [app id] [local port]');
@@ -223,6 +223,31 @@ try {
   process.exit(1);
 }
 console.log(`Connected to ${sdb.device || tvIp}`);
+
+let appId = args[1];
+if (appId === undefined) {
+  stage = 'finding the installed app';
+  const installed = await sdb.shell('0 vd_applist');
+  // Apps2Samsung can replace the package prefix while keeping the web app's Mauflix suffix.
+  // Firmwares list the launch ID as app_id or app_tizen_id.
+  const appIds = [
+    ...new Set(
+      Array.from(
+        installed.matchAll(
+          /^[- ]*(?:app_id|app_tizen_id)\s*=\s*([a-zA-Z0-9]{10}\.Mauflix)[ \t-]*\r?$/gm
+        ),
+        match => match[1]
+      )
+    ),
+  ];
+  if (appIds.length > 1) {
+    console.error(
+      `Several Miauwatch web apps are installed (${appIds.join(', ')}). Pass the app ID after the TV IP.`
+    );
+    process.exit(1);
+  }
+  appId = appIds[0] ?? defaultAppId;
+}
 
 // A debug launch of a running app never answers: close it first
 const packageId = appId.split('.')[0];

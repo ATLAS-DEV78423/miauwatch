@@ -10,6 +10,7 @@ import {
   RESUME_HEADER_BYTES,
   RESUME_LEAD_BYTES,
   SIDECAR_SUBTITLE,
+  TAIL_INDEXED_FILE,
 } from './constants';
 import type { DownloadLifecycle, StartDownloadOptions } from './download-lifecycle';
 import { getRangeByteLength, getTorrentPieceCount, isFileStored, prefixPieces } from './layout';
@@ -78,7 +79,7 @@ export class ClaimRequests {
         source.size || Infinity,
         requested +
           (resuming ? RESUME_HEADER_BYTES : 0) +
-          (/\.(mkv|webm)$/i.test(filePath) ? MATROSKA_TAIL_BYTES : 0)
+          (TAIL_INDEXED_FILE.test(filePath) ? MATROSKA_TAIL_BYTES : 0)
       ),
     });
     const file = download.layout.files.find(candidate => candidate.path === filePath)!;

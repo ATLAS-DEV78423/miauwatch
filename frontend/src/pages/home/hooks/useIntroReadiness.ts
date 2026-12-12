@@ -99,9 +99,12 @@ export function useIntroReadiness({
   }, [onHydrated, ready]);
 
   const onRowDataReady = useCallback((slug: string) => {
+    if (notified.current) return;
     setReadyRowSlugs(previous => (previous[slug] ? previous : { ...previous, [slug]: true }));
   }, []);
-  const onHeroReady = useCallback((mediaId: number | null) => setHeroMediaId(mediaId), []);
+  const onHeroReady = useCallback((mediaId: number | null) => {
+    if (!notified.current) setHeroMediaId(mediaId);
+  }, []);
 
   return { onRowDataReady, onHeroReady };
 }

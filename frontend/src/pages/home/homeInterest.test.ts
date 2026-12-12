@@ -32,7 +32,7 @@ describe('home realtime interest', () => {
     ]);
   });
 
-  it('clears the map outside browsing and clears media focus during playback', () => {
+  it('clears the map outside browsing and preserves focus for playback promotion', () => {
     const input = {
       activeCategory: 0,
       rowCount: 1,
@@ -45,7 +45,7 @@ describe('home realtime interest', () => {
       map: { center: null, mediaIds: [], visible: [] },
     });
     expect(buildHomeRealtimeInterest({ ...input, view: 'player' })).toEqual({
-      focus: { view: 'player', media: null },
+      focus: { view: 'player', media: movie(1) },
       map: { center: null, mediaIds: [], visible: [] },
     });
   });

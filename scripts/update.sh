@@ -37,7 +37,7 @@ if [ ! -f docker-compose.yml ]; then
 fi
 
 if grep -q 'docker-compose.build.yml' .env 2>/dev/null; then
-  echo "This deployment builds from source: update it with git pull && npm run start:backend:docker:prod" >&2
+  echo "This deployment builds from source: update it with git pull && npm run prod" >&2
   exit 1
 fi
 

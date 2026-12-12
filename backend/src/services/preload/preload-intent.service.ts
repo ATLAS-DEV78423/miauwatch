@@ -265,7 +265,7 @@ export class PreloadIntentService {
   /**
    * Match preparation work to the highest level requested by each focused playable’s leases.
    * Cancel obsolete work, pause unwanted payloads, and retain selected source metadata on downgrade.
-   * Schedule new preparation immediately for the player or after 350 ms otherwise; preparation
+   * Debounce only browsing so opening details starts preparation immediately; preparation
    * rejections become error snapshots while preserving any selected source.
    */
   private reconcile(now: number): void {
@@ -440,7 +440,7 @@ export class PreloadIntentService {
               }
             });
         },
-        target.view === 'player' ? 0 : 350
+        target.view === 'browse' ? 350 : 0
       );
       this.preparations.set(key, {
         state: 'pending',

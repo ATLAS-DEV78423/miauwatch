@@ -422,6 +422,81 @@ describe('PlaybackSessionService', () => {
       ]);
     });
 
+    it('looks up a file shared by two viewers once per cycle and judges each viewer', async () => {
+      const { service, preparation, downloads, start, tick } = setupMonitor();
+      const first = await start();
+      const second = await service.create(
+        'other-user',
+        { kind: 'movie', mediaId: 1 },
+        { quality: 'auto', allowHevc: false }
+      );
+      downloads.getPlaybackHealth.mockClear();
+
+      await tick(2_000);
+
+      expect(downloads.getPlaybackHealth.mock.calls).toEqual([[1, 'movie.mkv']]);
+      // Both starving viewers get their own backup.
+      for (const session of [first, second])
+        expect(downloads.warmSource).toHaveBeenCalledWith(
+          movie({ id: 2 }),
+          1024,
+          `hedge:${session?.playbackId}`,
+          0
+        );
+      expect(preparation.prepare).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ resolveOnly: true })
+      );
+    });
+
+    it('does not judge a session that failed over while its health was looked up', async () => {
+      const { service, health, preparation, downloads, sourceHealth, start } = setupMonitor();
+      await start();
+      let answer: (value: typeof health) => void = () => undefined;
+      downloads.getPlaybackHealth.mockImplementationOnce(
+        () => new Promise<typeof health>(resolve => (answer = resolve))
+      );
+      jest.setSystemTime(Date.now() + 2_000);
+
+      const checking = service.checkHealth();
+      const failOver = (sourceHealth.onFailed.mock.calls[0] as unknown[])[0] as (
+        id: number
+      ) => void;
+      failOver(1);
+      answer({ ...health });
+      await checking;
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(service.livePlaybacks()).toEqual([]);
+      expect(downloads.warmSource).not.toHaveBeenCalled();
+      expect(preparation.prepare).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ resolveOnly: true })
+      );
+    });
+
+    it('does not judge a session that expired while its health was looked up', async () => {
+      const { service, health, preparation, downloads, start } = setupMonitor();
+      await start();
+      let answer: (value: typeof health) => void = () => undefined;
+      downloads.getPlaybackHealth.mockImplementationOnce(
+        () => new Promise<typeof health>(resolve => (answer = resolve))
+      );
+      jest.setSystemTime(Date.now() + 2_000);
+
+      const checking = service.checkHealth();
+      jest.setSystemTime(Date.now() + 24 * 60 * 60 * 1000);
+      answer({ ...health });
+      await checking;
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(downloads.warmSource).not.toHaveBeenCalled();
+      expect(preparation.prepare).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ resolveOnly: true })
+      );
+    });
+
     it('keeps sampling after an interval check rejects', async () => {
       const { service, downloads, start } = setupMonitor();
       await start();
