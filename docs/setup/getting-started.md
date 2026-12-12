@@ -11,34 +11,33 @@ git clone https://github.com/maury91/miauwatch.git && cd miauwatch
 
 The first command clones the repository, the second builds and starts the full stack. Then open <http://localhost:3000>, create the admin account and add your TMDB access token from the setup screens. No local Node.js installation needed!
 
+> **Working on Miauwatch itself?** See [CONTRIBUTING.md](../../CONTRIBUTING.md) for the development stack.
+
 ## Prerequisites
 
 - [Git](https://git-scm.com/) (for cloning the repository)
 - [Docker](https://www.docker.com/) and [Docker Compose](https://docs.docker.com/compose/)
-- [Node.js](https://nodejs.org/) (for local development only)
 - [TMDB API Access Token](https://developer.themoviedb.org/docs) (required for media content)
 - [Trakt.tv OAuth application](https://trakt.tv/oauth/applications) (optional; required to use Trakt-backed lists and synchronization)
 - [NordVPN](https://nordvpn.com/) subscription (strongly recommended, required to search sources unless you disable the VPN check)
 
-## Installation Options
+## Building from source step by step
 
-### Option 1: Docker Setup (Recommended)
-
-#### 1. Clone and Configure
+### 1. Clone and configure
 
 ```bash
 git clone https://github.com/maury91/miauwatch.git
 cd miauwatch
 
 # Optional: interactive configuration wizard (builds the image from this checkout)
-npm run config-only:docker
+./scripts/docker-config.sh
 ```
 
 The wizard detects missing settings, offers connection tests, and saves application configuration in the persistent data directory. You can skip it and enter settings from the browser after the first start. With the [prebuilt images](docker-setup.md#prebuilt-images), browser setup is the simplest path. Keep the application and services data volumes across container recreation.
 
-The default production Compose topology runs the List Service inside the `miauwatch-catalog-services` container (or `miauwatch-services` with `docker-compose.all-in-one.yml`). The development topology uses a separate `list-service` container. Configure Trakt credentials to use its lists and synchronization, or dismiss the optional setup prompt to continue browsing without them. The List Service stores its generated encryption key at `data/list-service/.list-service-key`. You can instead provide `LIST_SERVICE_ENCRYPTION_KEY` through deployment secrets; keep the active key stable across restarts. See the [environment variables guide](environment-variables.md) for details.
+The default production Compose topology runs the List Service inside the `miauwatch-catalog-services` container (or `miauwatch-services` with `docker-compose.all-in-one.yml`). Configure Trakt credentials to use its lists and synchronization, or dismiss the optional setup prompt to continue browsing without them. The List Service stores its generated encryption key at `data/list-service/.list-service-key`. You can instead provide `LIST_SERVICE_ENCRYPTION_KEY` through deployment secrets; keep the active key stable across restarts. See the [environment variables guide](environment-variables.md) for details.
 
-#### 2. Set up the VPN
+### 2. Set up the VPN
 
 The optional VPN Compose file routes source search (`miauwatch-sources`), the torrent engine (`miauwatch-media-load`) and FlareSolverr through NordVPN with [gluetun](https://github.com/qdm12/gluetun), whose firewall also acts as a kill switch. The backend and the catalog services stay on your normal connection. Get an access token from [my.nordaccount.com/dashboard](https://my.nordaccount.com/dashboard) → **NordVPN** in the left sidebar → **Get Access Token** → **Generate New Token**, then save your private key to `.env`:
 
@@ -48,56 +47,23 @@ scripts/nordvpn-key.sh
 
 Source search and the torrent engine each run their own VPN check (NordVPN, or any VPN behind gluetun, which is detected automatically): without a VPN, source search refuses to search and the torrent engine disconnects from peers and trackers, because they would see your real IP. Files already downloaded still play. You can override this by setting `DISABLE_VPN_CHECK=true` in `.env` (the default of both checks; `SOURCES_DISABLE_VPN_CHECK` and `MEDIA_LOAD_DISABLE_VPN_CHECK` set one service), but only do so if you accept that risk; never on a server reachable from the internet. See [Using a VPN](docker-setup.md#using-a-vpn) for server locations.
 
-#### 3. [Optional] Set up HTTPS and domain name
+### 3. Optional: set up HTTPS and a domain name
 
 Add `docker-compose.https.yml` and the `Caddyfile`: [Caddy](https://caddyserver.com/) gets and renews a Let's Encrypt certificate for your domain on its own. Follow [HTTPS with a domain](docker-setup.md#https-with-a-domain).
 
-#### 4. Start Services
+### 4. Start the services
 
 ```bash
-npm run start:backend:docker:prod
+./scripts/start-docker-prod.sh up -d --build
 ```
 
 This builds the images from the checkout and starts the backend with its services (and the VPN once `NORDVPN_PRIVATE_KEY` is set) in the background, using the `COMPOSE_FILE` from `.env` when it's set. See [Building from source](docker-setup.md#building-from-source).
 
-#### 5. Access Application
+### 5. Open Miauwatch
 
 - Frontend: `https://yourdomain.com/`
 - API base: `https://yourdomain.com/api`
 - Health check: `https://yourdomain.com/api/health`
-
-### Option 2: Local Development
-
-#### Frontend Development
-
-```bash
-# Install dependencies (needs Bun: https://bun.sh)
-bun install
-
-# Start with hot reload (recommended for development)
-npm run start:frontend
-```
-
-The development server provides instant hot reload and fast feedback for UI work.
-
-#### SSR Testing
-
-```bash
-# Test with Server-Side Rendering
-npm run start:frontend:ssr
-```
-
-Use this only when testing SSR-specific functionality or debugging SSR issues.
-
-#### Backend Development
-
-```bash
-# Interactive configuration and start
-npm run start:backend
-
-# Development with mock data
-npm run start:backend:e2e
-```
 
 ## Configuration System
 

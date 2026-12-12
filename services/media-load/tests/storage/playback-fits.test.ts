@@ -11,12 +11,18 @@ mockEngineModules();
 
 /** Free bytes `statfs` reports; null reports the real filesystem. */
 let freeBytes: number | null = null;
+/** Report no `frsize`, as Bun before 1.4 does. */
+let withoutFrsize = false;
 const realStatfs = fsPromises.statfs;
 mock.module('node:fs/promises', () => ({
   ...fsPromises,
   statfs: async (...args: Parameters<typeof realStatfs>) => {
     const result = await realStatfs(...args);
-    return freeBytes === null ? result : { ...result, bsize: 1, bavail: freeBytes };
+    if (freeBytes === null) return result;
+    const frsize = 4096;
+    const reported = { ...result, bsize: 1024 ** 2, frsize, blocks: 262_144 };
+    if (withoutFrsize) delete (reported as { frsize?: number }).frsize;
+    return { ...reported, bavail: freeBytes / frsize };
   },
 }));
 
@@ -37,6 +43,7 @@ describe('StorageService.playbackFits', () => {
 
   afterEach(() => {
     freeBytes = null;
+    withoutFrsize = false;
     database?.close();
     fs.rmSync(downloadPath, { recursive: true, force: true });
   });
@@ -146,11 +153,25 @@ describe('StorageService.playbackFits', () => {
     await holdOnDisk(storageService, stored, 6 * MB);
     // Less free space than the 256 MiB headroom: nothing new can be allocated...
     freeBytes = 128 * MB;
+    expect(await storageService.getInventory()).toMatchObject({
+      filesystem: { totalBytes: 1024 * MB, freeBytes },
+    });
     expect(await storageService.playbackFits([{ sourceId: other, bytes: MB }])).toEqual([false]);
     // ...but the stored source already holds its file and needs no new room
     expect(
       await storageService.playbackFits([{ sourceId: stored, bytes: 6 * MB, path: 'movie.mkv' }])
     ).toEqual([true]);
+  });
+
+  it('leaves free space unknown when statfs reports no fundamental block size', async () => {
+    const { storageService } = await setup();
+    const other = (await createSource(database)).id;
+    // 128 MiB free would be below headroom; counted in 1 MiB I/O blocks it would read as 32 GiB
+    freeBytes = 128 * MB;
+    withoutFrsize = true;
+    expect(await storageService.getInventory()).toMatchObject({ filesystem: null });
+    // The threshold alone decides, as when the disk cannot be measured
+    expect(await storageService.playbackFits([{ sourceId: other, bytes: MB }])).toEqual([true]);
   });
 
   it('does not count other files of the source as the requested one', async () => {

@@ -6,7 +6,7 @@
   "main": "src/index.ts",
   "scripts": {
     "start": "bun run src/index.ts",
-    "dev": "bun --watch src/index.ts",
+    "dev": "bun --watch --conditions=source src/index.ts",
     "check:ts": "tsc --noEmit",
     "test": "bun test --pass-with-no-tests",
     "lint": "eslint \"{src,tests}/**/*.ts\""

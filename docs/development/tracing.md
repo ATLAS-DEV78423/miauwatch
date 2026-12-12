@@ -15,12 +15,8 @@ With tracing disabled, the SDK is not started and there is no overhead.
 ## Finding traces
 
 - **From logs**: Bunqueue job names identify recurring work (`source.discover`, `list.refresh.plan`, and similar). Service methods executed by those jobs emit their own spans.
-- **From the index**: The index lists every trace (HTTP and background tasks) with type (`http` or `task`), name (e.g. task name or HTTP path), and start time. Grep or use the trace CLI.
-- **Trace CLI**: From the repo root:
-  - `npm run traces -- list [N]` — list the N most recent traces (default 20).
-  - `npm run traces -- last <taskName>` — print trace ID and file path for the last run of a task (e.g. `refreshLists`, `syncMovies`).
-  - `npm run traces -- show <traceId>` — pretty-print the trace file.
-    Set `TRACE_DIR` if your backend uses a different trace directory.
+- **From the index**: The index lists every trace (HTTP and background tasks) with type (`http` or `task`), name (e.g. task name or HTTP path), and start time. Grep it for a task name or path to find the trace ID.
+- **From the files**: `{TRACE_DIR}/{traceId}.log` holds one JSON object per span. With the Docker stacks, read them inside the backend container, or send traces to Jaeger instead (below).
 
 ## Adding spans and events in code
 
@@ -35,7 +31,7 @@ Background job handlers should use the same `@traced` and `withSpan` helpers as 
 To view traces in Jaeger:
 
 **Option A – Docker Compose (recommended)**  
-Add [`docker-compose.tracing.yml`](../../docker-compose.tracing.yml) to `COMPOSE_FILE` in `.env` (see [Combining compose files](../setup/docker-setup.md#combining-compose-files)); `npm run start:backend:docker:prod` includes it unless you set your own `COMPOSE_FILE`. It starts Jaeger and sets `ENABLE_TRACING=true`, and the backend sends traces to `OTEL_EXPORTER_OTLP_ENDPOINT` (`http://jaeger:4318`, or `http://127.0.0.1:4318` with the VPN, where both share its network). The Jaeger UI port (16686) is bound to **localhost only** so it is not exposed to the internet. From your machine, open the UI at **http://localhost:16686** when running Compose locally, or use an SSH tunnel on a remote server: `ssh -L 16686:localhost:16686 user@your-server` then open http://localhost:16686. Select the service `@miauwatch/backend`.
+Add [`docker-compose.tracing.yml`](../../docker-compose.tracing.yml) to `COMPOSE_FILE` in `.env` (see [Combining compose files](../setup/docker-setup.md#combining-compose-files)); `npm run prod` includes it unless you set your own `COMPOSE_FILE`. It starts Jaeger and sets `ENABLE_TRACING=true`, and the backend sends traces to `OTEL_EXPORTER_OTLP_ENDPOINT` (`http://jaeger:4318`, or `http://127.0.0.1:4318` with the VPN, where both share its network). The Jaeger UI port (16686) is bound to **localhost only** so it is not exposed to the internet. From your machine, open the UI at **http://localhost:16686** when running Compose locally, or use an SSH tunnel on a remote server: `ssh -L 16686:localhost:16686 user@your-server` then open http://localhost:16686. Select the service `@miauwatch/backend`.
 
 **Option B – Standalone Jaeger**
 

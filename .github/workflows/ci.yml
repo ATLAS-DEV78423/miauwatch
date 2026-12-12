@@ -28,14 +28,8 @@ jobs:
       - name: Build packages
         run: npm run build
 
-      - name: Check TypeScript
-        run: npm run check:ts
-
-      - name: Lint
-        run: npm run lint
-
-      - name: Format check
-        run: npm run format:check
+      - name: Check types, lint and formatting
+        run: npm run check
 
       - name: TV pairing service
         # Standalone (not a workspace): its own tests and types
@@ -155,7 +149,7 @@ jobs:
         timeout-minutes: 15
 
       - name: Run list priority E2E with background workers
-        run: npm run test:backend:e2e:background
+        run: BACKGROUND_TASKS_ENABLED=true npm run test:e2e -- --backend-only src/tests/list-priority.test.ts
         env:
           NODE_ENV: test
           E2E_IMAGE_TAG: ${{ github.sha }}
@@ -166,7 +160,7 @@ jobs:
       - name: Run initial-user setup E2E test
         run: |
           date -u '+[E2E_PHASE] initial-setup-start %Y-%m-%dT%H:%M:%SZ'
-          npm run test:frontend:e2e:initial-setup
+          npm run test:e2e -- --initial-setup
           date -u '+[E2E_PHASE] initial-setup-end %Y-%m-%dT%H:%M:%SZ'
         env:
           NODE_ENV: test
@@ -239,7 +233,7 @@ jobs:
           install-playwright: 'true'
 
       - name: Run visual tests
-        run: npm run test:frontend:visual
+        run: npm run test:visual
         env:
           NODE_ENV: test
         timeout-minutes: 10

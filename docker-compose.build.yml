@@ -1,7 +1,7 @@
 # Build the Miauwatch images from this clone of the repository instead of pulling the published ones.
 # Usage: put this in a .env file in the repository root, then run docker compose up -d --build
 #   COMPOSE_FILE=docker-compose.yml:docker-compose.build.yml
-# npm run start:backend:docker:prod does this for you. Guide: docs/setup/docker-setup.md#building-from-source
+# npm run prod does this for you. Guide: docs/setup/docker-setup.md#building-from-source
 
 services:
   miauwatch:
@@ -15,7 +15,7 @@ services:
       PUID: ${USER_ID:-1000}
       PGID: ${GROUP_ID:-1000}
     volumes:
-      # Settings written by the configuration wizard (npm run config-only:docker)
+      # Settings written by the configuration wizard (npm run config)
       - ./.env:/usr/src/app/.env
 
   # Bunqueue, media catalog and lists

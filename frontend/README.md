@@ -4,10 +4,12 @@ Modern React + Vite client that powers the TV experience. The source tree keeps 
 
 ## Quick Start
 
-- Install dependencies from the repo root: `bun install`
-- Start the full stack dev environment: `npm run dev`
-- Frontend-only build: `npm run --workspace @miauwatch/frontend build`
-- Unit tests: `npm run --workspace @miauwatch/frontend test`
+From the repository root (see [CONTRIBUTING.md](../CONTRIBUTING.md)):
+
+- `npm run dev` starts the whole development stack; the app is at <https://localhost:4173>
+- `npm -w frontend run storybook` opens Storybook on port 6006
+- `npm test -w frontend` runs the unit tests, `npm run test:visual` the Storybook screenshots
+- `npm run build:frontend` builds the app and its SSR bundle
 
 ## Key Entry Points
 
@@ -62,6 +64,3 @@ Use aliases in new imports to keep references stable when files move.
 - Co-locate tests (`*.test.ts[x]`) and stories with the component or utility they cover.
 - Keep feature folders domain-focused; shared code should live under `src/shared/` or `src/utils/`.
 - Prefer RTK Query for API access inside `features/*/api`, and surface hooks through feature modules rather than importing the slice directly.
-- Run `npm run --workspace @miauwatch/frontend format` (if available) before committing to maintain consistent styling.
-
-This structure keeps login and intro animation code active while isolating reusable primitives for future pages. As additional features move from `frontend-legacy`, follow the same module boundaries to keep the tree predictable.

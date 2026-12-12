@@ -1,9 +1,12 @@
-# Development image used by docker-compose.dev.yml. Source directories are
-# bind-mounted at runtime; dependencies remain in the Linux container.
+# The one image every container of docker-compose.dev.yml runs: the toolchain and the installed
+# dependencies, nothing else. The source folders are bind-mounted at runtime, and the workspace
+# packages are read from their src/ through the `source` export condition (`bun --conditions=source`,
+# and Vite's resolve.conditions), so no build runs here. The image only changes when the
+# lockfile, a package.json or a tsconfig does.
 FROM oven/bun:1.4.0 AS bun-runtime
 
 FROM node:22-slim
-# The backend runs on Bun; Bun installs the workspaces and npm runs the frontend.
+# The backend and services run on Bun; Bun installs the workspaces and Node runs Vite.
 COPY --from=bun-runtime /usr/local/bin/bun /usr/local/bin/bun
 
 # glibc gives every thread its own malloc arena and rarely returns freed memory; with
@@ -12,8 +15,10 @@ ENV MALLOC_ARENA_MAX=2
 
 WORKDIR /usr/src/app
 
+# Native module builds (python3, make, g++), video probing and remuxing for media-load (ffmpeg),
+# and git for the indexer definitions the sources service syncs.
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends python3 make g++ ffmpeg mpv && \
+    apt-get install -y --no-install-recommends python3 make g++ ffmpeg mpv git ca-certificates && \
     rm -rf /var/lib/apt/lists/*
 
 COPY package.json bun.lock tsconfig.json turbo.json ./
@@ -32,8 +37,7 @@ COPY services/media-catalog/package.json services/media-catalog/package.json
 COPY services/media-load/package.json services/media-load/package.json
 COPY services/sources/package.json services/sources/package.json
 
-# Some workspace packages have prepare scripts that require their source. The
-# source is copied after dependency installation, so skip those scripts here.
+# Some workspace packages have prepare scripts that require their source, which is mounted later.
 RUN sed -i 's/"prepare".*/"prepare": "echo skipped",/' packages/*/package.json || true
 # Retried: bun install fails outright on a transient registry or GitHub download error.
 RUN --mount=type=cache,target=/root/.bun/install/cache \
@@ -43,16 +47,16 @@ RUN --mount=type=cache,target=/root/.bun/install/cache \
       echo "bun install failed (attempt $attempt), retrying"; sleep 20; \
     done
 
-COPY packages/ ./packages/
-RUN npm run build:libs
-
-# Seed the remaining workspaces. These files are replaced by bind mounts when
-# the development stack runs.
-COPY backend/ ./backend/
-# The profile editor's sprite sheets are generated from these originals (prebuild/predev).
-COPY assets/profile/ ./assets/profile/
-COPY scripts/generate-profile-sprites.mjs ./scripts/
-COPY frontend/ ./frontend/
-RUN npm run build:backend
+# Bun reads each workspace's tsconfig (path aliases, decorators) when it runs its source.
+COPY packages/source-metadata-extractor/tsconfig.json packages/source-metadata-extractor/
+COPY packages/anime-mapping/tsconfig.json packages/anime-mapping/
+COPY packages/contract/tsconfig.json packages/contract/
+COPY packages/service-configuration/tsconfig.json packages/service-configuration/
+COPY packages/service-contracts/tsconfig.json packages/service-contracts/
+COPY packages/vpn-guard/tsconfig.json packages/vpn-guard/
+COPY services/list-service/tsconfig.json services/list-service/
+COPY services/media-catalog/tsconfig.json services/media-catalog/
+COPY services/media-load/tsconfig.json services/media-load/
+COPY services/sources/tsconfig.json services/sources/
 
 EXPOSE 3000 4173

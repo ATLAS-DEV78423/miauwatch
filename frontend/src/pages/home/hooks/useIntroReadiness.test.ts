@@ -71,7 +71,12 @@ describe('useIntroReadiness', () => {
     expect(onHydrated).toHaveBeenCalledTimes(1);
 
     rerender({ ...props, onHydrated, selectedMediaId: 8 });
-    act(() => result.current.onHeroReady(8));
+    const afterIntro = result.current;
+    act(() => {
+      result.current.onHeroReady(8);
+      result.current.onRowDataReady('d');
+    });
+    expect(result.current).toBe(afterIntro);
     act(() => vi.advanceTimersByTime(100));
     expect(onHydrated).toHaveBeenCalledTimes(1);
   });

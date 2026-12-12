@@ -995,3 +995,58 @@ describe('ListService genre rows', () => {
     expect(catalogClient.discover).toHaveBeenCalledWith('878', 1, 'en', 'movie');
   });
 });
+
+describe('ListService watchlist preparation', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  const setupWatchlist = () => {
+    const setup = setupTest();
+    const catalogClient = setup.catalogClient as unknown as {
+      getTVShow: jest.Mock;
+      ensureBackdropFocus: jest.Mock;
+    };
+    catalogClient.getTVShow = jest.fn().mockResolvedValue({});
+    catalogClient.ensureBackdropFocus = jest.fn().mockResolvedValue(undefined);
+    setup.mediaListRepository.countItems = jest.fn().mockResolvedValue(1);
+    setup.mediaListRepository.getPage = jest
+      .fn()
+      .mockResolvedValue([{ mediaType: 'tv', mediaId: 7 }]);
+    const read = async () => {
+      await setup.service.getListPage('my-watchlist', 'en', 0, 20, 'user');
+      await jest.advanceTimersByTimeAsync(0);
+    };
+    return { ...setup, catalogClient, read };
+  };
+
+  it('prepares an item once across repeated reads', async () => {
+    const { catalogClient, read } = setupWatchlist();
+
+    await read();
+    await read();
+
+    expect(catalogClient.getTVShow).toHaveBeenCalledTimes(1);
+    expect(catalogClient.ensureBackdropFocus).toHaveBeenCalledTimes(1);
+  });
+
+  it('prepares again on the next read after a failure', async () => {
+    const { catalogClient, read } = setupWatchlist();
+    catalogClient.getTVShow.mockRejectedValueOnce(new Error('Catalog unavailable'));
+
+    await read();
+    await read();
+
+    expect(catalogClient.getTVShow).toHaveBeenCalledTimes(2);
+    expect(catalogClient.ensureBackdropFocus).toHaveBeenCalledTimes(1);
+  });
+
+  it('prepares again once the recent preparation lapses', async () => {
+    const { catalogClient, read } = setupWatchlist();
+
+    await read();
+    jest.setSystemTime(Date.now() + 10 * 60_000 + 1);
+    await read();
+
+    expect(catalogClient.getTVShow).toHaveBeenCalledTimes(2);
+  });
+});

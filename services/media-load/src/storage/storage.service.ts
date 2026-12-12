@@ -74,6 +74,21 @@ export interface RemovalConditions {
 /** Disk space admission always leaves free. */
 const FILESYSTEM_HEADROOM_BYTES = 256n * 1024n * 1024n;
 
+async function getFilesystemCapacity(downloadPath: string) {
+  const filesystem: Awaited<ReturnType<typeof statfs>> & { frsize?: number } =
+    await statfs(downloadPath);
+  // Block counts use the fundamental block size. Docker Desktop mounts can report a larger I/O size
+  // (`bsize`), which would overstate free space, so a runtime without `frsize` (Bun before 1.4)
+  // must not guess.
+  if (!filesystem.frsize)
+    throw new Error('statfs reports no fundamental block size (frsize): run on Bun 1.4 or later');
+  const blockSize = BigInt(filesystem.frsize);
+  return {
+    totalBytes: BigInt(filesystem.blocks) * blockSize,
+    freeBytes: BigInt(filesystem.bavail) * blockSize,
+  };
+}
+
 /** Name prefix of the allocation probe's temporary file in the download directory. */
 const ALLOCATION_PROBE_PREFIX = '.allocation-probe-';
 const SQLITE_SIDECAR_SUFFIXES = ['-wal', '-shm', '-journal'];
@@ -951,8 +966,8 @@ export class StorageService extends (EventEmitter as new () => TypedEmitter<{
     let filesystem: StorageInventory['filesystem'] = null;
     try {
       const downloadPath = this.config.getOrThrow('DOWNLOAD_PATH');
-      const [result, { dev }, host] = await Promise.all([
-        statfs(downloadPath),
+      const [capacity, { dev }, host] = await Promise.all([
+        getFilesystemCapacity(downloadPath),
         stat(downloadPath),
         readFile(BOOT_ID_PATH, 'utf8').then(
           id => id.trim() || null,
@@ -960,8 +975,8 @@ export class StorageService extends (EventEmitter as new () => TypedEmitter<{
         ),
       ]);
       filesystem = {
-        totalBytes: Number(BigInt(result.blocks) * BigInt(result.bsize)),
-        freeBytes: Number(BigInt(result.bavail) * BigInt(result.bsize)),
+        totalBytes: Number(capacity.totalBytes),
+        freeBytes: Number(capacity.freeBytes),
         device: dev,
         host,
       };
@@ -1199,11 +1214,8 @@ export class StorageService extends (EventEmitter as new () => TypedEmitter<{
     const budget = Number(this.maxStorageBytes) - pinnedCharge;
     let disk = Number.POSITIVE_INFINITY;
     try {
-      const filesystem = await statfs(this.config.getOrThrow('DOWNLOAD_PATH'));
-      disk =
-        Number(BigInt(filesystem.bavail) * BigInt(filesystem.bsize)) +
-        evictableAllocated -
-        Number(FILESYSTEM_HEADROOM_BYTES);
+      const { freeBytes } = await getFilesystemCapacity(this.config.getOrThrow('DOWNLOAD_PATH'));
+      disk = Number(freeBytes) + evictableAllocated - Number(FILESYSTEM_HEADROOM_BYTES);
     } catch {
       // Unknown free space: the threshold alone decides, as admission does
     }
@@ -1267,12 +1279,9 @@ export class StorageService extends (EventEmitter as new () => TypedEmitter<{
 
     try {
       const downloadPath = this.config.getOrThrow('DOWNLOAD_PATH');
-      const filesystem = await statfs(downloadPath);
+      const { freeBytes } = await getFilesystemCapacity(downloadPath);
       const filesystemReserve = FILESYSTEM_HEADROOM_BYTES + reserve;
-      if (
-        BigInt(filesystem.bavail) * BigInt(filesystem.bsize) <
-        BigInt(bytes) + filesystemReserve
-      ) {
+      if (freeBytes < BigInt(bytes) + filesystemReserve) {
         throw new Error('Insufficient filesystem capacity');
       }
     } catch (error) {
@@ -1421,9 +1430,14 @@ export class StorageService extends (EventEmitter as new () => TypedEmitter<{
     let currentUsage = await this.storageRepository.getChargedStorageUsage();
     const requested = BigInt(additionalBytes);
     const reserve = preservePlaybackReserve ? this.playbackReserveBytes : 0n;
-    if (requested > this.maxStorageBytes) throw new Error('Insufficient storage capacity');
     if (currentUsage + requested + reserve <= this.maxStorageBytes) {
       return; // No cleanup needed
+    }
+    // Reject impossible admissions before evicting anything. Periodic cleanup has no target.
+    if (excludeSourceId !== undefined) {
+      const excluded = await this.storageRepository.getExcludedCharge(excludeSourceId);
+      if (excluded + requested + reserve > this.maxStorageBytes)
+        throw new Error('Insufficient storage capacity');
     }
 
     logger.warn(

@@ -6,7 +6,7 @@
   "main": "src/index.ts",
   "scripts": {
     "start": "bun run src/index.ts",
-    "dev": "bun --watch src/index.ts",
+    "dev": "bun --watch --conditions=source src/index.ts",
     "check:ts": "tsc --noEmit",
     "test": "bun test --isolate --pass-with-no-tests",
     "lint": "eslint \"{src,tests}/**/*.ts\""
@@ -34,7 +34,7 @@
     "typescript": "5.9.3"
   },
   "engines": {
-    "bun": ">=1.3.13"
+    "bun": ">=1.4.0"
   },
   "trustedDependencies": [
     "node-datachannel"

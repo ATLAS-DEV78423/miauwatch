@@ -201,6 +201,83 @@ describe('reclaiming files of a pack', () => {
     await rm(downloads, { recursive: true, force: true });
   });
 
+  it('admits a sparse MP4 warmup but requires full space on promotion', async () => {
+    const MB = 1024 ** 2;
+    const { storageService, service, addTorrent } = await setupTest(80n * BigInt(MB));
+    const size = 4 * 1024 * MB;
+    const source = await createSource(database, { size });
+    const file = { path: 'movie.mp4', offset: 0, length: size };
+    const movie = { source, filePath: file.path, matchKind: 'movie' } as const;
+    await storageService.createStorage({
+      sourceId: source.id,
+      location: path.join(downloads, 'movie'),
+      size,
+      reservedBytes: 0,
+    });
+    await storageService.updateEncryptedLayout(source.id, {
+      storeName: 'movie',
+      filenameSalt: 'salt',
+      pieceLength: MB,
+      files: [file],
+    });
+    addTorrent.mockResolvedValue({
+      infoHash: source.hash,
+      name: 'movie',
+      pieceLength: MB,
+      length: size,
+      files: [file],
+      pieces: new Array(size / MB),
+      on: jest.fn(),
+    });
+    const mode = jest.spyOn(storageService, 'getAllocationMode');
+    for (const allocation of ['full', 'unknown'] as const) {
+      mode.mockReturnValue(allocation);
+      await expect(service.warmSource(movie, 64 * MB, 'lease')).rejects.toThrow(
+        'Insufficient storage capacity'
+      );
+    }
+    expect(addTorrent).not.toHaveBeenCalled();
+    mode.mockReturnValue('sparse');
+    await service.warmSource(movie, 64 * MB, 'lease');
+    // 64 MiB prefix, 2 MiB tail and up to six boundary pieces.
+    expect(await charge(storageService, source.id)).toBe(72 * MB);
+    await expect(service.promoteSource(movie, 'viewer')).rejects.toThrow(
+      'Insufficient storage capacity'
+    );
+    expect(await charge(storageService, source.id)).toBe(72 * MB);
+  });
+
+  it('keeps cached files when even evicting them cannot fit a speculative expansion', async () => {
+    const MB = 1024 ** 2;
+    const config = testConfig({
+      DOWNLOAD_PATH: downloads,
+      STORAGE_THRESHOLD: 10n * BigInt(MB),
+      STORAGE_PLAYBACK_RESERVE: 2n * BigInt(MB),
+    });
+    const storage = new StorageService(database, config);
+    const add = async (name: string, size: number) =>
+      storage.createStorage({
+        sourceId: (await createSource(database)).id,
+        location: path.join(downloads, name),
+        size: size * MB,
+      });
+    const cached = await add('cached', 2);
+    const playing = await add('playing', 4);
+    const target = await add('target', 3);
+    await database.getStorageRepository().update(playing.id, { activeStreams: 1 });
+
+    // 4 MiB playing + 5 MiB target + 2 MiB playback reserve exceeds the budget.
+    await expect(storage.reserveStorage(target.sourceId, 5 * MB, true)).rejects.toThrow(
+      'Insufficient storage capacity'
+    );
+    expect(await storage.getStorageBySource(cached.sourceId)).not.toBeNull();
+
+    // At the exact limit, reclaiming the cache makes room for this smaller expansion.
+    await storage.reserveStorage(target.sourceId, 4 * MB, true);
+    expect(await storage.getStorageBySource(cached.sourceId)).toBeNull();
+    expect((await storage.getStorageBySource(target.sourceId))?.reservedBytes).toBe(4 * MB);
+  });
+
   it('reclaims nine completed unclaimed episodes without disturbing the claimed tenth', async () => {
     const ctx = await setupTest();
     const { storageService, addTorrent } = ctx;

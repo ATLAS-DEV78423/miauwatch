@@ -131,4 +131,4 @@ function extractSourceMetadata(
 
 ## Contributing
 
-Follow the repository's [development workflow](../../docs/development/workflow.md). Keep each detector in `src/` covered by tests beside it, and run the package's tests before changing a pattern.
+Follow the repository's [contributing guide](../../CONTRIBUTING.md). Keep each detector in `src/` covered by tests beside it, and run the package's tests before changing a pattern.

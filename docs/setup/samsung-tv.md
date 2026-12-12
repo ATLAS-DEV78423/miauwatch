@@ -157,10 +157,23 @@ For every frontend update, install the newer release's package, or rebuild yours
 options, the same way.
 
 If an install fails with `Connection reset by peer`, quit the Apps2Samsung desktop app: the TV
-accepts one SDB connection at a time. If it fails with `Author certificate not match`, the copy on
+accepts one SDB connection at a time. If the installer picks your VPN address and reports a
+subnet mismatch, pass `--local-ip <computer-lan-ip>` after the TV address. If it fails with
+`Author certificate not match`, the copy on
 the TV was signed with another certificate: remove it (`apps2samsung-cli uninstall
 8nvJKZYaJb.Mauflix --tv <ip>`, which erases its data on the TV: the server and the sign-in) and
 install again.
 
-To debug the app, `node scripts/tv-debug.mjs <tv-ip>` relaunches it in debug mode and serves its
-DevTools at `http://127.0.0.1:9222` (open `chrome://inspect` and add that address).
+## Debug the installed app
+
+Quit the Apps2Samsung desktop app and stop any previous debug session with Ctrl-C to free the
+TV's debug connection. Then run this from the repository root with your TV's IP address.
+
+```bash
+npm run debug:tizen -- 192.168.1.50
+```
+
+The command finds Miauwatch even if Apps2Samsung changed its package ID, closes it, and
+relaunches it in debug mode. Keep the command running and add `127.0.0.1:9222` in
+`chrome://inspect`. If you have multiple Miauwatch web builds on the TV, pass the app ID after
+the TV address to select one.

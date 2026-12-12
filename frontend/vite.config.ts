@@ -13,7 +13,7 @@ import path from 'path';
 // import { injectScripts, publicTypescript } from 'vite-plugin-public-typescript';
 import Icons from 'unplugin-icons/vite';
 import type { ProxyOptions } from 'vite';
-import { defineConfig } from 'vite';
+import { defaultClientConditions, defineConfig } from 'vite';
 import webfontDownload from 'vite-plugin-webfont-dl';
 
 import { legacyChromiumPostcss } from './src/shared/styles/legacy-chromium-postcss';
@@ -282,6 +282,10 @@ export default defineConfig({
   },
   // Phase 0 Bootstrap: Add comprehensive resolve configuration
   resolve: {
+    // Workspace packages (and the backend's API client) export their TypeScript under the
+    // `source` condition: the dev server, Vitest and builds read it directly, so nothing has to
+    // be built first and edits to a package reload like the app's own files.
+    conditions: ['source', ...defaultClientConditions],
     alias: {
       '@': path.resolve(__dirname, './src'),
       '@app': path.resolve(__dirname, './src/app'),
@@ -296,16 +300,6 @@ export default defineConfig({
       // get react-native-web, the Tizen app packages/react-native-tizen. Vitest, Storybook and the
       // SSR build take this config's aliases.
       'react-native': 'react-native-web',
-      // The runtime-free contract modules the app imports, from source: tests and dev servers then
-      // work without building the package first (a clean checkout running `vitest` directly)
-      '@miauwatch/service-contracts/card-image/v1': path.resolve(
-        __dirname,
-        '../packages/service-contracts/src/card-image.ts'
-      ),
-      '@miauwatch/service-contracts/profiles/v1': path.resolve(
-        __dirname,
-        '../packages/service-contracts/src/profiles.ts'
-      ),
     },
   },
 });

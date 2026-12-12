@@ -142,7 +142,7 @@ export function useHomePreparation({
           sequence,
           subtitleLanguage,
           view,
-          focused: view === 'player' ? null : focused,
+          focused,
           reachable: [],
         },
       });

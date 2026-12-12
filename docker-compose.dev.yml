@@ -1,5 +1,23 @@
 name: miauwatch-dev
 
+# Every app container runs the same image (Dockerfile.dev: toolchain and dependencies only), so
+# `npm run dev` installs once. Sources are bind-mounted for hot reload; the shared packages are
+# read from their src/ (the `source` export condition), so editing one reloads its users too.
+x-dev-image: &dev-image
+  build:
+    context: .
+    dockerfile: Dockerfile.dev
+  # scripts/start-docker-dev.sh tags it with a hash of its inputs (see there).
+  image: miauwatch-dev:${DEV_IMAGE_TAG:-latest}
+
+x-package-sources:
+  - &pkg-anime-mapping ./packages/anime-mapping/src:/usr/src/app/packages/anime-mapping/src:ro
+  - &pkg-contract ./packages/contract/src:/usr/src/app/packages/contract/src:ro
+  - &pkg-service-configuration ./packages/service-configuration/src:/usr/src/app/packages/service-configuration/src:ro
+  - &pkg-service-contracts ./packages/service-contracts/src:/usr/src/app/packages/service-contracts/src:ro
+  - &pkg-source-metadata-extractor ./packages/source-metadata-extractor/src:/usr/src/app/packages/source-metadata-extractor/src:ro
+  - &pkg-vpn-guard ./packages/vpn-guard/src:/usr/src/app/packages/vpn-guard/src:ro
+
 services:
   bunqueue:
     image: ghcr.io/egeominotti/bunqueue:2.8.61
@@ -9,10 +27,9 @@ services:
       - '127.0.0.1:6790:6790'
 
   media-catalog:
-    build:
-      context: .
-      dockerfile: services/media-catalog/Dockerfile
-      target: development
+    <<: *dev-image
+    working_dir: /usr/src/app/services/media-catalog
+    command: bun run dev
     environment:
       DATA_DIR: /app/data
       BUNQUEUE_HOST: bunqueue
@@ -21,15 +38,19 @@ services:
     ports:
       - '127.0.0.1:3001:3001'
     volumes:
-      # Hot reload: sources are bind-mounted (bun runs TypeScript directly)
-      - ./services/media-catalog/src:/workspace/services/media-catalog/src
+      - ./services/media-catalog/src:/usr/src/app/services/media-catalog/src
+      - ./services/media-catalog/assets:/usr/src/app/services/media-catalog/assets:ro
+      - *pkg-anime-mapping
+      - *pkg-contract
+      - *pkg-service-configuration
+      - *pkg-service-contracts
+      - *pkg-source-metadata-extractor
       - ./data:/app/data
 
   list-service:
-    build:
-      context: .
-      dockerfile: services/list-service/Dockerfile
-      target: development
+    <<: *dev-image
+    working_dir: /usr/src/app/services/list-service
+    command: bun run dev
     environment:
       LIST_SERVICE_DATA_DIR: /app/data
       LIST_SERVICE_ENCRYPTION_KEY: ${LIST_SERVICE_ENCRYPTION_KEY:-}
@@ -37,14 +58,18 @@ services:
     ports:
       - '127.0.0.1:3002:3002'
     volumes:
-      - ./services/list-service/src:/workspace/services/list-service/src
+      - ./services/list-service/src:/usr/src/app/services/list-service/src
+      - *pkg-anime-mapping
+      - *pkg-contract
+      - *pkg-service-configuration
+      - *pkg-service-contracts
+      - *pkg-source-metadata-extractor
       - ./data/list-service:/app/data
 
   sources:
-    build:
-      context: .
-      dockerfile: services/sources/Dockerfile
-      target: development
+    <<: *dev-image
+    working_dir: /usr/src/app/services/sources
+    command: bun run dev
     environment:
       SOURCES_DATA_DIR: /app/data
       SOURCES_ENCRYPTION_KEY: ${SOURCES_ENCRYPTION_KEY:-}
@@ -52,14 +77,19 @@ services:
     ports:
       - '127.0.0.1:3003:3003'
     volumes:
-      - ./services/sources/src:/workspace/services/sources/src
+      - ./services/sources/src:/usr/src/app/services/sources/src
+      - *pkg-anime-mapping
+      - *pkg-contract
+      - *pkg-service-configuration
+      - *pkg-service-contracts
+      - *pkg-source-metadata-extractor
+      - *pkg-vpn-guard
       - ./data/sources:/app/data
 
   media-load:
-    build:
-      context: .
-      dockerfile: services/media-load/Dockerfile
-      target: development
+    <<: *dev-image
+    working_dir: /usr/src/app/services/media-load
+    command: bun run dev
     environment:
       MEDIA_LOAD_PORT: '3004'
       MEDIA_LOAD_DATA_DIR: /app/data
@@ -67,17 +97,22 @@ services:
     ports:
       - '127.0.0.1:3004:3004'
     volumes:
-      - ./services/media-load/src:/workspace/services/media-load/src
+      - ./services/media-load/src:/usr/src/app/services/media-load/src
+      - *pkg-anime-mapping
+      - *pkg-contract
+      - *pkg-service-configuration
+      - *pkg-service-contracts
+      - *pkg-source-metadata-extractor
+      - *pkg-vpn-guard
       - ./data/media-load:/app/data
       # The backend's downloads: both paths it used, so recorded storage locations resolve.
       - ${DOWNLOADS_HOST_PATH:-./downloads}:/usr/src/app/downloads
       - ${DOWNLOADS_HOST_PATH:-./downloads}:/usr/src/app/backend/downloads
 
   backend:
-    build:
-      context: .
-      dockerfile: Dockerfile.dev
-    command: npm --workspace backend run dev
+    <<: *dev-image
+    working_dir: /usr/src/app/backend
+    command: bun run dev
     environment:
       DATA_DIR: /usr/data
       NODE_ENV: development
@@ -112,18 +147,19 @@ services:
       - '127.0.0.1:5000:3000'
     volumes:
       - ./.env:/usr/src/app/.env
-      # Keep generated backend client files from the image available to Vite.
       - ./backend/src:/usr/src/app/backend/src
       - ./backend/bunfig.toml:/usr/src/app/backend/bunfig.toml:ro
-      - ./backend/package.json:/usr/src/app/backend/package.json:ro
       - ./backend/tsconfig.json:/usr/src/app/backend/tsconfig.json:ro
-      - ./backend/tsconfig.client.json:/usr/src/app/backend/tsconfig.client.json:ro
+      - *pkg-anime-mapping
+      - *pkg-contract
+      - *pkg-service-configuration
+      - *pkg-service-contracts
+      - *pkg-source-metadata-extractor
+      - *pkg-vpn-guard
       - ./data:/usr/data
 
   frontend:
-    build:
-      context: .
-      dockerfile: Dockerfile.dev
+    <<: *dev-image
     command: npm --workspace frontend run dev -- --host 0.0.0.0
     environment:
       BACKEND_URL: http://backend:3000
@@ -139,6 +175,14 @@ services:
       - ./.env:/usr/src/app/.env:ro
       - ${MIAUWATCH_DEV_CERT_DIR:-./.certs}/server:/usr/src/app/.certs/server:ro
       - ./frontend:/usr/src/app/frontend
+      # The API client and contract types Vite reads from source (the `source` condition).
+      - ./backend/src:/usr/src/app/backend/src:ro
+      - *pkg-contract
+      - *pkg-service-contracts
+      - *pkg-source-metadata-extractor
+      # The profile editor's sprite sheets are generated from these originals (predev).
+      - ./assets/profile:/usr/src/app/assets/profile:ro
+      - ./scripts/generate-profile-sprites.mjs:/usr/src/app/scripts/generate-profile-sprites.mjs:ro
 
 volumes:
   bunqueue_data:

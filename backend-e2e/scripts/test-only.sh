@@ -40,10 +40,8 @@ BACKEND_URL="http://localhost:$PORT"
 if ! curl -f -s "$BACKEND_URL/api/health" > /dev/null; then
     echo "❌ Backend service is not responding at $BACKEND_URL"
     echo "💡 Make sure you've started the services first:"
-    echo "   ./scripts/env.sh dev          # Interactive mode"
-    echo "   ./scripts/env.sh dev -d       # Detached mode"
-    echo "   npm run dev                   # Using package.json script"
-    echo "   npm run dev:detached          # Using package.json script"
+    echo "   npm run dev:mock -- -d        # From the repository root, in the background"
+    echo "   ./scripts/env.sh dev -d       # Or from backend-e2e"
     exit 1
 fi
 

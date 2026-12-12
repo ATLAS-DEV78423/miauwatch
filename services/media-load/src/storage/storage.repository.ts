@@ -4,6 +4,10 @@ import type { Encryption } from '../lib/encryption';
 import type { SourceRepository } from './source.repository';
 import type { EncryptedStorageLayout, Storage } from './types';
 
+// Application charge of one storage, matching chargeOf in StorageService.
+const CHARGE_SQL =
+  'MAX(allocatedBytes - remuxBytes, reservedBytes) + remuxBytes + remuxReservedBytes';
+
 interface StorageRow {
   id: number;
   sourceId: number;
@@ -346,9 +350,18 @@ export class StorageRepository {
 
   /** Application charge of every storage: see `chargeOf` in StorageService. */
   async getChargedStorageUsage(): Promise<bigint> {
-    return this.sum(
-      'MAX(allocatedBytes - remuxBytes, reservedBytes) + remuxBytes + remuxReservedBytes'
-    );
+    return this.sum(CHARGE_SQL);
+  }
+
+  /** Cleanup cannot touch open streams or the source whose reservation is growing. */
+  async getExcludedCharge(sourceId: number): Promise<bigint> {
+    const row = this.db
+      .query<
+        { total: number | null },
+        [number]
+      >(`SELECT SUM(${CHARGE_SQL}) AS total FROM storage WHERE activeStreams > 0 OR sourceId = ?`)
+      .get(sourceId);
+    return BigInt(row?.total ?? 0);
   }
 
   async getTotalReservedStorageUsage(): Promise<bigint> {

@@ -13,7 +13,7 @@ bun install
 npm run dev
 ```
 
-`npm run dev` starts the backend, frontend, catalog, list, and source services. `npm run start:backend` starts only the backend; its supporting services must be running separately. The default Docker Compose deployment starts the application and its supporting services together:
+`npm run dev` starts the development stack in Docker (`docker-compose.dev.yml`): the backend, frontend, bunqueue and the catalog, list, sources and media-load services, all with hot reload. `npm run dev:logs` follows their logs and `npm run dev:stop` stops them. The default Docker Compose deployment starts the application and its supporting services together:
 
 ```bash
 docker compose up -d
@@ -35,21 +35,21 @@ The backend runs on Bun with Hono, SQLite/TypeORM, and JOSE, like the catalog, l
 
 ## Documentation
 
-| Guide                                                   | Purpose                                       |
-| ------------------------------------------------------- | --------------------------------------------- |
-| [Feature guide](../docs/features.md)                    | Available and planned user-facing features    |
-| [Media services](docs/media-services.md)                | Catalog, lists, search, and media API routes  |
-| [Streaming services](docs/streaming-services.md)        | Playback, delivery, preloading, and subtitles |
-| [Authentication](docs/authentication.md)                | Authentication reference                      |
-| [Security](docs/security.md)                            | Protections overview, VPN check, data at rest |
-| [Security logging](docs/security-logging.md)            | The audit log                                 |
-| [Reverse proxy](docs/reverse-proxy.md)                  | Client addresses behind a proxy               |
-| [Errors](docs/errors.md)                                | Error classes and responses                   |
-| [Background scheduling](docs/background-scheduling.md)  | Recurring jobs                                |
-| [Configuration](docs/configuration.md)                  | Configuration reference                       |
-| [Development workflow](../docs/development/workflow.md) | Workspace commands and development patterns   |
-| [Testing guide](../docs/development/testing-guide.md)   | Test environments and fixtures                |
-| [Documentation index](../docs/README.md)                | Setup and other references                    |
+| Guide                                                  | Purpose                                       |
+| ------------------------------------------------------ | --------------------------------------------- |
+| [Feature guide](../docs/features.md)                   | Available and planned user-facing features    |
+| [Media services](docs/media-services.md)               | Catalog, lists, search, and media API routes  |
+| [Streaming services](docs/streaming-services.md)       | Playback, delivery, preloading, and subtitles |
+| [Authentication](docs/authentication.md)               | Authentication reference                      |
+| [Security](docs/security.md)                           | Protections overview, VPN check, data at rest |
+| [Security logging](docs/security-logging.md)           | The audit log                                 |
+| [Reverse proxy](docs/reverse-proxy.md)                 | Client addresses behind a proxy               |
+| [Errors](docs/errors.md)                               | Error classes and responses                   |
+| [Background scheduling](docs/background-scheduling.md) | Recurring jobs                                |
+| [Configuration](docs/configuration.md)                 | Configuration reference                       |
+| [Contributing](../CONTRIBUTING.md)                     | Development setup and commands                |
+| [Testing](../docs/development/testing.md)              | Test runners, E2E and fixtures                |
+| [Documentation index](../docs/README.md)               | Setup and other references                    |
 
 ## Testing
 
@@ -57,7 +57,7 @@ Run from the repository root:
 
 ```bash
 npm test --workspace backend
-npm run test:backend:e2e
+npm run test:e2e -- --backend-only
 ```
 
 Tests must use mocks and recorded fixtures rather than live external services. The E2E command manages a Docker test environment.

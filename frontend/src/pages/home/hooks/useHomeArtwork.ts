@@ -90,14 +90,24 @@ export function useHomeArtwork({
     });
   }, [rowSlugsKey]);
 
-  const artworkRefs = useMemo(() => {
+  const rowArtwork = useMemo(() => {
     const byKey = new Map<string, MediaRef>();
     const add = (ref: MediaRef) => byKey.set(refKey(ref), ref);
-    if (selectedMedia) add(mediaRef(selectedMedia));
+
     for (const media of continueMedia) add(mediaRef(media));
     for (const ref of Object.values(loadedRefsByRow).flat()) add(ref);
-    return [...byKey.values()].slice(0, MAX_ARTWORK_SUBSCRIPTIONS);
-  }, [continueMedia, loadedRefsByRow, selectedMedia]);
+    const refs = [...byKey.values()].slice(0, MAX_ARTWORK_SUBSCRIPTIONS);
+    return { refs, keys: new Set(refs.map(refKey)) };
+  }, [continueMedia, loadedRefsByRow]);
+
+  // Moving between subscribed cards keeps the same list. A routed or out-of-budget
+  // title takes priority over the last card in the subscription window.
+  const artworkRefs = useMemo(() => {
+    if (!selectedMedia) return rowArtwork.refs;
+    const hero = mediaRef(selectedMedia);
+    if (rowArtwork.keys.has(refKey(hero))) return rowArtwork.refs;
+    return [hero, ...rowArtwork.refs.slice(0, MAX_ARTWORK_SUBSCRIPTIONS - 1)];
+  }, [rowArtwork, selectedMedia]);
 
   useEffect(() => {
     const next = new Set(artworkRefs.map(refKey));
@@ -122,8 +132,11 @@ export function useHomeArtwork({
 
   // Continue watching and the hero do not come from a row, so record their artwork here.
   useEffect(() => {
-    receive([...continueMedia, ...(selectedMedia ? [selectedMedia] : [])]);
-  }, [continueMedia, receive, selectedMedia]);
+    receive(continueMedia);
+  }, [continueMedia, receive]);
+  useEffect(() => {
+    if (selectedMedia) receive([selectedMedia]);
+  }, [receive, selectedMedia]);
 
   return { onMediaLoaded };
 }

@@ -104,6 +104,26 @@ describe('PreloadIntentService', () => {
     }
   });
 
+  it('starts on details immediately and keeps the in-flight warmup through Watch', async () => {
+    jest.useFakeTimers();
+    const prepare = jest.fn().mockReturnValue(new Promise(() => {}));
+    const service = new PreloadIntentService({ prepare } as never);
+    try {
+      service.update('user', 'session', 'client', intent(1, 'details'), 1_000);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(prepare).toHaveBeenCalledWith(
+        intent(1).focused,
+        expect.objectContaining({ through: 'warm' })
+      );
+      service.update('user', 'session', 'client', intent(2, 'player'), 1_100);
+      await jest.advanceTimersByTimeAsync(350);
+      expect(prepare).toHaveBeenCalledTimes(1);
+      expect(prepare.mock.calls[0][1].signal.aborted).toBe(false);
+    } finally {
+      service.close();
+    }
+  });
+
   it('keeps pending preparation while a heartbeat requests the same level', async () => {
     jest.useFakeTimers();
     let resolvePreparation: ((value: { source: { id: number } }) => void) | undefined;

@@ -13,11 +13,11 @@ that fixed TCP proxy joins the host-facing bridge. Application services stay
 on the internal network.
 
 ```bash
-npm run validate:provider-fixtures
-npm run test:backend:e2e
+node scripts/validate-provider-fixtures.mjs
+npm run test:e2e -- --backend-only
 ```
 
-The development stack (`npm run start:backend:e2e`) also runs the Sources service
+The development stack (`npm run dev:mock`) also runs the Sources service
 with hot reload, persistent provider settings, and the local indexer mock.
 Both E2E runners pass their active Compose project to the encryption test so it
 copies the database from the matching backend container.
@@ -27,16 +27,17 @@ copies the database from the matching backend container.
 Recording is opt-in for one invocation and may contact the configured provider:
 
 ```bash
-E2E_PROVIDER_NETWORK_INTERNAL=false RECORD_PROVIDER_FIXTURES=true npm run start:backend:e2e
+E2E_PROVIDER_NETWORK_INTERNAL=false RECORD_PROVIDER_FIXTURES=true npm run dev:mock
 ```
 
 For the homepage catalog cross-load lane, run the bounded desktop flow instead:
 
 ```bash
-E2E_PROVIDER_NETWORK_INTERNAL=false npm run test:frontend:e2e:home-catalog
+E2E_PROVIDER_NETWORK_INTERNAL=false RECORD_PROVIDER_FIXTURES=true E2E_HOME_CROSS_LOAD=true \
+  npm run test:e2e -- --frontend-only home-catalog.e2e.spec.ts --project=chromium-desktop --workers=1
 ```
 
-This sets `RECORD_PROVIDER_FIXTURES=true`, enables the opt-in Playwright flow,
+`RECORD_PROVIDER_FIXTURES=true` records, `E2E_HOME_CROSS_LOAD=true` enables the opt-in Playwright flow,
 and runs one Chromium worker so the missing TV and community-list TMDB details
 are recorded without multiplying provider traffic across browser projects.
 `E2E_PROVIDER_NETWORK_INTERNAL=false` explicitly enables outbound network access
@@ -61,8 +62,8 @@ To prepare the fields for fictionalization, extract them into the mapping JSON,
 edit the `replacement` values, then apply that mapping:
 
 ```bash
-npm run extract:provider-fictionalization
-npm run apply:provider-fictionalization
+node scripts/extract-provider-fictionalization.mjs
+node scripts/apply-provider-fictionalization.mjs
 ```
 
 The extractor accepts an optional output path if you want a separate work file.
@@ -92,7 +93,7 @@ Edit the changed JSON fixtures in one pass across both providers:
 After the edit:
 
 ```bash
-npm run validate:provider-fixtures
+node scripts/validate-provider-fixtures.mjs
 git diff --check
 ```
 

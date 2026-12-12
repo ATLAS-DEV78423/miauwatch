@@ -2,7 +2,7 @@
 
 // Generate the profile editor's option pictures from the original sprite sheets.
 //
-// Usage: npm run generate:profile-sprites (always regenerates)
+// Usage: node scripts/generate-profile-sprites.mjs (always regenerates)
 //        node scripts/generate-profile-sprites.mjs --if-stale (skips when the pictures are newer
 //        than the originals, the config and this script; the frontend's build, dev and Storybook
 //        scripts run it this way, since the pictures are not committed)

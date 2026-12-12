@@ -7,11 +7,8 @@ Miauwatch uses environment variables for bootstrap and deployment settings. Appl
 ## Quick Setup (Recommended)
 
 ```bash
-# Interactive configuration wizard
+# Interactive configuration wizard (runs in Docker, exits when done)
 npm run config
-
-# Or configuration only (without starting server)
-npm run config-only
 ```
 
 The configuration wizard will:
@@ -294,7 +291,7 @@ BACKEND_URL=http://localhost:5000
 - **VITE_API_URL**: Backend API URL relative to frontend
 - **VITE_TIZEN**: Enable Samsung Tizen TV specific features
 - **NODE_ENV**: Environment mode (development/production)
-- **BACKEND_URL**: (Optional) Target for the Vite dev server `/api` proxy. Default is `http://localhost:5000`. Set this when using the frontend with the Docker backend (miauwatch container) or a backend on another host/port. See [Development Workflow](../development/workflow.md#using-the-frontend-with-the-docker-backend-miauwatch-container).
+- **BACKEND_URL**: (Optional) Target for the Vite dev server `/api` proxy. Default is `http://localhost:5000`. The development stack sets it to its backend container; set it to run the frontend against a backend on another host or port.
 
 ### Production Deployment
 

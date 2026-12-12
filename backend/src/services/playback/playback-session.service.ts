@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 
 import { logger } from '@logger';
-import type { RemuxStatus } from '@miauwatch/service-contracts';
+import type { PlaybackHealth, RemuxStatus } from '@miauwatch/service-contracts';
 import { type Quality, VideoCodec } from '@miauwatch/source-metadata-extractor';
 
 import type { Database } from '@database/database';
@@ -63,6 +63,8 @@ import {
 
 /** How often live sessions' sources are sampled. */
 const HEALTH_SAMPLE_MS = 1_000;
+/** Files whose health is looked up at once in a cycle, so one slow file does not stall the rest. */
+const HEALTH_LOOKUP_CONCURRENCY = 4;
 const SAMPLE_HISTORY = 15;
 /** A session whose stream has not opened yet is watched this long (it may be waiting on metadata). */
 const STARTUP_WINDOW_MS = 60_000;
@@ -831,77 +833,61 @@ export class PlaybackSessionService {
    * warming in parallel; a failed one is reported, which moves its viewers to another source.
    */
   async checkHealth(now = Date.now()): Promise<void> {
-    if (!this.downloads || this.checkingHealth) return;
+    const downloads = this.downloads;
+    if (!downloads || this.checkingHealth) return;
     this.checkingHealth = true;
     try {
+      // Viewers of one file share its observations: ask media-load once per file each cycle. An
+      // unresolved file path is its own lookup, never merged with a resolved file of the source.
+      const files = new Map<string, { sourceId: number; filePath?: string; viewers: string[] }>();
       for (const [playbackId, live] of [...this.liveSessions]) {
         if (live.expiresAt <= now) {
           this.forget(playbackId, live);
           continue;
         }
-        const health = await this.downloads
-          .getPlaybackHealth(live.sourceId, live.filePath)
+        const key =
+          live.filePath === undefined ? `${live.sourceId}` : `${live.sourceId}/${live.filePath}`;
+        const file = files.get(key);
+        if (file) file.viewers.push(playbackId);
+        else
+          files.set(key, {
+            sourceId: live.sourceId,
+            filePath: live.filePath,
+            viewers: [playbackId],
+          });
+      }
+      await forEachConcurrently([...files.values()], HEALTH_LOOKUP_CONCURRENCY, async file => {
+        const health = await downloads
+          .getPlaybackHealth(file.sourceId, file.filePath)
           .catch(error => {
             logger.debug(
               'PlaybackSessionService',
-              `Could not sample source ${live.sourceId}`,
+              `Could not sample source ${file.sourceId}`,
               error
             );
             return null;
           });
-        if (!health || health.local) continue;
-        if (health.networkProtected === false) {
-          // Every source starves while the engine is fenced off: judge none, start over after.
-          live.networkDown = true;
-          live.samples = [];
-          live.watchedSince = undefined;
-          live.healthySince = undefined;
-          live.provenSince = undefined;
-          continue;
+        if (!health || health.local) return;
+        // The lookup took time: a session that expired meanwhile is not judged.
+        const answeredAt = Math.max(now, Date.now());
+        for (const playbackId of file.viewers) {
+          // Looked up while sessions changed: a session failed over, replaced or forgotten
+          // meanwhile (or by a verdict just applied to another viewer) is no longer judged.
+          const live = this.liveSessions.get(playbackId);
+          if (
+            !live ||
+            live.expiresAt <= answeredAt ||
+            live.sourceId !== file.sourceId ||
+            live.filePath !== file.filePath
+          )
+            continue;
+          try {
+            this.assessHealth(playbackId, live, health, now);
+          } catch (error) {
+            logger.warn('PlaybackSessionService', `Could not judge ${playbackId}`, error);
+          }
         }
-        if (live.networkDown) {
-          live.networkDown = false;
-          live.networkRestoredAt = now;
-        }
-        const startup = health.lastDeliveryAt === null || health.lastDeliveryAt < live.createdAt;
-        // Before the stream opens, only a missing file list can be what the viewer waits on, and
-        // only when the viewer pressed play: a deferred session downloads nothing until then.
-        const watched =
-          health.streaming ||
-          (!live.deferred &&
-            startup &&
-            !health.hasMetadata &&
-            now - live.createdAt < STARTUP_WINDOW_MS);
-        if (!watched) {
-          live.provenSince = undefined;
-          continue;
-        }
-        live.watchedSince ??= now;
-        live.samples.push({ at: now, peers: health.peers, downloadSpeed: health.downloadSpeed });
-        if (live.samples.length > SAMPLE_HISTORY) live.samples.shift();
-        const blockedSince =
-          health.blockedSince === null
-            ? null
-            : Math.max(health.blockedSince, live.networkRestoredAt ?? 0);
-        const starvedSince = startup ? live.watchedSince : blockedSince;
-        if (starvedSince === null) {
-          live.healthySince ??= now;
-          this.trackProvenPlay(live, health.lastDeliveryAt, now);
-          if (live.hedge && now - live.healthySince >= HEDGE_RELEASE_MS) this.releaseHedge(live);
-          continue;
-        }
-        live.healthySince = undefined;
-        live.provenSince = undefined;
-        const verdict = assessSwarm({
-          samples: live.samples,
-          starvedForMs: now - starvedSince,
-          requiredBytesPerSecond: this.requiredRate(live, health.fileLength),
-          hedging: Boolean(live.hedge),
-        });
-        if (verdict === 'weak' && !live.hedge)
-          this.startHedge(playbackId, live, health.readFraction);
-        else if (verdict === 'failed') this.sourceHealth?.markFailed(live.sourceId);
-      }
+      });
     } finally {
       this.checkingHealth = false;
       if (!this.liveSessions.size && this.healthTimer) {
@@ -909,6 +895,65 @@ export class PlaybackSessionService {
         this.healthTimer = undefined;
       }
     }
+  }
+
+  /** Judge one viewer's session from its file's health; startup, history and hedging stay its own. */
+  private assessHealth(
+    playbackId: string,
+    live: LiveSession,
+    health: PlaybackHealth,
+    now: number
+  ): void {
+    if (health.networkProtected === false) {
+      // Every source starves while the engine is fenced off: judge none, start over after.
+      live.networkDown = true;
+      live.samples = [];
+      live.watchedSince = undefined;
+      live.healthySince = undefined;
+      live.provenSince = undefined;
+      return;
+    }
+    if (live.networkDown) {
+      live.networkDown = false;
+      live.networkRestoredAt = now;
+    }
+    const startup = health.lastDeliveryAt === null || health.lastDeliveryAt < live.createdAt;
+    // Before the stream opens, only a missing file list can be what the viewer waits on, and
+    // only when the viewer pressed play: a deferred session downloads nothing until then.
+    const watched =
+      health.streaming ||
+      (!live.deferred &&
+        startup &&
+        !health.hasMetadata &&
+        now - live.createdAt < STARTUP_WINDOW_MS);
+    if (!watched) {
+      live.provenSince = undefined;
+      return;
+    }
+    live.watchedSince ??= now;
+    live.samples.push({ at: now, peers: health.peers, downloadSpeed: health.downloadSpeed });
+    if (live.samples.length > SAMPLE_HISTORY) live.samples.shift();
+    const blockedSince =
+      health.blockedSince === null
+        ? null
+        : Math.max(health.blockedSince, live.networkRestoredAt ?? 0);
+    const starvedSince = startup ? live.watchedSince : blockedSince;
+    if (starvedSince === null) {
+      live.healthySince ??= now;
+      this.trackProvenPlay(live, health.lastDeliveryAt, now);
+      if (live.hedge && now - live.healthySince >= HEDGE_RELEASE_MS) this.releaseHedge(live);
+      return;
+    }
+    live.healthySince = undefined;
+    live.provenSince = undefined;
+    const verdict = assessSwarm({
+      samples: live.samples,
+      starvedForMs: now - starvedSince,
+      requiredBytesPerSecond: this.requiredRate(live, health.fileLength),
+      hedging: Boolean(live.hedge),
+    });
+    if (verdict === 'weak' && !live.hedge) this.startHedge(playbackId, live, health.readFraction);
+    else if (verdict === 'failed') this.sourceHealth?.markFailed(live.sourceId);
   }
 
   /**
@@ -1399,7 +1444,11 @@ export class PlaybackSessionService {
           const requested = await this.remux?.request(target, 'watching');
           const fits = !!requested && remuxFits(requested, preferences);
           // Ready from where the viewer resumes, as the new session checks it.
-          if (requested && fits && (await this.remuxReadyFor(live, requested.status))) {
+          const ready = requested && fits && (await this.remuxReadyFor(live, requested.status));
+          // The session ended or was replaced while the remux was asked for: nothing to update.
+          if (this.liveSessions.get(address.playbackId) !== live || live.expiresAt <= Date.now())
+            return;
+          if (ready) {
             emit({ type: 'recreate', reason: 'A TV version of this file is ready.' });
             return;
           }
@@ -1499,7 +1548,14 @@ export class PlaybackSessionService {
     this.checkingRemux.add(playbackId);
     void this.remuxReadyFor(live, status)
       .then(ready => {
-        if (!ready || !live.awaitingRemux) return;
+        // Still the same, unexpired session: it may have been replaced or forgotten meanwhile.
+        if (
+          !ready ||
+          !live.awaitingRemux ||
+          this.liveSessions.get(playbackId) !== live ||
+          live.expiresAt <= Date.now()
+        )
+          return;
         live.awaitingRemux = false;
         logger.info(
           'PlaybackSessionService',
@@ -1627,4 +1683,17 @@ function beforeDeadline<T>(promise: Promise<T> | T, deadline: number): Promise<T
     );
   });
   return Promise.race([Promise.resolve(promise), expired]).finally(() => clearTimeout(timer));
+}
+
+/** Run `run` over `items`, at most `limit` at a time, until all have finished. */
+async function forEachConcurrently<T>(
+  items: readonly T[],
+  limit: number,
+  run: (item: T) => Promise<void>
+): Promise<void> {
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) await run(items[next++]);
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
 }

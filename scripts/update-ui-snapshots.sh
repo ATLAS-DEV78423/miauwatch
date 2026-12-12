@@ -42,7 +42,7 @@ cd "$root_dir"
 
 # Storybook and the details lanes need Linux builds of native packages (esbuild, rollup), so they
 # share one container with its own node_modules (scripts/playwright-docker.sh), as
-# `npm run test:frontend:visual` does.
+# `npm run test:visual` does.
 container_steps=()
 if has_lane storybook; then
   # Match CI's single worker so concurrent software-rendered stories don't stall captures.

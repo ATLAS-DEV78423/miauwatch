@@ -1,7 +1,12 @@
+import { stat } from 'node:fs/promises';
+
 import type { ClaimRequest } from '@miauwatch/service-contracts';
 import type { Torrent } from 'webtorrent';
 
-import { paddedLength } from '../../chunk-stores/encrypted-chunk-store/encrypted-chunk-store';
+import {
+  paddedLength,
+  storedFilePath,
+} from '../../chunk-stores/encrypted-chunk-store/encrypted-chunk-store';
 import { ErrorWithStatus } from '../../lib/errors';
 import { logger } from '../../lib/logger';
 import type { StorageService } from '../../storage/storage.service';
@@ -14,6 +19,7 @@ import {
   SPECULATIVE_CLAIMS,
   type Storage,
 } from '../../storage/types';
+import { isPieceInBitfield, pieceRangeOf } from '../download.utils';
 import type { EngineConfig } from '../engine-config';
 import { claimStartPriority } from '../torrent-priority';
 import { claimInput, type ClaimSelection } from './claim-selection';
@@ -39,7 +45,7 @@ import type { GreedyDownload } from './types';
 type StartedDownload = GreedyDownload & { shouldDetach: boolean };
 
 export interface StartDownloadOptions {
-  /** Admission charge used only while the source's file list is still unknown. */
+  /** Warmup payload including resume header and container index, before piece alignment. */
   reservedBytes?: number;
 }
 
@@ -76,7 +82,7 @@ export class DownloadLifecycle {
 
       await this.admitStorage(target, claim, speculative, options);
       const start = await this.storageService.withSourceLock(source.id, () =>
-        this.claimAndAttach(target, claim, speculative)
+        this.claimAndAttach(target, claim, speculative, options)
       );
 
       // An explicit request resumes a paused source; background callers pause again if needed.
@@ -129,11 +135,13 @@ export class DownloadLifecycle {
     const knownLayout =
       existingStorage?.encryptedLayout ?? (await recoverEncryptedLayout(source).catch(() => null));
     if (knownLayout) assertFileInLayout(knownLayout, filePath);
-    const claimedPaths = await this.storageService.getClaimedPaths(source.id);
     const reservation = await this.getSelectedFilesReservation(
       source,
-      [...new Set([...claimedPaths, filePath])],
-      existingStorage?.encryptedLayout ?? undefined
+      filePath,
+      claim,
+      options,
+      existingStorage,
+      knownLayout
     );
 
     await this.storageService.createStorage({
@@ -158,7 +166,8 @@ export class DownloadLifecycle {
   private async claimAndAttach(
     target: PlaybackTarget,
     claim: ClaimRequest,
-    speculative: boolean
+    speculative: boolean,
+    options: StartDownloadOptions
   ): Promise<StartedDownload> {
     const { source, filePath } = target;
     let current = await this.storageService.getStorageBySource(source.id);
@@ -187,7 +196,7 @@ export class DownloadLifecycle {
       (!this.torrents.isNetworkAllowed || (!this.torrents.torrentsAllowed && !isHttpSource(source)))
     )
       return this.useFencedFile(source, current, savedLayout);
-    return this.attachForClaim(target, claim, speculative, current);
+    return this.attachForClaim(target, claim, speculative, current, options);
   }
 
   /**
@@ -245,7 +254,8 @@ export class DownloadLifecycle {
     { source, filePath }: PlaybackTarget,
     claim: ClaimRequest,
     speculative: boolean,
-    current: Storage
+    current: Storage,
+    options: StartDownloadOptions
   ): Promise<StartedDownload> {
     // Serialize torrent startup against expiry detachment and storage deletion.
     const torrent = await this.torrents.addTorrentWithLock(
@@ -267,7 +277,10 @@ export class DownloadLifecycle {
     await this.storageService.recordFiles(source.id, layout);
     const required = await this.getSelectedFilesReservation(
       source,
-      await this.storageService.getClaimedPaths(source.id),
+      filePath,
+      claim,
+      options,
+      current,
       layout
     );
     if (required.known)
@@ -312,20 +325,18 @@ export class DownloadLifecycle {
     await this.tracker.recordCompletion(torrent, sourceId, layout);
   }
 
-  /** Estimate pack storage from selected files plus two boundary pieces per file. */
+  /** Size the incoming claim together with the other files this source still serves. */
   private async getSelectedFilesReservation(
     source: ContentSource,
-    paths: string[],
-    knownLayout?: EncryptedStorageLayout
+    filePath: string,
+    claim: ClaimRequest,
+    options: StartDownloadOptions,
+    storage: Storage | null,
+    layout: EncryptedStorageLayout | null
   ): Promise<{ bytes: number; known: boolean }> {
-    let layout: EncryptedStorageLayout | null | undefined = knownLayout;
-    try {
-      layout ??= await recoverEncryptedLayout(source);
-    } catch {
-      return { bytes: source.size || 0, known: false };
-    }
-    if (!layout || !paths.length) return { bytes: source.size || 0, known: false };
-    const uniquePaths = [...new Set(paths)];
+    if (!layout) return { bytes: source.size || 0, known: false };
+    const live = await this.storageService.getLiveClaims(source.id);
+    const uniquePaths = [...new Set([filePath, ...live.map(item => item.path)])];
     const files = uniquePaths.map(filePath => layout.files.find(file => file.path === filePath));
     if (files.some(file => !file)) return { bytes: source.size || 0, known: false };
     // Padded files take their padded size on disk. v1 files are never padded; a layout without a
@@ -333,6 +344,72 @@ export class DownloadLifecycle {
     const pad =
       this.config.getOrThrow('STORAGE_PAD_FILE_SIZES') && (layout.encryptionVersion ?? 2) !== 1;
     const onDisk = (length: number) => (pad && length > 0 ? paddedLength(length) : length);
+    // A sparse warmup writes only its windows and padding. Keep the whole-file estimate
+    // for other owners, promotion, and filesystems that may allocate holes physically.
+    if (
+      claim.kind === 'warmup' &&
+      claim.rangeEnd != null &&
+      options.reservedBytes !== undefined &&
+      this.storageService.getAllocationMode() === 'sparse' &&
+      !live.some(
+        item =>
+          item.path === filePath && (item.kind !== claim.kind || item.ownerKey !== claim.ownerKey)
+      )
+    ) {
+      // The reservation is a target for the whole source (charged as the larger of it and what
+      // is on disk), so start from what the source already holds, unclaimed files and this
+      // file's earlier windows included, and add what the claimed files may still write.
+      const written = (target: (typeof layout.files)[number]) => {
+        const range = pieceRangeOf(layout.pieceLength, target.offset, target.length);
+        let verified = 0;
+        if (range)
+          for (let piece = range.first; piece <= range.last; piece++)
+            if (isPieceInBitfield(storage?.downloadedPieces, piece)) verified += 1;
+        return Math.min(target.length, verified * layout.pieceLength);
+      };
+      // Padding is written when a file is first opened, and only then: a file stored while
+      // padding was off, or opened by nothing yet, is padded by this warmup. Its size on disk
+      // tells, whatever its pieces say.
+      const salt = layout.filenameSalt;
+      const key = this.config.getOrThrow('SOURCE_SECURITY_KEY');
+      const missingPadding = async (target: (typeof layout.files)[number]) => {
+        const padded = onDisk(target.length);
+        if (padded === target.length) return 0;
+        const size =
+          storage?.location && salt
+            ? await stat(storedFilePath(storage.location, target.path, key, salt)).then(
+                entry => entry.size,
+                () => 0
+              )
+            : 0;
+        return size >= padded ? 0 : padded - target.length;
+      };
+      const file = files[0]!;
+      const pieces = pieceRangeOf(layout.pieceLength, file.offset, file.length);
+      // The boundary allowance below covers the main range. Allow two more boundaries each for
+      // the optional header and tail.
+      let pending = options.reservedBytes + 4 * layout.pieceLength + (await missingPadding(file));
+      for (const other of files.slice(1))
+        pending += Math.max(0, other!.length - written(other!)) + (await missingPadding(other!));
+      // The file's first and last pieces can open the files next to it. Their data stays within
+      // the boundary allowance; their padding does not.
+      if (pad && pieces) {
+        const sharesEdge = (other: (typeof layout.files)[number]) => {
+          const range = pieceRangeOf(layout.pieceLength, other.offset, other.length);
+          return (
+            !!range &&
+            [pieces.first, pieces.last].some(piece => range.first <= piece && piece <= range.last)
+          );
+        };
+        for (const other of layout.files)
+          if (!uniquePaths.includes(other.path) && sharesEdge(other))
+            pending += await missingPadding(other);
+      }
+      const held = Math.max(0, (storage?.allocatedBytes ?? 0) - (storage?.remuxBytes ?? 0));
+      const boundaries = layout.pieceLength * 2 * uniquePaths.length;
+      const pack = layout.files.reduce((total, item) => total + onDisk(item.length), 0);
+      return { bytes: Math.max(1, Math.min(pack, held + pending + boundaries)), known: true };
+    }
     const contentBytes = files.reduce((total, file) => total + onDisk(file?.length ?? 0), 0);
     const boundaryBytes = layout.pieceLength * 2 * uniquePaths.length;
     const packBytes = layout.files.reduce((total, file) => total + onDisk(file.length), 0);

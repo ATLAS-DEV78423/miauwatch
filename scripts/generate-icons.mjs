@@ -2,7 +2,7 @@
 
 // Generate raster website icons from the same square SVG used for the TV launcher.
 //
-// Usage: npm run generate:icons [-- path/to/square-image]   (default: frontend/public/favicon.svg)
+// Usage: node scripts/generate-icons.mjs [path/to/square-image]   (default: frontend/public/favicon.svg)
 //
 // Writes, under frontend/ (keeping the source's transparency):
 //

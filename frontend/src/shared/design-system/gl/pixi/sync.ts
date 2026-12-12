@@ -195,23 +195,35 @@ export class SceneSync {
       for (const band of bands) band.dirty = true;
       marks = [...marks, ...bands];
     }
+    // Sliding a row changes canvas coordinates and culling, but its unchanged
+    // descendants already have the right local transforms and child order.
+    const reuse =
+      state.near &&
+      !node.changed &&
+      !node.paintDirty &&
+      !this.visitAll &&
+      !state.baked &&
+      !node.fade &&
+      !state.band;
     if (node.changed) {
       node.changed = false;
       for (const mark of marks) mark.dirty = true;
     }
     const localX = node.x + (node.width / 2) * (1 - node.scale);
     const localY = node.y + (node.height / 2) * (1 - node.scale);
-    if (node.rotation !== 0) {
-      // A spinner: turned about its centre (culling and the canvas box ignore the turn)
-      view.pivot.set(node.width / 2, node.height / 2);
-      view.position.set(node.x + node.width / 2, node.y + node.height / 2);
-    } else {
-      view.pivot.set(0, 0);
-      view.position.set(localX, localY);
+    if (!reuse) {
+      if (node.rotation !== 0) {
+        // A spinner: turned about its centre (culling and the canvas box ignore the turn)
+        view.pivot.set(node.width / 2, node.height / 2);
+        view.position.set(node.x + node.width / 2, node.y + node.height / 2);
+      } else {
+        view.pivot.set(0, 0);
+        view.position.set(localX, localY);
+      }
+      view.rotation = node.rotation;
+      view.scale.set(node.scale);
+      view.alpha = node.opacity;
     }
-    view.rotation = node.rotation;
-    view.scale.set(node.scale);
-    view.alpha = node.opacity;
     const scale = s * node.scale;
     const x = tx + s * localX;
     const y = ty + s * localY;
@@ -231,7 +243,7 @@ export class SceneSync {
         // Beyond the prefetch margin: not drawn, children not visited (but the ones it lost let go)
         view.visible = false;
         if (state.baked) state.baked.sprite.visible = false;
-        this.releaseRemoved(node, state);
+        if (!reuse) this.releaseRemoved(node, state);
         this.leave(node, state);
         return;
       }
@@ -243,6 +255,10 @@ export class SceneSync {
     state.y = y;
     state.scale = scale;
     state.onScreen = onScreen && alpha > 0;
+    if (reuse) {
+      for (const child of node.children) this.sync(child, x, y, scale, alpha, marks);
+      return;
+    }
     if (node.paintDirty) {
       this.paint(node, state);
       for (const mark of marks) mark.dirty = true;

@@ -1,6 +1,6 @@
-# HTTP VCR Testing Infrastructure
+# HTTP VCR
 
-Which test runner each workspace uses, and which API new tests should use, is listed under [Test runners](workflow.md#test-runners).
+The backend's unit tests replay recorded HTTP responses through this recorder. For test runners and the other kinds of tests, see [Testing](testing.md).
 
 The HTTP VCR (Video Cassette Recorder) testing system provides sophisticated HTTP request recording and replay capabilities for deterministic testing of external API integrations. This infrastructure enables reliable testing by capturing real HTTP responses and replaying them during test execution.
 

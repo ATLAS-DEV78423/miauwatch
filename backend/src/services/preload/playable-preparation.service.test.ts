@@ -93,7 +93,8 @@ describe('PlayablePreparationService', () => {
     expect(sourceService.getSourcesForMovieWithOnDemandSearch).toHaveBeenCalledWith(
       expect.objectContaining({ id: 7, mediaId: 42, releaseDate: '2020-05-01' }),
       3_000,
-      undefined
+      undefined,
+      expect.any(Function)
     );
     expect(warmup.warm).toHaveBeenCalledWith(movieTarget(downloaded), 'm:42', 'm:42', {});
     expect(sourceService.processSourceMetadata).not.toHaveBeenCalled();
@@ -122,6 +123,41 @@ describe('PlayablePreparationService', () => {
       }
     );
     expect(prepared.source).toBe(fresh);
+  });
+
+  it('keeps a live movie buffer ahead of score while respecting playback limits', async () => {
+    const warm = { id: 1, streamingScore: 1, file: Buffer.from('a'), size: 9e9 };
+    const cold = { id: 2, streamingScore: 100, file: Buffer.from('b'), size: 1e9 };
+    const slot = { playableKey: 'm:42', state: 'ready', sourceId: 1 };
+    const service = new PlayablePreparationService({
+      mediaService: {
+        getMovieByMediaId: jest.fn().mockResolvedValue({ local: { id: 7, runtime: 100 } }),
+      } as never,
+      sourceService: {
+        requestMovieVerification: jest.fn(),
+        getSourcesForMovieWithOnDemandSearch: jest.fn().mockResolvedValue([cold, warm]),
+      } as never,
+      warmup: { getState: () => slot } as never,
+      targets: movieTargets as never,
+    });
+    const pick = async (maxBitrateKbps?: number, sourceId?: number) =>
+      (
+        await service.prepare(
+          { kind: 'movie', mediaId: 42 },
+          {
+            through: 'warm',
+            preferences: { quality: 'auto', allowHevc: false, maxBitrateKbps },
+            workClass: 'interactive',
+            resolveOnly: true,
+            sourceId,
+          }
+        )
+      ).source;
+    expect(await pick()).toBe(warm);
+    expect(await pick(5000)).toBe(cold);
+    expect(await pick(undefined, 2)).toBe(cold);
+    slot.state = 'paused';
+    expect(await pick()).toBe(cold);
   });
 
   it('warms where a resume will start', async () => {

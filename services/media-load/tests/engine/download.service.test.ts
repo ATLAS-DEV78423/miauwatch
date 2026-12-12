@@ -1,7 +1,14 @@
 import { EventEmitter } from 'node:events';
+import { mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import type { Torrent } from 'webtorrent';
 
+import EncryptedChunkStore, {
+  paddedLength,
+  storedFilePath,
+} from '../../src/chunk-stores/encrypted-chunk-store/encrypted-chunk-store';
 import { ErrorWithStatus } from '../../src/lib/errors';
 import { logger } from '../../src/lib/logger';
 import type { StorageService } from '../../src/storage/storage.service';
@@ -2489,6 +2496,177 @@ describe('DownloadService', () => {
         { kind: 'warmup', ownerKey: 'lease-a', rangeEnd: 4 },
         { reservedBytes: 10 }
       );
+    });
+
+    describe('sparse warmup reservation', () => {
+      const MB = 1024 * 1024;
+      const GB = 1024 * MB;
+      const reserve = async (before: number) => {
+        const { service, configService, mockStorageService } = setupTest();
+        configService.set('STORAGE_PAD_FILE_SIZES', true);
+        mockStorageService.getAllocationMode.mockReturnValue('sparse');
+        const layout = {
+          pieceLength: MB,
+          encryptionVersion: 2,
+          files: [
+            { path: 'extras.mkv', offset: 0, length: before },
+            { path: 'movie.mkv', offset: before, length: 4 * GB },
+          ],
+        } as EncryptedStorageLayout;
+        const lifecycle = (service as unknown as Record<string, unknown>).lifecycle as {
+          getSelectedFilesReservation(...args: unknown[]): Promise<{ bytes: number }>;
+        };
+        const { bytes } = await lifecycle.getSelectedFilesReservation(
+          target({ id: 12, size: before + 4 * GB }),
+          'movie.mkv',
+          { kind: 'warmup', ownerKey: 'lease-a', rangeEnd: 32 * MB },
+          { reservedBytes: 32 * MB },
+          null,
+          layout
+        );
+        return bytes;
+      };
+
+      it('reserves the padding of a neighbour its first piece opens', async () => {
+        // The shared first piece opens extras.mkv, padded to 32.5 GiB on opening
+        const shared = await reserve(32 * GB + 1);
+        const aligned = await reserve(32 * GB);
+        expect(shared - aligned).toBeGreaterThanOrEqual(512 * MB - 1);
+        expect(aligned).toBeLessThan(GB);
+      });
+
+      it("counts another claimed file once, not again as the warmed file's data", async () => {
+        const { service, mockStorageService } = setupTest();
+        mockStorageService.getAllocationMode.mockReturnValue('sparse');
+        // extras.mkv (2 GiB, pieces 0-2047) is claimed and fully written
+        mockStorageService.getLiveClaims.mockResolvedValue([
+          { path: 'extras.mkv', kind: 'watched', ownerKey: 'user:1' },
+        ] as never);
+        const downloadedPieces = new Uint8Array(1024 + 512);
+        downloadedPieces.fill(0xff, 0, 256);
+        const layout = {
+          pieceLength: MB,
+          encryptionVersion: 2,
+          files: [
+            { path: 'extras.mkv', offset: 0, length: 2 * GB },
+            { path: 'movie.mkv', offset: 2 * GB, length: 4 * GB },
+          ],
+        } as EncryptedStorageLayout;
+        const lifecycle = (service as unknown as Record<string, unknown>).lifecycle as {
+          getSelectedFilesReservation(...args: unknown[]): Promise<{ bytes: number }>;
+        };
+        const { bytes } = await lifecycle.getSelectedFilesReservation(
+          target({ id: 12, size: 6 * GB }),
+          'movie.mkv',
+          { kind: 'warmup', ownerKey: 'lease-a', rangeEnd: 32 * MB },
+          { reservedBytes: 32 * MB },
+          { allocatedBytes: 2 * GB, remuxBytes: 0, downloadedPieces } as Storage,
+          layout
+        );
+        expect(bytes).toBeLessThan(2 * GB + 64 * MB);
+      });
+
+      describe('padding on disk', () => {
+        // 4 GiB + 1 byte pads to 4 GiB + 64 MiB
+        const movie = { path: 'movie.mkv', offset: 0, length: 4 * GB + 1 };
+        const layout = {
+          pieceLength: MB,
+          encryptionVersion: 2,
+          filenameSalt: 'name-salt',
+          contentSalt: 'content-salt',
+          files: [movie],
+        } as EncryptedStorageLayout;
+        let location: string;
+        beforeEach(() => {
+          location = mkdtempSync(join(tmpdir(), 'reservation-'));
+        });
+        afterEach(() => rmSync(location, { recursive: true, force: true }));
+
+        const reserve = async (downloadedPieces: Uint8Array) => {
+          const { service, configService, mockStorageService } = setupTest();
+          configService.set('STORAGE_PAD_FILE_SIZES', true);
+          mockStorageService.getAllocationMode.mockReturnValue('sparse');
+          const lifecycle = (service as unknown as Record<string, unknown>).lifecycle as {
+            getSelectedFilesReservation(...args: unknown[]): Promise<{ bytes: number }>;
+          };
+          const { bytes } = await lifecycle.getSelectedFilesReservation(
+            target({ id: 12, size: movie.length }),
+            'movie.mkv',
+            { kind: 'warmup', ownerKey: 'lease-a', rangeEnd: 32 * MB },
+            { reservedBytes: 32 * MB },
+            { location, allocatedBytes: 0, remuxBytes: 0, downloadedPieces } as Storage,
+            layout
+          );
+          return bytes;
+        };
+        const fileOnDisk = () =>
+          storedFilePath(
+            location,
+            movie.path,
+            testConfig().getOrThrow('SOURCE_SECURITY_KEY'),
+            'name-salt'
+          );
+        const padding = paddedLength(movie.length) - movie.length;
+
+        it('finds the file where the store keeps it', () => {
+          const store = new EncryptedChunkStore(MB, {
+            path: location,
+            files: [{ ...movie }],
+            encryptionKey: testConfig().getOrThrow('SOURCE_SECURITY_KEY'),
+            encryptionVersion: 2,
+            filenameSalt: 'name-salt',
+            contentSalt: 'content-salt',
+          });
+          expect((store as unknown as { files: Array<{ path: string }> }).files[0]!.path).toBe(
+            fileOnDisk()
+          );
+        });
+
+        it('reserves the padding of a file stored while padding was off', async () => {
+          // Its first window is verified, but the file on disk stops at the data
+          writeFileSync(fileOnDisk(), '');
+          truncateSync(fileOnDisk(), 32 * MB);
+          const bytes = await reserve(new Uint8Array([0xff, 0xff, 0xff, 0xff]));
+          expect(bytes).toBeGreaterThanOrEqual(32 * MB + padding);
+        });
+
+        it('leaves out padding the file already has, even before any piece is verified', async () => {
+          writeFileSync(fileOnDisk(), '');
+          truncateSync(fileOnDisk(), paddedLength(movie.length));
+          const bytes = await reserve(new Uint8Array(0));
+          expect(bytes).toBeLessThan(padding);
+        });
+      });
+
+      it('reserves its windows on top of the unclaimed data the source already holds', async () => {
+        const { service, configService, mockStorageService } = setupTest();
+        configService.set('STORAGE_PAD_FILE_SIZES', false);
+        mockStorageService.getAllocationMode.mockReturnValue('sparse');
+        // extras.mkv (2 GiB) is written but nobody claims it; movie.mkv is empty
+        const downloadedPieces = new Uint8Array(1024 + 512);
+        downloadedPieces.fill(0xff, 0, 256);
+        const layout = {
+          pieceLength: MB,
+          encryptionVersion: 2,
+          files: [
+            { path: 'extras.mkv', offset: 0, length: 2 * GB },
+            { path: 'movie.mkv', offset: 2 * GB, length: 4 * GB },
+          ],
+        } as EncryptedStorageLayout;
+        const lifecycle = (service as unknown as Record<string, unknown>).lifecycle as {
+          getSelectedFilesReservation(...args: unknown[]): Promise<{ bytes: number }>;
+        };
+        const { bytes } = await lifecycle.getSelectedFilesReservation(
+          target({ id: 12, size: 6 * GB }),
+          'movie.mkv',
+          { kind: 'warmup', ownerKey: 'lease-a', rangeEnd: 32 * MB },
+          { reservedBytes: 32 * MB },
+          { allocatedBytes: 2 * GB, remuxBytes: 0, downloadedPieces } as Storage,
+          layout
+        );
+        expect(bytes).toBeGreaterThanOrEqual(2 * GB + 32 * MB);
+        expect(bytes).toBeLessThan(2 * GB + 64 * MB);
+      });
     });
 
     describe('resume warmups', () => {

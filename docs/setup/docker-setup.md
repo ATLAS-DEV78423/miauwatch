@@ -207,12 +207,12 @@ See [Watch-once downloads](../features/watching.md#watch-once-downloads).
 
 ```bash
 git clone https://github.com/maury91/miauwatch.git && cd miauwatch
-npm run start:backend:docker:prod
+npm run prod
 ```
 
-`npm run start:backend:docker:prod` (and `stop:` / `restart:`) use the `COMPOSE_FILE` from `.env` when it's set. Otherwise they pick `docker-compose.yml`, `docker-compose.build.yml`, `docker-compose.flaresolverr.yml` and `docker-compose.tracing.yml`, plus `docker-compose.vpn.yml` once `NORDVPN_PRIVATE_KEY` is in `.env`. With your own `COMPOSE_FILE`, run `docker compose up -d --build` after a `git pull` to rebuild.
+`npm run prod` (and `npm run prod:stop`) use the `COMPOSE_FILE` from `.env` when it's set. Otherwise they pick `docker-compose.yml`, `docker-compose.build.yml`, `docker-compose.flaresolverr.yml` and `docker-compose.tracing.yml`, plus `docker-compose.vpn.yml` once `NORDVPN_PRIVATE_KEY` is in `.env`. With your own `COMPOSE_FILE`, run `docker compose up -d --build` after a `git pull` to rebuild.
 
-The build file also mounts `.env` into the `miauwatch` container for bootstrap environment values. The configuration wizard (`npm run config-only:docker`) saves application settings in the persistent data directory. It runs Miauwatch as `USER_ID` / `GROUP_ID`, which the scripts set to your user so the container can read a `.env` only you can read; set them in `.env` when you run `docker compose` directly. You can also skip the wizard and set Miauwatch up from the browser like with the prebuilt images. Watchtower stays off: there's no published image to update from.
+The build file also mounts `.env` into the `miauwatch` container for bootstrap environment values. The configuration wizard (`npm run config`) saves application settings in the persistent data directory. It runs Miauwatch as `USER_ID` / `GROUP_ID`, which the scripts set to your user so the container can read a `.env` only you can read; set them in `.env` when you run `docker compose` directly. You can also skip the wizard and set Miauwatch up from the browser like with the prebuilt images. Watchtower stays off: there's no published image to update from.
 
 ### Importing an existing data directory
 
@@ -284,43 +284,7 @@ docker compose logs autoheal
 
 ## Development with Docker
 
-### Hot Reload Development
-
-```bash
-# Backend and frontend with hot reload (docker-compose.dev.yml, separate from the files above)
-npm run start:backend:docker:dev
-npm run stop:backend:docker:dev
-```
-
-### Trusted Local HTTPS
-
-The development startup creates private, host-owned data directories without sudo. Development images do not require the production service UID/GID ownership. If existing data directories are inaccessible, restore access for your host user before starting; the script reports the affected path and preserves existing data and permissions.
-
-Run `bash scripts/test-development-data-dir.sh` to check fresh and repeat directory preparation without Docker or sudo.
-
-On macOS, create and trust the local development certificate before starting the Docker development stack:
-
-```bash
-./scripts/setup-dev-certificate.sh
-npm run start:backend:docker:dev
-```
-
-To store certificates outside the default `.certs` directory, set `MIAUWATCH_DEV_CERT_DIR` for both commands. Relative paths are resolved from the repository root; absolute paths are used as provided.
-
-```bash
-MIAUWATCH_DEV_CERT_DIR=./dev-certs ./scripts/setup-dev-certificate.sh
-MIAUWATCH_DEV_CERT_DIR=./dev-certs npm run start:backend:docker:dev
-```
-
-### Testing Environment
-
-```bash
-# E2E testing environment
-npm run start:backend:e2e
-
-# Run specific tests
-npm run test:backend:e2e:dev
-```
+The development stack (`docker-compose.dev.yml`, separate from the files above) is described in [CONTRIBUTING.md](../../CONTRIBUTING.md).
 
 ## VPN and HTTPS
 
@@ -333,7 +297,7 @@ Docker deployments use the same environment variables as other installation meth
 **Recommended setup:** use the browser setup and administrator Configuration screen. From a source checkout, the CLI wizard is also available:
 
 ```bash
-npm run config-only:docker
+npm run config
 ```
 
 This will guide you through configuring:
@@ -511,9 +475,9 @@ Then run it whenever you want the newest images of your tag:
 ./update.sh
 ```
 
-It pulls the images of the files in `COMPOSE_FILE`, recreates the containers that changed (removing ones no longer in the files), deletes the replaced images and waits until every container is running and every one with a healthcheck is healthy, failing after 6 minutes (`HEALTH_TIMEOUT`, in seconds). `./update.sh --files` first downloads the newest version of the compose files and `Caddyfile` you already have from `main` (`MIAUWATCH_FILES_REF` picks another branch or tag), keeping each replaced one as `<file>.<date>-<time>.bak`; files of your own, such as an extra override, are left alone, so put your changes there or in `.env` rather than in the downloaded files. If any download fails, it stops without changing any file. When the `Caddyfile` changed, it also recreates Caddy so that it reads the new one (on the next run, if this one stops before that). Without the script, `docker compose pull && docker compose up -d` does the same update. When building from source, rebuild with the same files the stack was started with (`npm run start:backend:docker:prod` picks them as described in [Building from source](#building-from-source)):
+It pulls the images of the files in `COMPOSE_FILE`, recreates the containers that changed (removing ones no longer in the files), deletes the replaced images and waits until every container is running and every one with a healthcheck is healthy, failing after 6 minutes (`HEALTH_TIMEOUT`, in seconds). `./update.sh --files` first downloads the newest version of the compose files and `Caddyfile` you already have from `main` (`MIAUWATCH_FILES_REF` picks another branch or tag), keeping each replaced one as `<file>.<date>-<time>.bak`; files of your own, such as an extra override, are left alone, so put your changes there or in `.env` rather than in the downloaded files. If any download fails, it stops without changing any file. When the `Caddyfile` changed, it also recreates Caddy so that it reads the new one (on the next run, if this one stops before that). Without the script, `docker compose pull && docker compose up -d` does the same update. When building from source, rebuild with the same files the stack was started with (`npm run prod` picks them as described in [Building from source](#building-from-source)):
 
 ```bash
 git pull
-npm run start:backend:docker:prod
+npm run prod
 ```
