@@ -761,4 +761,136 @@ describe('RemuxService', () => {
     // spawn still carries it via the existing styled path (s1.mkv, fonts from the main input).
     expect(status.subtitles.map(sidecar => sidecar.name).sort()).toEqual(['s0.vtt', 's1.mkv']);
   });
+
+  it('requeues a complete remux when the external set changes and rebuilds without the dropped sidecar', async () => {
+    const { service, settled, database } = await setup();
+    const first = settled(1);
+    await service.request(1, 'Show/E01.mkv', externalPlan, 'next');
+    expect((await first).subtitles.map(sidecar => sidecar.name).sort()).toEqual([
+      's0.vtt',
+      's1.vtt',
+      's2.vtt',
+    ]);
+
+    // The same embedded track with only the first external: the external set changed.
+    const withoutFrench: RemuxPlan = {
+      ...externalPlan,
+      subtitles: externalPlan.subtitles.slice(0, 2),
+    };
+    const rebuilt = settled(1);
+    const requeued = await service.request(1, 'Show/E01.mkv', withoutFrench, 'next');
+    // Reset to queued with the new plan: progress and every written file are gone.
+    expect(requeued).toMatchObject({ state: 'queued', readySeconds: 0, bytes: 0 });
+    expect(requeued.subtitles).toEqual([]);
+    expect(database.getRemuxRepository().find(1, 'Show/E01.mkv')?.plan).toEqual(withoutFrench);
+
+    const status = await rebuilt;
+    expect(status.state).toBe('complete');
+    expect(status.subtitles.map(sidecar => sidecar.name).sort()).toEqual(['s0.vtt', 's1.vtt']);
+    await expect(service.read(1, 'Show/E01.mkv', 's2.vtt')).rejects.toMatchObject({
+      status: 'remux_not_found',
+    });
+  });
+
+  it('keeps a complete remux when the request repeats the same external set', async () => {
+    const { service, settled, database } = await setup();
+    const first = settled(1);
+    await service.request(1, 'Show/E01.mkv', externalPlan, 'next');
+    await first;
+
+    const repeated = await service.request(1, 'Show/E01.mkv', externalPlan, 'next');
+    expect(repeated).toMatchObject({ state: 'complete', readySeconds: 12 });
+    expect(repeated.subtitles.map(sidecar => sidecar.name).sort()).toEqual([
+      's0.vtt',
+      's1.vtt',
+      's2.vtt',
+    ]);
+    expect(database.getRemuxRepository().find(1, 'Show/E01.mkv')?.plan).toEqual(externalPlan);
+    await Bun.sleep(80);
+    expect(service.find(1, 'Show/E01.mkv')?.state).toBe('complete');
+  });
+
+  it('keeps a complete remux and its stored plan when only an embedded track changes', async () => {
+    const { service, settled, database } = await setup();
+    const first = settled(1);
+    await service.request(1, 'Show/E01.mkv', externalPlan, 'next');
+    await first;
+
+    const retitled: RemuxPlan = {
+      ...externalPlan,
+      subtitles: externalPlan.subtitles.map((track, index) =>
+        index === 0 ? { ...track, title: 'Anglais' } : track
+      ),
+    };
+    const repeated = await service.request(1, 'Show/E01.mkv', retitled, 'next');
+    expect(repeated.state).toBe('complete');
+    expect(repeated.subtitles).toContainEqual(
+      expect.objectContaining({ name: 's0.vtt', title: 'English' })
+    );
+    // Today's upsert semantics: a non-failed row keeps its stored plan untouched.
+    expect(database.getRemuxRepository().find(1, 'Show/E01.mkv')?.plan).toEqual(externalPlan);
+  });
+
+  it('adopts a new external set on a queued remux and builds with the new indices', async () => {
+    const { service, settled, complete, database } = await setup({ complete: false });
+    await service.request(1, 'Show/E01.mkv', externalPlan, 'next');
+    expect(service.find(1, 'Show/E01.mkv')?.state).toBe('queued');
+
+    // Same paths, one allocated index changed (1 -> 5): the external set differs.
+    const renumbered: RemuxPlan = {
+      ...externalPlan,
+      subtitles: externalPlan.subtitles.map(track =>
+        track.subtitleIndex === 1 ? { ...track, subtitleIndex: 5 } : track
+      ),
+    };
+    const adopted = await service.request(1, 'Show/E01.mkv', renumbered, 'next');
+    expect(adopted.state).toBe('queued');
+    expect(database.getRemuxRepository().find(1, 'Show/E01.mkv')?.plan).toEqual(renumbered);
+
+    const done = settled(1);
+    complete.value = true;
+    const status = await done;
+    expect(status.state).toBe('complete');
+    expect(status.subtitles.map(sidecar => sidecar.name).sort()).toEqual([
+      's0.vtt',
+      's2.vtt',
+      's5.vtt',
+    ]);
+  });
+
+  it('keeps a running remux on its plan, then requeues on the next request once it completes', async () => {
+    const { root, service, settled, database } = await setup();
+    const release = join(root, 'release');
+    process.env.FAKE_FFMPEG_RELEASE = release;
+    const first = settled(1);
+    await service.request(1, 'Show/E01.mkv', externalPlan, 'next');
+    while (service.find(1, 'Show/E01.mkv')?.state !== 'running') await Bun.sleep(5);
+
+    const withoutFrench: RemuxPlan = {
+      ...externalPlan,
+      subtitles: externalPlan.subtitles.slice(0, 2),
+    };
+    const during = await service.request(1, 'Show/E01.mkv', withoutFrench, 'next');
+    // A running job is never mutated mid-flight: it keeps the plan it started with.
+    expect(during.state).toBe('running');
+    expect(database.getRemuxRepository().find(1, 'Show/E01.mkv')?.plan).toEqual(externalPlan);
+
+    await writeFile(release, '');
+    const status = await first;
+    expect(status.state).toBe('complete');
+    expect(status.subtitles.map(sidecar => sidecar.name).sort()).toEqual([
+      's0.vtt',
+      's1.vtt',
+      's2.vtt',
+    ]);
+
+    // The external set still differs, so the next request now requeues and rebuilds.
+    const rebuilt = settled(1);
+    const requeued = await service.request(1, 'Show/E01.mkv', withoutFrench, 'next');
+    expect(requeued.state).toBe('queued');
+    expect((await rebuilt).subtitles.map(sidecar => sidecar.name).sort()).toEqual([
+      's0.vtt',
+      's1.vtt',
+    ]);
+  });
 });

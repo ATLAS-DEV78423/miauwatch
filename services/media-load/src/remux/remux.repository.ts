@@ -260,6 +260,25 @@ export class RemuxRepository {
       .map(row => this.toFile(row));
   }
 
+  /**
+   * Adopt `plan` and forget a remux's files in one transaction, to build it again from the
+   * start with the new plan. The caller removes the remux's directory first (the disk half of
+   * the service's `discard`), so the row is never queued with a new plan and stale files.
+   */
+  requeueWithPlan(id: number, plan: RemuxPlan, priority: RemuxPriority): void {
+    const now = Date.now();
+    this.db.transaction(() => {
+      this.db.query('DELETE FROM remux_file WHERE remuxId = ?').run(id);
+      this.db
+        .query(
+          `UPDATE remux SET plan = ?, priority = MIN(priority, ?), state = 'queued',
+             readySeconds = 0, bytes = 0, error = NULL, completedAt = NULL, updatedAt = ?
+           WHERE id = ?`
+        )
+        .run(this.encryption.encryptString(JSON.stringify(plan)), PRIORITY_RANK[priority], now, id);
+    })();
+  }
+
   /** Forget a remux's files and progress, to build it again from the start. */
   reset(id: number): void {
     this.db.transaction(() => {

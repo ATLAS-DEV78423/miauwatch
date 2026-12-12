@@ -53,6 +53,18 @@ const REMUX_SIZE_RATIO = 1.05;
  */
 const SUBTITLE_TOKEN = /^sub(\d{1,3})$/;
 
+/**
+ * A plan's external set, for rebuild invalidation: its file tracks' allocated `subtitleIndex`
+ * and layout `path`, in plan order. Absent/`embedded` sources are not external, so an
+ * embedded-only plan change never registers here.
+ */
+const externalSet = (plan: RemuxPlan): string =>
+  JSON.stringify(
+    plan.subtitles.flatMap(track =>
+      track.source?.kind === 'file' ? [[track.subtitleIndex, track.source.path]] : []
+    )
+  );
+
 export interface RemuxServiceDeps {
   repository: RemuxRepository;
   encryption: Encryption;
@@ -237,6 +249,35 @@ export class RemuxService {
         `Source ${sourceId} does not store this file`,
         'source_file_unavailable'
       );
+    // A different external set rebuilds a queued or complete remux: the stored plan comes from
+    // the repository's decrypted row, so this compares what was persisted. A running job keeps
+    // the plan it started with (never mutated mid-flight; a later request requeues once it
+    // completes), and a failed row keeps upsert's adopt-the-new-plan semantics below.
+    const existing = this.deps.repository.find(sourceId, filePath);
+    if (
+      existing &&
+      (existing.state === 'queued' || existing.state === 'complete') &&
+      // A queued row with a job is in run()'s pre-running window (state flips to running only
+      // once its directory is ready), so it counts as running here. A complete row's job, if
+      // still finishing, has written its last file — complete is set only after verify().
+      (existing.state === 'complete' || this.job?.record.id !== existing.id) &&
+      externalSet(existing.plan) !== externalSet(plan)
+    ) {
+      // The disk half of discard() first, while a complete row is still not runnable; then the
+      // plan swap and file-row reset atomically. The re-check has no await after it, so a job
+      // that started meanwhile (now this.job or running) keeps its plan, per the rule above.
+      await rm(this.dirOf(existing), { recursive: true, force: true });
+      const current = this.deps.repository.find(sourceId, filePath);
+      if (
+        current &&
+        (current.state === 'queued' || current.state === 'complete') &&
+        (current.state === 'complete' || this.job?.record.id !== current.id) &&
+        externalSet(current.plan) !== externalSet(plan)
+      ) {
+        this.deps.repository.requeueWithPlan(current.id, plan, priority);
+        this.emit(current.id);
+      }
+    }
     this.deps.repository.upsert(storage.id, filePath, plan, priority);
     const record = this.deps.repository.find(sourceId, filePath)!;
     const job = this.job;
@@ -694,6 +735,11 @@ export class RemuxService {
 
   private async run(record: RemuxRecord): Promise<void> {
     const { repository } = this.deps;
+    // A plan adopted in request() while the queue was checking this remux's file left this
+    // snapshot stale: stay queued and let the next pass pick the row up with its new plan,
+    // rather than building the old external set under it.
+    const stored = repository.findById(record.id);
+    if (!stored || JSON.stringify(stored.plan) !== JSON.stringify(record.plan)) return;
     const server = this.loopback();
     const job: Job = {
       record,
