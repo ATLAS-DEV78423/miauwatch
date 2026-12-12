@@ -722,11 +722,14 @@ export class RemuxService {
       );
       return false;
     }
-    const head = new TextDecoder().decode(staged.subarray(0, 16)).replace(/^\uFEFF/, '');
-    if (!head.startsWith('WEBVTT')) {
+    // The WebVTT demuxer is lenient: empty or garbage input still exits 0 with a bare
+    // `WEBVTT\n` header, so exit code and header alone would carry a cue-less track that the
+    // main spawn writes as an empty sidecar listed in status. Require at least one cue.
+    const stagedText = new TextDecoder().decode(staged).replace(/^\uFEFF/, '');
+    if (!stagedText.startsWith('WEBVTT') || !stagedText.includes('-->')) {
       logger.warn(
         'Remux',
-        `Dropping external subtitle ${source.path}: normalization produced no WebVTT`
+        `Dropping external subtitle ${source.path}: normalization produced no WebVTT cues`
       );
       return false;
     }

@@ -588,13 +588,15 @@ describe('RemuxService', () => {
     expect(line).toContain(`-map 0:s:0 -c:s webvtt -f webvtt -method PUT ${base}/s0.vtt`);
   });
 
-  it('drops externals whose normalization fails or yields garbage, keeping embedded and good externals', async () => {
+  it('drops externals whose normalization fails, yields garbage or no cues, keeping embedded and good externals', async () => {
     const { service, settled } = await setup({
       externalBytes: {
         'Show/Subs/Good.vtt': CONTINUING_VTT,
-        // Markers the fake FFmpeg turns into a nonzero normalization exit / garbage output.
+        // Markers the fake FFmpeg turns into a nonzero normalization exit / garbage output /
+        // header-only output (real FFmpeg's answer for empty or garbage input).
         'Show/Subs/BadExit.vtt': 'FAKE_NORM_EXIT not a subtitle file',
         'Show/Subs/BadGarbage.vtt': 'FAKE_NORM_GARBAGE not a subtitle file',
+        'Show/Subs/BadCueless.vtt': 'FAKE_NORM_CUELESS not a subtitle file',
       },
     });
     const mixedPlan: RemuxPlan = {
@@ -633,6 +635,17 @@ describe('RemuxService', () => {
           forced: false,
           hearingImpaired: false,
           source: { kind: 'file', path: 'Show/Subs/BadGarbage.vtt' },
+        },
+        {
+          subtitleIndex: 4,
+          kind: 'text',
+          codec: 'webvtt',
+          language: 'ita',
+          title: 'Bad cueless',
+          isDefault: false,
+          forced: false,
+          hearingImpaired: false,
+          source: { kind: 'file', path: 'Show/Subs/BadCueless.vtt' },
         },
       ],
     };
