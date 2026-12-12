@@ -95,11 +95,13 @@ checkpoint), WP6 in `miauwatch stream/references/streaming-first-implementation-
 
 **Files:** none (env only) unless failures implicate branch changes.
 **Commands (the trap-avoiding forms):**
+
 - `cd frontend && npx playwright install chromium` — workspace-local Playwright 1.56.1
   (rev 1194). NEVER `bunx playwright` (pulls latest → rev 1234, which Vitest never looks up).
 - `npx vitest run --project=storybook`
 
 Steps:
+
 - [ ] Remove partial `~/.cache/ms-playwright/chromium-1194` if present (only `icudtl.dat`);
       install via repo-local binary; verify `chrome-linux/chrome` exists.
 - [ ] Run storybook project; record pass/fail per file.
@@ -115,6 +117,7 @@ Steps:
 ### CP1.1 Master playlist rendition capture
 
 **Files:**
+
 - Modify: `services/media-load/src/engine/download/hls-source.ts` (`parseHlsPlaylist`, `ParsedPlaylist`)
 - Test: `services/media-load/tests/engine/hls-source.test.ts`
 
@@ -133,6 +136,7 @@ containing only renditions whose `GROUP-ID` equals the chosen variant's `SUBTITL
 ### CP1.2 Rendition learning (fail-soft, capped, named)
 
 **Files:**
+
 - Modify: `services/media-load/src/engine/download/hls-source.ts` (`HlsReader.layout`, sizing)
 - Test: `services/media-load/tests/engine/hls-source.test.ts`
 
@@ -142,6 +146,7 @@ Caller (`HttpTorrent.start`) supplies the video filename stem. `HlsReader.layout
 gains the stem (or a `names` param) — trace callers, keep the change local.
 
 Rules:
+
 - Per rendition: fetch media playlist via existing `playlist()` (guarded); require ENDLIST;
   encrypted → drop; `EXT-X-MAP` present → drop (v1; revisit only with fixture evidence);
   size segments with a VTT sizing variant (no `tsSyncOffset`; byte-range/length logic shared
@@ -166,10 +171,12 @@ Rules:
 ### CP2.1 HttpTorrent multi-file layout
 
 **Files:**
+
 - Modify: `services/media-load/src/engine/download/http-torrent.ts`, `services/media-load/src/engine/download/torrent-attacher.ts` (openStore site), `services/media-load/src/engine/download/layout.ts` only if prefix-piece helper placement requires
 - Test: `services/media-load/tests/engine/http-torrent.test.ts`, `hls-source.test.ts` (single-file expectations updated deliberately)
 
 Rules:
+
 - Files: video at offset 0 (length = video segments total), sidecars appended at cumulative
   offsets. `length` (piece space) = sum. Provider `options.size` compared against **video
   length only**; plain-file (non-HLS) path untouched.
@@ -187,10 +194,12 @@ Rules:
 ### CP2.2 Range dispatch across file boundaries
 
 **Files:**
+
 - Modify: `services/media-load/src/engine/download/http-torrent.ts` (`fetchRun`), `services/media-load/src/engine/download/hls-source.ts` (generalize segment read to an arbitrary segment list)
 - Test: `services/media-load/tests/engine/http-torrent.test.ts`
 
 Rules:
+
 - `fetchRun` splits requested ranges at file boundaries; video spans read via existing
   `hlsReader.read`, subtitle spans via the rendition's segment list read through the same
   segment-walk/`segmentRequest` logic (mirrors/headers identical). Piece assembly unchanged.
@@ -205,6 +214,7 @@ Rules:
 ### CP2.3 Persistence: append-only layout expansion
 
 **Files:**
+
 - Modify: `services/media-load/src/storage/storage.service.ts` (`updateEncryptedLayout` guard)
 - Test: `services/media-load/tests/storage/storage.service.test.ts`
 
@@ -239,6 +249,7 @@ production change only if spike dictates (segment `skip` header-strip at learn t
 ### CP3.2 Backend integration + duplicate handling
 
 **Files:**
+
 - Modify: `backend/src/services/subtitles/subtitles.service.ts` (dedupe only)
 - Test: `backend/src/services/subtitles/subtitles.service.test.ts`, `source-subtitles.service.test.ts`
 
@@ -257,6 +268,7 @@ production change only if spike dictates (segment `skip` header-strip at learn t
 ### CP4.1 Thread effective transport into hedge + stand-in prepares
 
 **Files:**
+
 - Modify: `backend/src/services/playback/playback-session.service.ts` (`startHedge`, `conversionFreeCandidate` prepare sites)
 - Test: `backend/src/services/playback/playback-session.service.test.ts`
 
