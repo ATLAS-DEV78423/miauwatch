@@ -306,6 +306,12 @@ export interface RemuxSubtitleTrack {
   isDefault: boolean;
   forced: boolean;
   hearingImpaired: boolean;
+  /**
+   * Where the track comes from (since 1.5); absent means embedded in the file. A file track's
+   * `path` is a layout path of the source (never a URL), and its `subtitleIndex` is assigned by
+   * the backend rather than being a position among the file's subtitle streams.
+   */
+  source?: { kind: 'embedded' } | { kind: 'file'; path: string };
 }
 
 /** What a remux keeps, decided by the backend from the file's probe. */
@@ -345,7 +351,7 @@ export interface RemuxStatus {
 /** A remux file name that is not part of the remux. */
 export type RemuxReadError = MediaLoadError | 'remux_not_found';
 
-export const mediaLoad = contract('media-load', '1.4', {
+export const mediaLoad = contract('media-load', '1.5', {
   /**
    * The key that encrypts media and the service's records (the backend's `SOURCE_SECURITY_KEY`).
    * The host sends it on every connection, before the configuration; engine calls wait for it.
