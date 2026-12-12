@@ -4,7 +4,9 @@
  * with PUT, as FFmpeg's HLS muxer does. FAKE_FFMPEG_EXIT sets the exit code; FAKE_FFMPEG_HANG
  * keeps it running; FAKE_FFMPEG_RELEASE holds the sidecars open until that file exists.
  * A normalization spawn (no playlist argument, one staging PUT) instead answers its single input:
- * FAKE_NORM_EXIT in the input exits 1, FAKE_NORM_GARBAGE uploads garbage, otherwise WebVTT.
+ * FAKE_NORM_EXIT in the input exits 1, FAKE_NORM_GARBAGE uploads garbage, FAKE_NORM_CUELESS
+ * uploads a bare WEBVTT header with exit 0 (what real FFmpeg emits for garbage input),
+ * otherwise WebVTT with a cue.
  */
 import { existsSync } from 'node:fs';
 
@@ -34,7 +36,11 @@ if (!playlist) {
   if (source.includes('FAKE_NORM_EXIT')) process.exit(1);
   await put(
     output,
-    source.includes('FAKE_NORM_GARBAGE') ? 'garbage-output' : `WEBVTT\n\n${source}`
+    source.includes('FAKE_NORM_GARBAGE')
+      ? 'garbage-output'
+      : source.includes('FAKE_NORM_CUELESS')
+        ? 'WEBVTT\n'
+        : `WEBVTT\n\n00:00.000 --> 00:01.000\n${source}\n`
   );
   process.exit(0);
 }
