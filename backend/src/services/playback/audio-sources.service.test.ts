@@ -33,7 +33,7 @@ const probe = (sourceId: number, filePath: string, languages: string[]) => ({
   }),
 });
 
-function setup(ceilingTransport?: 'http' | 'torrent') {
+function setup() {
   const media = {
     getMovieByMediaId: jest.fn().mockResolvedValue({ local: { id: 7 } }),
     getTVShowByMediaId: jest
@@ -44,20 +44,14 @@ function setup(ceilingTransport?: 'http' | 'torrent') {
     }),
   };
   const sources = {
-    effectiveTransport: jest.fn(() => ceilingTransport),
+    getSourcesForEpisode: jest.fn(),
     getSourcesForMovie: jest.fn(),
     searchMovieSourcesInLanguage: jest.fn(),
     getSourcesForEpisodeWithOnDemandSearch: jest.fn(),
   };
-  const episodeSources = { findByEpisodeId: jest.fn() };
   const probes = { findBySourceIds: jest.fn().mockResolvedValue([]) };
-  const service = new AudioSourcesService(
-    media as never,
-    sources as never,
-    episodeSources as never,
-    probes as never
-  );
-  return { service, sources, episodeSources, probes };
+  const service = new AudioSourcesService(media as never, sources as never, probes as never);
+  return { service, sources, probes };
 }
 
 describe('AudioSourcesService', () => {
@@ -96,37 +90,6 @@ describe('AudioSourcesService', () => {
     ]);
   });
 
-  it('lists only http sources under a streaming-only ceiling for a movie', async () => {
-    const { service, sources } = setup('http');
-    sources.getSourcesForMovie.mockResolvedValue([
-      source(1, { transport: 'torrent', broadcasters: 50 }),
-      source(2, { transport: 'http', broadcasters: 1 }),
-    ]);
-
-    const { sources: listed } = await service.list({ kind: 'movie', mediaId: 10 });
-
-    expect(sources.getSourcesForMovie).toHaveBeenCalledWith(7);
-    expect(listed.map(item => item.id)).toEqual([2]);
-  });
-
-  it('lists only http sources under a streaming-only ceiling for an episode', async () => {
-    const { service, episodeSources } = setup('http');
-    episodeSources.findByEpisodeId.mockResolvedValue([
-      { source: source(5, { transport: 'torrent' }), videoFilePath: 'S01E02.mkv' },
-      { source: source(6, { transport: 'http' }), videoFilePath: 'S01E02.mkv' },
-    ]);
-    const episode = {
-      kind: 'episode',
-      showMediaId: 50,
-      seasonNumber: 1,
-      episodeNumber: 2,
-    } as const;
-
-    const { sources: listed } = await service.list(episode);
-
-    expect(listed.map(item => item.id)).toEqual([6]);
-  });
-
   it('searches a movie in a language', async () => {
     const { service, sources } = setup();
     sources.searchMovieSourcesInLanguage.mockResolvedValue([source(4)]);
@@ -136,12 +99,12 @@ describe('AudioSourcesService', () => {
   });
 
   it("lists an episode's files, with the probe of its own file", async () => {
-    const { service, sources, episodeSources, probes } = setup();
+    const { service, sources, probes } = setup();
     const matches = [
       { source: source(5), videoFilePath: 'S01E02.mkv' },
       { source: source(6), videoFilePath: null },
     ];
-    episodeSources.findByEpisodeId.mockResolvedValue(matches);
+    sources.getSourcesForEpisode.mockResolvedValue(matches);
     probes.findBySourceIds.mockResolvedValue([
       probe(5, 'S01E01.mkv', ['eng']),
       probe(5, 'S01E02.mkv', ['ita']),
@@ -154,7 +117,7 @@ describe('AudioSourcesService', () => {
     } as const;
 
     const { sources: listed } = await service.list(episode);
-    expect(episodeSources.findByEpisodeId).toHaveBeenCalledWith(99);
+    expect(sources.getSourcesForEpisode).toHaveBeenCalledWith(99);
     expect(listed).toHaveLength(1);
     expect(listed[0]!.audioTracks?.[0]?.language).toBe('ita');
 

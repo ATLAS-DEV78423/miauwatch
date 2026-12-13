@@ -2,6 +2,7 @@ import type { ServiceConfigSchema } from '@miauwatch/contract';
 
 import {
   buildServiceConfigSnapshot,
+  isMediaLoadTransportsKey,
   isServiceVpnCheckKey,
   missingRemoteValues,
   remoteVariableInfo,
@@ -29,6 +30,14 @@ const schema: ServiceConfigSchema = {
           required: false,
           inputType: 'boolean',
         },
+        {
+          key: 'MEDIA_LOAD_ALLOWED_TRANSPORTS',
+          description: 'Allowed transports',
+          required: false,
+          inputType: 'select',
+          defaultValue: 'all',
+          options: { all: 'All', 'http-only': 'HTTP only', 'torrent-only': 'Torrent only' },
+        },
       ],
     },
   ],
@@ -42,6 +51,13 @@ describe('isServiceVpnCheckKey', () => {
     expect(isServiceVpnCheckKey('SOURCES_DISABLE_VPN_CHECK')).toBe(true);
     expect(isServiceVpnCheckKey('DISABLE_VPN_CHECK')).toBe(false);
     expect(isServiceVpnCheckKey('SOURCES_TOKEN')).toBe(false);
+  });
+});
+
+describe('isMediaLoadTransportsKey', () => {
+  it('matches only media-load\u2019s transport setting', () => {
+    expect(isMediaLoadTransportsKey('MEDIA_LOAD_ALLOWED_TRANSPORTS')).toBe(true);
+    expect(isMediaLoadTransportsKey('SOURCE_ALLOWED_TRANSPORTS')).toBe(false);
   });
 });
 
@@ -66,7 +82,38 @@ describe('buildServiceConfigSnapshot', () => {
       buildServiceConfigSnapshot(schema, raw({ SOURCES_TOKEN: 'stored', SOURCES_LIMIT: '9' }), {
         SOURCES_LIMIT: '3',
       })
-    ).toEqual({ SOURCES_TOKEN: 'stored', SOURCES_LIMIT: '3', SOURCES_DISABLE_VPN_CHECK: 'false' });
+    ).toEqual({
+      SOURCES_TOKEN: 'stored',
+      SOURCES_LIMIT: '3',
+      SOURCES_DISABLE_VPN_CHECK: 'false',
+      MEDIA_LOAD_ALLOWED_TRANSPORTS: 'all',
+    });
+  });
+
+  it('makes an unset media-load transports setting follow SOURCE_ALLOWED_TRANSPORTS', () => {
+    expect(
+      buildServiceConfigSnapshot(
+        schema,
+        raw({ SOURCES_TOKEN: 't', SOURCE_ALLOWED_TRANSPORTS: 'http-only' })
+      )
+    ).toMatchObject({ MEDIA_LOAD_ALLOWED_TRANSPORTS: 'http-only' });
+    expect(
+      buildServiceConfigSnapshot(
+        schema,
+        raw({ SOURCES_TOKEN: 't', SOURCE_ALLOWED_TRANSPORTS: 'http-only' }),
+        { SOURCE_ALLOWED_TRANSPORTS: 'torrent-only' }
+      )
+    ).toMatchObject({ MEDIA_LOAD_ALLOWED_TRANSPORTS: 'torrent-only' });
+    expect(
+      buildServiceConfigSnapshot(
+        schema,
+        raw({
+          SOURCES_TOKEN: 't',
+          SOURCE_ALLOWED_TRANSPORTS: 'http-only',
+          MEDIA_LOAD_ALLOWED_TRANSPORTS: 'all',
+        })
+      )
+    ).toMatchObject({ MEDIA_LOAD_ALLOWED_TRANSPORTS: 'all' });
   });
 
   it('makes an unset service VPN check follow DISABLE_VPN_CHECK', () => {

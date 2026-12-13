@@ -75,10 +75,4 @@ describe('PreferencesPage', () => {
     fireEvent.click(toggle);
     expect(mocks.updateWatchOnce).toHaveBeenCalledWith({ session: 'session-1', watchOnce: true });
   });
-
-  it('offers no torrent/streaming choice: transport is a server decision', () => {
-    setupTest();
-    expect(screen.queryByRole('radio', { name: 'Torrents' })).toBeNull();
-    expect(screen.queryByRole('radio', { name: 'Streaming' })).toBeNull();
-  });
 });

@@ -59,10 +59,9 @@ const setup = (ceiling: string) => {
   mockContentSourceRepository.upsertForMovie.mockResolvedValue([]);
   mockDatabase.getMovieRepository.mockReturnValue(mockMovieRepository);
   mockDatabase.getContentSourceRepository.mockReturnValue(mockContentSourceRepository);
+  const mockEpisodeSourceRepository = { findByEpisodeId: jest.fn().mockResolvedValue([]) };
   Object.assign(mockDatabase, {
-    getEpisodeSourceRepository: jest
-      .fn()
-      .mockReturnValue({ findByEpisodeId: jest.fn().mockResolvedValue([]) }),
+    getEpisodeSourceRepository: jest.fn().mockReturnValue(mockEpisodeSourceRepository),
   });
   const providerStats = {
     planEpisode: jest.fn().mockResolvedValue({ preferProviders: [], exhaustive: false }),
@@ -90,7 +89,13 @@ const setup = (ceiling: string) => {
     } as never,
     availability: { recordTorrentFile: jest.fn().mockResolvedValue(null) } as never,
   });
-  return { service, mockMovie, mockContentSourceRepository, mockSourcesClient };
+  return {
+    service,
+    mockMovie,
+    mockContentSourceRepository,
+    mockSourcesClient,
+    mockEpisodeSourceRepository,
+  };
 };
 
 const movieArg = (movie: ReturnType<typeof createMockMovie>) => ({
@@ -99,9 +104,9 @@ const movieArg = (movie: ReturnType<typeof createMockMovie>) => ({
 });
 
 describe('server transport ceiling filtering of stored movie sources', () => {
-  it('streaming-only ceiling: searches http instead of stopping at stored torrents', async () => {
+  it('http-only ceiling: searches http instead of stopping at stored torrents', async () => {
     const { service, mockMovie, mockContentSourceRepository, mockSourcesClient } =
-      setup('streaming-only');
+      setup('http-only');
     mockContentSourceRepository.findByMovieId.mockResolvedValue([
       createMockContentSource({ transport: 'torrent' }),
     ]);
@@ -127,9 +132,9 @@ describe('server transport ceiling filtering of stored movie sources', () => {
     expect(sources).toEqual([]);
   });
 
-  it('streaming-only ceiling: serves a stored http source without searching', async () => {
+  it('http-only ceiling: serves a stored http source without searching', async () => {
     const { service, mockMovie, mockContentSourceRepository, mockSourcesClient } =
-      setup('streaming-only');
+      setup('http-only');
     const stored = createMockContentSource({ transport: 'http' });
     mockContentSourceRepository.findByMovieId.mockResolvedValue([stored]);
 
@@ -137,5 +142,14 @@ describe('server transport ceiling filtering of stored movie sources', () => {
 
     expect(sources).toEqual([stored]);
     expect(mockSourcesClient.search).not.toHaveBeenCalled();
+  });
+
+  it('http-only ceiling: stored episode associations offer http sources only', async () => {
+    const { service, mockEpisodeSourceRepository } = setup('http-only');
+    const torrent = { source: createMockContentSource({ transport: 'torrent' }) };
+    const http = { source: createMockContentSource({ transport: 'http' }) };
+    mockEpisodeSourceRepository.findByEpisodeId.mockResolvedValue([torrent, http]);
+
+    expect(await service.getSourcesForEpisode(42)).toEqual([http]);
   });
 });

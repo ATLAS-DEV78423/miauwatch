@@ -31,15 +31,12 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 
 const setupTest = ({
   audioLanguage,
-  ceilingTransport,
   playable = [] as number[],
   ranking = [] as number[],
   probes = {} as Record<number, string[]>,
   huntFinds = null as number | null,
 }: {
   audioLanguage?: string;
-  /** The server ceiling's transport, as SourceService.effectiveTransport would report it. */
-  ceilingTransport?: 'http' | 'torrent';
   /** Sources whose file plays (the grant's own included). */
   playable?: number[];
   /** The sources preparation offers, best first. */
@@ -107,7 +104,6 @@ const setupTest = ({
     audioHunt,
     audio,
     remux,
-    ...(ceilingTransport ? { sources: { effectiveTransport: () => ceilingTransport } } : {}),
     ttlMs: 60_000,
   } as unknown as NextEpisodePrefetchDependencies);
   const events: NextEpisodePrefetchEvent[] = [];
@@ -258,45 +254,6 @@ describe('NextEpisodePrefetchService', () => {
     expect(events).toEqual([
       expect.objectContaining({ state: 'ready', sourceId: 20, hasAudioLanguage: true }),
     ]);
-  });
-
-  it('holds the language hunt to the server ceiling transport', async () => {
-    const { service, audioHunt } = setupTest({
-      audioLanguage: 'en',
-      ceilingTransport: 'torrent',
-      playable: [10],
-      probes: { 10: ['ja'] },
-    });
-
-    service.start(grant(10), 'key');
-    await settle();
-
-    const hunt = (audioHunt.hunt as jest.Mock).mock.calls[0][0] as {
-      key: string;
-      acceptSource: (source: { transport?: string }) => boolean;
-    };
-    expect(hunt.key).toContain(':torrent');
-    expect(hunt.acceptSource({ transport: 'torrent' })).toBe(true);
-    expect(hunt.acceptSource({})).toBe(true);
-    expect(hunt.acceptSource({ transport: 'http' })).toBe(false);
-  });
-
-  it('holds the hunt to http under a streaming-only ceiling', async () => {
-    const { service, audioHunt } = setupTest({
-      audioLanguage: 'en',
-      ceilingTransport: 'http',
-      playable: [10],
-      probes: { 10: ['ja'] },
-    });
-
-    service.start(grant(10), 'key');
-    await settle();
-
-    const hunt = (audioHunt.hunt as jest.Mock).mock.calls[0][0] as {
-      acceptSource: (source: { transport?: string }) => boolean;
-    };
-    expect(hunt.acceptSource({ transport: 'http' })).toBe(true);
-    expect(hunt.acceptSource({ transport: 'torrent' })).toBe(false);
   });
 
   it('prepares the next episode with no per-user mode', async () => {

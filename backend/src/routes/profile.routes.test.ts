@@ -203,16 +203,6 @@ describe('profile routes', () => {
     });
   });
 
-  it('has no playback-mode route: transport is a server decision, not a per-user one', async () => {
-    const { app } = setupTest();
-    const response = await app.request('/auth/session/playback-mode', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode: 'streaming' }),
-    });
-    expect(response.status).toBe(404);
-  });
-
   it('stores an uploaded PNG for the signed-in profile', async () => {
     const { app, profileService } = setupTest();
     const response = await app.request('/auth/session/avatar', {

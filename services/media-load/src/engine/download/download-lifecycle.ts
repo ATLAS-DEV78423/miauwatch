@@ -9,6 +9,7 @@ import {
   type ClaimKind,
   type ContentSource,
   type EncryptedStorageLayout,
+  isHttpSource,
   type PlaybackTarget,
   SPECULATIVE_CLAIMS,
   type Storage,
@@ -180,7 +181,11 @@ export class DownloadLifecycle {
     // pending seed-stop retry must not detach the torrent the claim keeps or attaches later.
     this.seeding.cancel(source.id);
     // Fenced off the network, no torrent can be attached, but what is stored can still be read.
-    if (savedLayout && !this.torrents.isNetworkAllowed)
+    // A torrent source in http-only mode is fenced the same way; http sources are not.
+    if (
+      savedLayout &&
+      (!this.torrents.isNetworkAllowed || (!this.torrents.torrentsAllowed && !isHttpSource(source)))
+    )
       return this.useFencedFile(source, current, savedLayout);
     return this.attachForClaim(target, claim, speculative, current);
   }

@@ -9,6 +9,18 @@ import type { VariableName } from './configuration.types';
 export const isServiceVpnCheckKey = (key: string): boolean =>
   key !== 'DISABLE_VPN_CHECK' && key.endsWith('_DISABLE_VPN_CHECK');
 
+/** media-load's own transport setting, which defaults to the backend's SOURCE_ALLOWED_TRANSPORTS. */
+export const isMediaLoadTransportsKey = (key: string): boolean =>
+  key === 'MEDIA_LOAD_ALLOWED_TRANSPORTS';
+
+/** The local key an inherited remote key follows, when it has one. */
+export const inheritedFromKey = (key: string): VariableName | undefined =>
+  isServiceVpnCheckKey(key)
+    ? 'DISABLE_VPN_CHECK'
+    : isMediaLoadTransportsKey(key)
+      ? 'SOURCE_ALLOWED_TRANSPORTS'
+      : undefined;
+
 /** Converts a variable published in a remote service's schema into local variable metadata. */
 export function remoteVariableInfo(item: ConfigVariable): VariableInfo {
   const common = {
@@ -64,8 +76,9 @@ export function remoteVariableInfo(item: ConfigVariable): VariableInfo {
 
 /**
  * The full set of values a remote service needs, as sent to it. `overrides` (a draft) win over
- * stored values, which win over schema defaults. An unset per-service VPN check follows
- * DISABLE_VPN_CHECK. Returns undefined while a required value is missing.
+ * stored values, which win over schema defaults. An unset inherited key (a per-service VPN
+ * check, media-load's transports) follows its local key. Returns undefined while a required
+ * value is missing.
  */
 export function buildServiceConfigSnapshot(
   schema: ServiceConfigSchema,
@@ -76,13 +89,14 @@ export function buildServiceConfigSnapshot(
   const values = Object.fromEntries(
     variables.map(item => {
       const own = overrides[item.key] ?? rawValues.get(item.key as VariableName);
-      if (isServiceVpnCheckKey(item.key) && !own)
+      const from = inheritedFromKey(item.key);
+      if (from && !own)
         return [
           item.key,
-          overrides.DISABLE_VPN_CHECK ||
-            rawValues.get('DISABLE_VPN_CHECK') ||
+          overrides[from] ||
+            rawValues.get(from) ||
             item.defaultValue ||
-            'false',
+            (from === 'DISABLE_VPN_CHECK' ? 'false' : 'all'),
         ];
       return [item.key, own ?? item.defaultValue ?? ''];
     })

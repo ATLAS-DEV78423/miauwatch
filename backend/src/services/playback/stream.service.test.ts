@@ -10,7 +10,7 @@ import type { PlaybackTarget } from './playback-target';
 import { StreamService } from './stream.service';
 
 describe('StreamService.resolvePlaybackTarget', () => {
-  const setupTest = () => {
+  const setupTest = (transport?: 'http' | 'torrent') => {
     const movie = createMockMovie();
     const contentSource = createMockContentSource();
     const repository = {
@@ -40,7 +40,12 @@ describe('StreamService.resolvePlaybackTarget', () => {
         }) => ({ source: match.source, filePath: match.videoFilePath, matchKind: match.matchKind })
       ),
     };
-    const service = new StreamService(database, mediaService, targets);
+    const service = new StreamService(
+      database,
+      mediaService,
+      targets,
+      transport ? { effectiveTransport: () => transport } : undefined
+    );
     const grant = {
       sourceId: contentSource.id,
       playableKind: 'movie' as const,
@@ -110,6 +115,15 @@ describe('StreamService.resolvePlaybackTarget', () => {
     repository.isLinkedToMovie.mockResolvedValue(false);
 
     await expect(service.resolvePlaybackTarget(grant)).resolves.toBeNull();
+    expect(targets.forMovie).not.toHaveBeenCalled();
+  });
+
+  it('rejects a grant whose source the transport setting excludes, even when linked', async () => {
+    const { contentSource, repository, targets, service, grant } = setupTest('http');
+    repository.findById.mockResolvedValue({ ...contentSource, transport: 'torrent' });
+
+    await expect(service.resolvePlaybackTarget(grant)).resolves.toBeNull();
+    expect(repository.isLinkedToMovie).not.toHaveBeenCalled();
     expect(targets.forMovie).not.toHaveBeenCalled();
   });
 

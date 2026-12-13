@@ -13,6 +13,7 @@ import type {
   NotifiedSource,
 } from '@services/notifications/notification.service';
 
+import { effectiveTransportOf, sourceAllowed } from './source-transport';
 import { containsPlayableVideo } from './video-files';
 
 /**
@@ -57,8 +58,21 @@ export class SourceAvailabilityService {
     private readonly notifications?: Pick<
       NotificationService,
       'episodeAvailable' | 'playableAvailable'
-    >
+    >,
+    /** The server transport setting, so availability counts only sources that may be offered. */
+    private readonly config?: { get(key: string): unknown }
   ) {}
+
+  /** The one transport the server allows, when it allows only one. */
+  private transport() {
+    const setting = this.config?.get('SOURCE_ALLOWED_TRANSPORTS');
+    return effectiveTransportOf(typeof setting === 'string' ? setting : undefined);
+  }
+
+  /** Whether a source counts toward availability under the server's transport setting. */
+  private counts(source: Pick<ContentSource, 'transport'>): boolean {
+    return sourceAllowed(source, this.transport());
+  }
 
   /**
    * Record the verdict for a source's file list; returns whether it holds a real video. A torrent
@@ -93,10 +107,13 @@ export class SourceAvailabilityService {
   /** A movie's availability; `sources` saves the lookup when the caller already has them. */
   async forMovie(
     movie: Pick<Movie, 'id' | 'sourceSearchComplete'>,
-    sources?: ReadonlyArray<Pick<ContentSource, 'hasVideo'>>
+    sources?: ReadonlyArray<Pick<ContentSource, 'hasVideo' | 'transport'>>
   ): Promise<SourceAvailability> {
     const known = sources ?? (await this.db.getContentSourceRepository().findByMovieId(movie.id));
-    return availabilityOf(known, movie.sourceSearchComplete);
+    return availabilityOf(
+      known.filter(source => this.counts(source)),
+      movie.sourceSearchComplete
+    );
   }
 
   /**
@@ -114,6 +131,7 @@ export class SourceAvailabilityService {
     });
     const byEpisode = new Map<number, ContentSource[]>();
     for (const match of matches) {
+      if (!match.source || !this.counts(match.source)) continue;
       const list = byEpisode.get(match.episodeId) ?? [];
       list.push(match.source);
       byEpisode.set(match.episodeId, list);
@@ -138,6 +156,16 @@ export class SourceAvailabilityService {
         .innerJoin(MovieSource, 'link', 'link.movieId = movie.id')
         .where('link.sourceId = :sourceId', { sourceId })
         .getMany();
+      // A judged source the transport setting excludes must not announce availability either:
+      // the filtered counts above already ignore it, so only its notification needs this gate.
+      // With no ceiling every source counts and no lookup is needed.
+      const judgedCounts = !this.transport()
+        ? true
+        : await this.db
+            .getContentSourceRepository()
+            .findById(sourceId)
+            .then(source => !!source && this.counts(source))
+            .catch(() => false);
       // The source that just proved real is what the notifications announce.
       let notified: NotifiedSource | undefined;
       const notifiedSource = async (): Promise<NotifiedSource | undefined> => {
@@ -150,7 +178,7 @@ export class SourceAvailabilityService {
         const availability = await this.forMovie(movie);
         const playable: PlayableRef = { kind: 'movie', mediaId: movie.mediaId };
         this.emit({ playable, availability });
-        if (availability === 'available' && hasVideo)
+        if (availability === 'available' && hasVideo && judgedCounts)
           await this.notifications?.playableAvailable(
             playable,
             movie.title,
@@ -175,7 +203,7 @@ export class SourceAvailabilityService {
         };
         const state = availability.get(episodeId) ?? 'pending';
         this.emit({ playable, availability: state });
-        if (state !== 'available' || !hasVideo) continue;
+        if (state !== 'available' || !hasVideo || !judgedCounts) continue;
         const source = await notifiedSource();
         await this.notifications?.playableAvailable(playable, show.name, source);
         await this.notifications?.episodeAvailable({

@@ -411,7 +411,7 @@ describe('SourceService', () => {
           preferProviders: [],
           exhaustive: false,
         });
-      let ceiling = 'streaming-only';
+      let ceiling = 'http-only';
       mockConfigService.get.mockImplementation(((key: string) =>
         key === 'SOURCE_ALLOWED_TRANSPORTS' ? ceiling : undefined) as never);
       mockContentSourceRepository.upsertByHash.mockResolvedValue(createMockContentSource());
@@ -713,9 +713,9 @@ describe('SourceService', () => {
     const httpStored = () => createMockContentSource({ id: 71, transport: 'http' });
     const torrentStored = () => createMockContentSource({ id: 72 });
 
-    it('streaming-only ceiling: the on-demand search asks http and stored torrents are not offered', async () => {
+    it('http-only ceiling: the on-demand search asks http and stored torrents are not offered', async () => {
       const { service, mockMovie, mockSourcesClient, mockContentSourceRepository } =
-        withCeiling('streaming-only');
+        withCeiling('http-only');
       const httpSource = httpStored();
       const torrentSource = torrentStored();
       mockContentSourceRepository.findByMovieId
@@ -732,8 +732,8 @@ describe('SourceService', () => {
       expect(sources).toEqual([httpSource]);
     });
 
-    it('streaming-only ceiling: a background movie search asks http', async () => {
-      const { service, mockSourcesClient } = withCeiling('streaming-only');
+    it('http-only ceiling: a background movie search asks http', async () => {
+      const { service, mockSourcesClient } = withCeiling('http-only');
 
       await service.searchSourcesForMovies();
 
@@ -774,8 +774,8 @@ describe('SourceService', () => {
     });
 
     it('exposes the ceiling-effective transport from the server setting alone', () => {
-      const streamingOnly = withCeiling('streaming-only').service;
-      expect(streamingOnly.effectiveTransport()).toBe('http');
+      const httpOnly = withCeiling('http-only').service;
+      expect(httpOnly.effectiveTransport()).toBe('http');
 
       const torrentOnly = withCeiling('torrent-only').service;
       expect(torrentOnly.effectiveTransport()).toBe('torrent');
@@ -785,9 +785,9 @@ describe('SourceService', () => {
       expect(withCeiling('all').service.effectiveTransport()).toBeUndefined();
     });
 
-    it('streaming-only ceiling: an episode search asks http and stored torrent associations are not offered', async () => {
+    it('http-only ceiling: an episode search asks http and stored torrent associations are not offered', async () => {
       const { service, mockSourcesClient, mockContentSourceRepository, mockDatabase } =
-        withCeiling('streaming-only');
+        withCeiling('http-only');
       const association = {
         episodeId: 5,
         sourceId: 11,
@@ -816,6 +816,72 @@ describe('SourceService', () => {
 
       expect(mockSourcesClient.search.mock.calls[0][0].transport).toBe('http');
       expect(offered).toEqual([]);
+    });
+
+    it('http-only ceiling: torrent stats scrapes and metadata fetches never run', async () => {
+      const {
+        service,
+        mockContentSourceRepository,
+        mockSourceMetadataFileService,
+        mockSourcesClient,
+      } = withCeiling('http-only');
+      mockContentSourceRepository.findById.mockResolvedValue({
+        ...torrentStored(),
+        hasVideo: null,
+        file: undefined,
+        magnetLink: 'magnet:?xt=urn:btih:abc',
+      });
+
+      await service.processSourceStats(72);
+      expect(mockSourceMetadataFileService.getStats).not.toHaveBeenCalled();
+
+      await service.processSourceMetadata(72);
+      expect(mockSourcesClient.torrentFile).not.toHaveBeenCalled();
+      expect(mockSourceMetadataFileService.getSourceMetadataFile).not.toHaveBeenCalled();
+    });
+
+    it('http-only ceiling: a torrent source is not verified from peers, an http one still is by name', async () => {
+      const mocks = withCeiling('http-only');
+      const availability = { recordFiles: jest.fn().mockResolvedValue(true) };
+      const service = new SourceService({
+        db: mocks.mockDatabase,
+        peers: mocks.mockPeers,
+        sourcesClient: mocks.mockSourcesClient as never,
+        magnetService: mocks.mockSourceMetadataFileService,
+        config: mocks.mockConfigService,
+        ...sourceServiceDependencies(),
+        availability: availability as never,
+      });
+      mocks.mockContentSourceRepository.findById.mockResolvedValue({
+        ...torrentStored(),
+        hasVideo: null,
+        file: undefined,
+        magnetLink: 'magnet:?xt=urn:btih:abc',
+      });
+      expect(await service.verifySource(72)).toBeNull();
+      expect(
+        mocks.mockSourceMetadataFileService.getPlaybackTorrentMetadataFile
+      ).not.toHaveBeenCalled();
+
+      mocks.mockContentSourceRepository.findById.mockResolvedValue({
+        ...httpStored(),
+        filename: 'Show S01E02.ts',
+        url: 'sealed',
+        size: 0,
+        hasVideo: null,
+      });
+      expect(await service.verifySource(71)).toBe(true);
+      expect(availability.recordFiles).toHaveBeenCalledTimes(1);
+    });
+
+    it('http-only ceiling: metadata and stats jobs are not seeded', async () => {
+      const { service, mockContentSourceRepository } = withCeiling('http-only');
+
+      await service.seedSourceMetadataJobs();
+      expect(mockContentSourceRepository.getNextSourcesToProcess).not.toHaveBeenCalled();
+
+      await service.seedSourceStatsJobs();
+      expect(mockContentSourceRepository.findSourceThatNeedsStatsUpdate).not.toHaveBeenCalled();
     });
   });
 

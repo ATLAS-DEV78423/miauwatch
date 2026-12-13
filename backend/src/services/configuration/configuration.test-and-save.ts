@@ -200,14 +200,18 @@ function buildCandidate(
   const overrides = Object.fromEntries(entries.map(({ key, value }) => [key, value]));
   for (const { key, value } of entries) raw.set(key as VariableName, value);
 
-  // A new DISABLE_VPN_CHECK reaches the remote services that inherit it, as if their own
-  // VPN setting had changed.
+  // A new DISABLE_VPN_CHECK (or SOURCE_ALLOWED_TRANSPORTS) reaches the remote services that
+  // inherit it, as if their own setting had changed.
   const vpnDefaultChanged =
     'DISABLE_VPN_CHECK' in overrides &&
     store.raw.get('DISABLE_VPN_CHECK') !== overrides.DISABLE_VPN_CHECK;
-  const inheritingGroups = vpnDefaultChanged
-    ? ctx.vpnCheckInheritors(raw).map(({ group }) => group)
-    : [];
+  const transportsDefaultChanged =
+    'SOURCE_ALLOWED_TRANSPORTS' in overrides &&
+    store.raw.get('SOURCE_ALLOWED_TRANSPORTS') !== overrides.SOURCE_ALLOWED_TRANSPORTS;
+  const inheritingGroups = [
+    ...(vpnDefaultChanged ? ctx.vpnCheckInheritors(raw).map(({ group }) => group) : []),
+    ...(transportsDefaultChanged ? ctx.transportInheritors(raw).map(({ group }) => group) : []),
+  ];
   const remoteGroups = [
     ...new Set([...[...groups.keys()].filter(group => !isServiceName(group)), ...inheritingGroups]),
   ];

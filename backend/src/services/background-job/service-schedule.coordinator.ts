@@ -9,7 +9,7 @@ import { listSchedules, tvWatchlistSchedules } from '@services/media/list.schedu
 import type { ListService } from '@services/media/list.service';
 import { watchOnceSchedules } from '@services/playback/watch-once.schedule';
 import { securitySchedules } from '@services/security/security-cleanup';
-import { sourceSchedules } from '@services/source/source.schedule';
+import { allSourceSchedules, sourceSchedules } from '@services/source/source.schedule';
 
 import type { BackgroundJobService } from './background-job.service';
 import type { BackgroundJobSchedule } from './background-job.types';
@@ -98,9 +98,21 @@ export class ServiceScheduleCoordinator {
       return;
     }
 
-    if (!(await this.install(sourceSchedules(this.config), revision))) {
+    const desiredSourceSchedules = sourceSchedules(this.config);
+    if (!(await this.install(desiredSourceSchedules, revision))) {
       await this.removeCatalogSchedules();
       return;
+    }
+    // Schedules the transport setting omits (torrent-traffic seeds in http-only) must not
+    // stay persisted from an earlier setting: install only adds.
+    for (const schedule of allSourceSchedules(this.config)) {
+      if (
+        desiredSourceSchedules.some(
+          desired => desired.job === schedule.job && desired.id === schedule.id
+        )
+      )
+        continue;
+      await this.jobs.removeSchedule(schedule.job, schedule.id);
     }
     if (
       !(await this.install(
@@ -206,7 +218,7 @@ export class ServiceScheduleCoordinator {
     await this.removeCatalogSchedules();
     await this.removeTVWatchlistSchedules();
     for (const schedule of [
-      ...sourceSchedules(this.config),
+      ...allSourceSchedules(this.config),
       ...cacheSchedules(this.config),
       ...watchOnceSchedules(this.config),
       ...securitySchedules(),

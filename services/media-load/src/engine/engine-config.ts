@@ -8,6 +8,8 @@ export interface EngineSettings {
   CONTENT_CONNECTION_BUDGET: number;
   CONTENT_SEED_DURATION_SECONDS: number;
   DISABLE_DISCOVERY: boolean;
+  /** False in http-only mode: no torrent is attached, seeded or restored (see MEDIA_LOAD_ALLOWED_TRANSPORTS). */
+  TORRENTS_ALLOWED: boolean;
   STORAGE_PAD_FILE_SIZES: boolean;
   STATIC_TRACKERS: string[];
   BEST_TRACKERS_DOWNLOAD_URL: string;
@@ -40,6 +42,15 @@ export class InvalidSettingsError extends Error {
     super(`Invalid media load settings: ${keys.join(', ')}`);
   }
 }
+
+/** Torrents move bytes unless the setting is http-only; anything else names an invalid key. */
+const transportsAllowed = (value: string | undefined, invalid: string[]): boolean => {
+  const setting = (value ?? '').trim().toLowerCase();
+  if (setting === 'http-only') return false;
+  if (['', 'all', 'torrent-only'].includes(setting)) return true;
+  invalid.push('MEDIA_LOAD_ALLOWED_TRANSPORTS');
+  return true;
+};
 
 /**
  * Parse applied values (every schema key, defaults filled in by the host) into settings.
@@ -82,6 +93,7 @@ export const parseEngineSettings = (
     CONTENT_CONNECTION_BUDGET: integer('CONTENT_CONNECTION_BUDGET', 1),
     CONTENT_SEED_DURATION_SECONDS: integer('CONTENT_SEED_DURATION_SECONDS', 0),
     DISABLE_DISCOVERY: flag('DISABLE_DISCOVERY'),
+    TORRENTS_ALLOWED: transportsAllowed(values.MEDIA_LOAD_ALLOWED_TRANSPORTS, invalid),
     // On unless turned off: a value the host left out must not drop the padding.
     STORAGE_PAD_FILE_SIZES: flag('STORAGE_PAD_FILE_SIZES', true),
     STATIC_TRACKERS: (values.STATIC_TRACKERS ?? '')
