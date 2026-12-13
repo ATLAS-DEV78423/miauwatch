@@ -70,10 +70,17 @@ See the [feature guide](docs/features.md) for details and the [task list](ToDo.m
   <sub><b>Setup</b>: everything is configured from the browser</sub>
 </p>
 
+## Samsung TV
+
+Download [stable](https://github.com/maury91/miauwatch/releases/latest/download/miauwatch.wgt) or
+[rolling beta](https://github.com/maury91/miauwatch/releases/download/beta/miauwatch.wgt) and open
+`miauwatch.wgt` in [Apps2Samsung](https://apps2samsung.com/) using **Custom WGT/TPK**.
+The beta follows successful builds of `main`. Both versions use the same TV app ID, so installing
+one replaces the other. [See the installation guide](docs/setup/samsung-tv.md).
+
 ## Setup guides
 
 - [Watch from another device on your network](docs/setup/docker-setup.md#open-it-to-your-local-network)
-- [Install the Samsung TV app](docs/setup/samsung-tv.md)
 - [Deploy on a domain with HTTPS](docs/setup/docker-setup.md#https-with-a-domain)
 - [See the prebuilt Docker images for AMD64 and ARM64](docs/setup/docker-setup.md#prebuilt-images)
 - [Configure environment variables](docs/setup/environment-variables.md) or [set up FlareSolverr](docs/setup/flaresolverr.md)
