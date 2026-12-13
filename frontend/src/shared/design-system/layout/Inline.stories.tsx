@@ -60,7 +60,8 @@ export const Wrapping: Story = {
     await expect(tops.size).toBeGreaterThan(1);
     const [first, second] = items;
     const between = second.getBoundingClientRect().left - first.getBoundingClientRect().right;
-    await expect(between).toBe(8);
+    // Sub-pixel rounding: the xs gap is 8px, measured within half a pixel.
+    await expect(between).toBeCloseTo(8, 0);
   },
 };
 

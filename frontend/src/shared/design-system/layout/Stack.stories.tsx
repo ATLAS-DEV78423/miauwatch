@@ -72,7 +72,8 @@ export const Gaps: Story = {
     const row = within(canvasElement).getByLabelText('Gap md');
     const [first, second] = Array.from(row.children);
     const space = second.getBoundingClientRect().left - first.getBoundingClientRect().right;
-    await expect(space).toBe(16);
+    // Sub-pixel rounding: the md gap is 16px, measured within half a pixel.
+    await expect(space).toBeCloseTo(16, 0);
   },
 };
 
