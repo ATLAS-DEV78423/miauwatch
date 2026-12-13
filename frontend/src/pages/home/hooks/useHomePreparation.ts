@@ -5,6 +5,7 @@ import {
 import { nextPreloadSequence, PRELOAD_CLIENT_ID } from '@features/preload/lib/intent-client';
 import type {
   MediaDto,
+  PlayableRef,
   PreloadPreparationSnapshot,
   PreloadPreparationSource,
 } from '@miauwatch/backend';
@@ -90,11 +91,13 @@ export interface PreparationInputs {
  */
 export function useHomePreparation({
   sessionId,
+  episodeFocus,
   selectedMedia,
   view,
   subtitleLanguage,
 }: {
   sessionId: string | null;
+  episodeFocus?: Extract<PlayableRef, { kind: 'episode' }> | null;
   selectedMedia: MediaDto | null;
   view: HomeView;
   subtitleLanguage: string;
@@ -131,7 +134,7 @@ export function useHomePreparation({
   useEffect(() => {
     if (!sessionId || realtimeReady || focusedMediaId === undefined || !focusedKind) return;
     // Catalog updates can recreate card DTOs; only a focus change renews the lease early.
-    const focused = { kind: focusedKind, mediaId: focusedMediaId };
+    const focused = episodeFocus ?? { kind: focusedKind, mediaId: focusedMediaId };
     const publish = () => {
       if (document.visibilityState === 'hidden') return;
       const sequence = nextPreloadSequence();
@@ -151,6 +154,7 @@ export function useHomePreparation({
     const heartbeat = window.setInterval(publish, INTENT_HEARTBEAT_MS);
     return () => window.clearInterval(heartbeat);
   }, [
+    episodeFocus,
     focusedKind,
     focusedMediaId,
     publishIntent,

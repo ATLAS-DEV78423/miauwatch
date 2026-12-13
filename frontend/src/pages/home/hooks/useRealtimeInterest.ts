@@ -1,6 +1,6 @@
 import type { RealtimeMediaRef } from '@features/realtime/realtime.client';
 import { realtimeRuntimeActions } from '@features/realtime/realtime.middleware';
-import type { MediaDto } from '@miauwatch/backend';
+import type { MediaDto, PlayableRef } from '@miauwatch/backend';
 import type { AppDispatch } from '@store/store';
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react';
 import { useDispatch } from 'react-redux';
@@ -28,6 +28,7 @@ export function useRealtimeInterest({
   rowRefs,
   rowCount,
   activeCategory,
+  episodeFocus,
   selectedMedia,
   subtitleLanguage,
   view,
@@ -36,6 +37,7 @@ export function useRealtimeInterest({
   rowRefs: MutableRefObject<Map<number, CategoryRowHandle>>;
   rowCount: number;
   activeCategory: number;
+  episodeFocus?: Extract<PlayableRef, { kind: 'episode' }> | null;
   selectedMedia: MediaDto | null;
   subtitleLanguage: string;
   view: HomeView;
@@ -62,7 +64,7 @@ export function useRealtimeInterest({
       activeCategory,
       rowCount,
       rowWindows,
-      selectedMedia: toRealtimeMedia(selectedMedia),
+      selectedMedia: episodeFocus ?? toRealtimeMedia(selectedMedia),
       view,
     });
     const focus = { ...interest.focus, subtitleLanguage };
@@ -75,6 +77,7 @@ export function useRealtimeInterest({
   }, [
     activeCategory,
     dispatch,
+    episodeFocus,
     rowCount,
     rowRefs,
     selectedMedia,

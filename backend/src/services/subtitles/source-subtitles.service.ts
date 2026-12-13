@@ -157,6 +157,12 @@ interface RunOptions {
 }
 
 /** Text subtitle discovery/extraction through decrypted, verified torrent ranges. */
+/**
+ * How long a video's embedded tracks are kept: a torrent file never changes, and the next
+ * episode's are listed while the one before still plays, so they outlast a long episode.
+ */
+const EMBEDDED_TRACKS_CACHE_MS = 3 * 60 * 60_000;
+
 /** Wait before probing a video again after a failed probe. */
 const PROBE_RETRY_DELAY_MS = 3_000;
 
@@ -197,7 +203,7 @@ export class SourceSubtitlesService {
           if (this.probes.get(cacheKey)?.promise === promise) this.probes.delete(cacheKey);
           throw error;
         });
-        this.probes.set(cacheKey, { expires: Date.now() + 15 * 60_000, promise });
+        this.probes.set(cacheKey, { expires: Date.now() + EMBEDDED_TRACKS_CACHE_MS, promise });
         const cancelCache = () => {
           if (this.probes.get(cacheKey)?.promise === promise) this.probes.delete(cacheKey);
         };

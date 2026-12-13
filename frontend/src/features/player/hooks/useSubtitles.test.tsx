@@ -39,6 +39,7 @@ function renderSubtitles(
   options: {
     preferredLanguage?: string;
     autoEnable?: boolean;
+    showLanguage?: string | null;
     mediaElement?: HTMLVideoElement | null;
     playsInAvplay?: boolean;
   } = {}
@@ -190,6 +191,50 @@ describe('useSubtitles', () => {
     act(() => result.current.select(null));
     expect(result.current.selectedId).toBeNull();
     expect(readMediaSubtitles(storageKey)).toMatchObject({ selectedFileId: null, offset: 0 });
+  });
+
+  it('turns subtitles off as chosen for the show, over a track remembered for the episode', async () => {
+    saveMediaSubtitles(storageKey, { language: 'it', selectedFileId: 11, offset: 1.5 });
+    // As PlayerView passes a show choice of "off"
+    const { result } = renderSubtitles({ showLanguage: null, autoEnable: false });
+    await waitFor(() => expect(result.current.candidates).toEqual([candidate]));
+    expect(result.current.selectedId).toBeNull();
+    expect(result.current.offset).toBe(0);
+    // The episode's record stays until the viewer picks here.
+    expect(readMediaSubtitles(storageKey)).toMatchObject({ selectedFileId: 11 });
+  });
+
+  it('shows the language chosen for the show over another remembered for the episode', async () => {
+    saveMediaSubtitles(storageKey, { language: 'it', selectedFileId: 99, offset: 3 });
+    // The file's own Italian track comes back first, whatever language was asked for.
+    const english = { ...candidate, id: 'track-en', fileId: 12, language: 'eng' };
+    searchSubtitles.mockReturnValue({
+      unwrap: () =>
+        Promise.resolve({
+          configured: true,
+          available: true,
+          candidates: [embeddedCandidate, english],
+        }),
+    });
+    const { result } = renderSubtitles({
+      showLanguage: 'en',
+      preferredLanguage: 'en',
+      autoEnable: true,
+    });
+    await waitFor(() => expect(result.current.selectedId).toBe('track-en'));
+    expect(searchSubtitles.mock.calls[0]?.[0]).toMatchObject({ language: 'en' });
+    expect(result.current.offset).toBe(0);
+  });
+
+  it('restores the episode’s track and offset when they agree with the show’s choice', async () => {
+    saveMediaSubtitles(storageKey, { language: 'it', selectedFileId: 11, offset: 1.5 });
+    const { result } = renderSubtitles({
+      showLanguage: 'it',
+      preferredLanguage: 'it',
+      autoEnable: true,
+    });
+    await waitFor(() => expect(result.current.selectedId).toBe('track-1'));
+    expect(result.current.offset).toBe(1.5);
   });
 
   it('starts an auto-selected track that is not the remembered one at no offset', async () => {

@@ -7,7 +7,7 @@ export interface SubtitleSearchOptions {
   restoring?: boolean;
   /** Only tracks already at hand (embedded, the torrent's own); nothing is remembered. */
   localOnly?: boolean;
-  /** Turn the first track found on when nothing remembered is among them. */
+  /** Turn the first track found in the language on when nothing remembered is among them. */
   autoSelect?: boolean;
   /**
    * Remember the result as the title's subtitle choice; by default, unless `localOnly`. A track the

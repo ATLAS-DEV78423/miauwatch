@@ -2,6 +2,7 @@ import { useUpdateProviderMutation } from '@features/sources/api/sources.api';
 import type { ProviderView } from '@miauwatch/backend';
 import {
   Button,
+  Checkbox,
   FormSection,
   Message,
   PasswordField,
@@ -9,7 +10,7 @@ import {
   Switch,
   TextField,
 } from '@shared/design-system';
-import { useT } from '@shared/i18n';
+import { KNOWN_LANGUAGES, languageName, useT } from '@shared/i18n';
 import { useOptionalNavigation } from '@shared/navigation';
 import { useEffect, useState } from 'react';
 
@@ -97,7 +98,57 @@ export function ProviderSettingsForm({
           const value = values[setting.name];
           const placeholder = setting.default === undefined ? undefined : String(setting.default);
           let control;
-          if (setting.type === 'checkbox') {
+          if (setting.name === 'targetLanguages' && setting.type === 'text') {
+            const automatic =
+              placeholder && placeholder !== '*'
+                ? placeholder.split(',').map(languageName).join(', ')
+                : t('sources.anyLanguage');
+            const selected = value && value !== '*' ? String(value).split(',') : [];
+            const languages = [...new Set([...KNOWN_LANGUAGES, ...selected])];
+            control = (
+              <>
+                <Select
+                  id={id}
+                  navId={navId}
+                  fullWidth
+                  label={t('sources.targetLanguages')}
+                  items={[
+                    { value: '', label: t('sources.defaultOptionWith', { value: automatic }) },
+                    { value: '*', label: t('sources.anyLanguage') },
+                    ...(selected.length
+                      ? [{ value: 'custom', label: selected.map(languageName).join(', ') }]
+                      : languages.map(code => ({ value: code, label: languageName(code) }))),
+                  ]}
+                  value={selected.length ? 'custom' : String(value ?? '')}
+                  onChange={next => {
+                    if (next !== 'custom') setValue(setting.name, next);
+                  }}
+                />
+                {selected.length > 0 && (
+                  <div
+                    className={styles.languages}
+                    role="group"
+                    aria-label={t('sources.targetLanguages')}
+                  >
+                    {languages.map(code => (
+                      <Checkbox
+                        key={code}
+                        navId={navId + '-' + code}
+                        label={languageName(code)}
+                        checked={selected.includes(code)}
+                        onCheckedChange={checked => {
+                          const codes = checked
+                            ? [...selected, code]
+                            : selected.filter(item => item !== code);
+                          setValue(setting.name, codes.join(',') || '*');
+                        }}
+                      />
+                    ))}
+                  </div>
+                )}
+              </>
+            );
+          } else if (setting.type === 'checkbox') {
             control = (
               <Switch
                 id={id}

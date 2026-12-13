@@ -30,6 +30,43 @@ const focusedField = (label: string) =>
   screen.getByLabelText(label).closest('[data-focused]') !== null;
 
 describe('ProviderSettingsForm', () => {
+  it('saves several target languages together', async () => {
+    update.mockReturnValue({ unwrap: () => Promise.resolve() });
+    const source: ProviderView = {
+      ...provider,
+      settingsSchema: [
+        { name: 'targetLanguages', type: 'text', label: 'Target languages', default: 'it' },
+      ],
+      settings: { targetLanguages: 'es' },
+    };
+    render(<ProviderSettingsForm provider={source} onSaved={vi.fn()} />);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Italian' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    await waitFor(() =>
+      expect(update).toHaveBeenCalledWith({
+        id: provider.id,
+        settings: { targetLanguages: 'es,it' },
+      })
+    );
+  });
+
+  it('offers languages beyond the ones the player translates, keeping those chosen', async () => {
+    update.mockReturnValue({ unwrap: () => Promise.resolve() });
+    const source: ProviderView = {
+      ...provider,
+      settingsSchema: [{ name: 'targetLanguages', type: 'text', label: 'Target languages' }],
+      settings: { targetLanguages: 'es' },
+    };
+    render(<ProviderSettingsForm provider={source} onSaved={vi.fn()} />);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Dutch' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    await waitFor(() =>
+      expect(update).toHaveBeenCalledWith({
+        id: provider.id,
+        settings: { targetLanguages: 'es,nl' },
+      })
+    );
+  });
   it('edits credentials with the shared fields and saves them', async () => {
     update.mockReturnValue({ unwrap: () => Promise.resolve() });
     const onSaved = vi.fn();

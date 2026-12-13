@@ -55,6 +55,10 @@ export const createPlaybackSessionRequestSchema = z
     playable: playableRefSchema,
     preferences: playbackPreferencesSchema,
     deferDownload: z.boolean().optional(),
+    prebufferKey: z
+      .string()
+      .regex(/^[A-Za-z0-9_-]{43}$/)
+      .optional(),
     avoidSourceIds: z.array(z.number().int().positive()).max(50).optional(),
     sourceId: z.number().int().positive().optional(),
   })
@@ -74,6 +78,7 @@ export interface CreatePlaybackSessionRequest {
   playable: PlayableRef;
   preferences: z.infer<typeof playbackPreferencesSchema>;
   deferDownload?: boolean;
+  prebufferKey?: string;
   /** Sources this player already failed to play, so selection moves on to another one. */
   avoidSourceIds?: number[];
   /** The source the viewer chose (one in another language); played while it is a candidate. */
@@ -100,6 +105,7 @@ export interface CreatePlaybackSessionResponse {
   };
   preparation: {
     state: 'cold' | 'warm' | 'warming';
+    localStart?: 'complete' | 'opening';
     verifiedBytes: number;
     allocatedBytes: number;
   };

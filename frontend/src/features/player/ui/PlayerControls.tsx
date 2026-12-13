@@ -10,12 +10,14 @@ import type { SubtitleCandidateDto } from '@miauwatch/backend';
 import { brandLogoUrl } from '@shared/brand/logo/brandLogo';
 import { builtForTizen } from '@shared/config/constants';
 import {
+  Button,
   IconButton,
   IconButtonGroup,
   type IconButtonGroupItem,
   Inline,
   Message,
   PlaybackToolbar,
+  ProgressButton,
   SeekControl,
   Slider,
 } from '@shared/design-system';
@@ -59,6 +61,8 @@ const PLAYER_NAV = {
   header: 'player-header',
   video: 'player-video',
   prompts: 'player-prompts',
+  skipIntro: 'player-skip-intro',
+  next: 'player-next-episode',
   toolbar: 'player-toolbar',
   playPause: 'player-play-pause',
   subtitles: 'player-subtitles',
@@ -139,31 +143,64 @@ export function PlayerHeader({
   );
 }
 
-/**
- * Prompts over the video ("Skip intro", "Skip credits", the next episode): the player's own
- * actions, on the design system over media. `layout` places them: `intro` at the bottom end,
- * `group` centred. The first action is the main one.
- */
-export function PlayerPrompt({
-  label,
-  layout,
-  children,
-}: {
-  /** Names a group of actions ("Next episode"). */
-  label?: string;
-  layout: 'intro' | 'group';
-  children: ReactNode;
-}) {
+export function PlayerPrompt({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div
-      className={layout === 'intro' ? styles.skipIntro : styles.promptGroup}
-      role={label ? 'group' : undefined}
-      aria-label={label}
-    >
-      <Inline gap="sm" justify={layout === 'intro' ? 'end' : 'center'}>
+    <div className={styles.promptGroup} role="group" aria-label={label}>
+      <Inline gap="sm" justify="center">
         {children}
       </Inline>
     </div>
+  );
+}
+
+interface NextEpisodePromptProps {
+  remaining: number;
+  duration: number;
+  /** The countdown was stopped (this prompt or one before it): the button plays on Confirm only. */
+  cancelled?: boolean;
+  play: () => void;
+  stay: () => void;
+  cancel: () => void;
+}
+
+function NextEpisodePrompt({
+  remaining,
+  duration,
+  cancelled = false,
+  play,
+  stay,
+  cancel,
+}: NextEpisodePromptProps) {
+  const t = useT();
+  // Stopped before this prompt was drawn (the controls are drawn again when the player changes
+  // engine): a plain button. Stopped here, the ProgressButton stays, its countdown ended, so the
+  // focused element is not replaced.
+  const [countdownShown] = useState(!cancelled);
+  return (
+    <PlayerPrompt label={t('player.nextEpisode')}>
+      {countdownShown ? (
+        // Sample the CSS animation at the playhead. Only playback can advance or finish it.
+        <ProgressButton
+          navId={PLAYER_NAV.next}
+          duration={duration * 1000}
+          paused
+          initialProgress={1 - remaining / duration}
+          onAction={play}
+          onCountdownCancel={cancel}
+        >
+          {cancelled
+            ? t('player.nextEpisode')
+            : t('player.playNext', { seconds: Math.ceil(remaining) })}
+        </ProgressButton>
+      ) : (
+        <Button navId={PLAYER_NAV.next} onClick={play}>
+          {t('player.nextEpisode')}
+        </Button>
+      )}
+      <Button navId="player-stay" onClick={stay}>
+        {t('player.stay')}
+      </Button>
+    </PlayerPrompt>
   );
 }
 
@@ -224,6 +261,8 @@ export function PlayerControls({
   downloadedRanges,
   onControlsInsetChange,
   onHeaderInsetChange,
+  onSkipIntro,
+  nextPrompt,
   prompts,
   languageButtons,
   thumbnailSource,
@@ -279,8 +318,10 @@ export function PlayerControls({
   onControlsInsetChange?: (pixels: number) => void;
   /** Pixels the visible header (back button, logo) covers at the top, 0 while it is hidden. */
   onHeaderInsetChange?: (pixels: number) => void;
+  onSkipIntro?: () => void;
+  nextPrompt?: NextEpisodePromptProps | null;
   /**
-   * Prompts over the video (PlayerPrompt: "Skip intro", "Skip credits", next episode). A level of
+   * Prompts over the video (PlayerPrompt: "Skip credits", audio offer). A level of
    * their own between the video and the seek bar.
    */
   prompts?: ReactNode;
@@ -462,6 +503,14 @@ export function PlayerControls({
   };
 
   const shown = visible || paused;
+
+  // Only take focus on entry. Hiding the toolbar later preserves the viewer's selection.
+  const promptId = nextPrompt ? PLAYER_NAV.next : onSkipIntro ? PLAYER_NAV.skipIntro : null;
+  const previousPrompt = useRef<string | null>(null);
+  useEffect(() => {
+    if (promptId && previousPrompt.current !== promptId && !shown) navigation.focus(promptId);
+    previousPrompt.current = promptId;
+  }, [promptId, navigation, shown]);
 
   const seekBy = (delta: number) => {
     // A converted stream restarts asynchronously. Native media exposes its seek target immediately.
@@ -649,7 +698,10 @@ export function PlayerControls({
         else show();
         return;
       }
-      if (!controlsShown && (horizontal || vertical)) {
+      const activeId = navigation.getActiveId();
+      // Keep Left/Right within the visible next-episode choices even with the toolbar hidden.
+      const nextChoice = activeId === PLAYER_NAV.next || activeId === 'player-stay';
+      if (!controlsShown && (horizontal || vertical) && !(horizontal && nextChoice)) {
         event.preventDefault();
         show();
         setFocusPlayWhenShown(true);
@@ -657,13 +709,19 @@ export function PlayerControls({
         return;
       }
       // Play/pause sits beside the seek bar, which the remote doesn't stop on: Left/Right on it seek
-      const playFocused = navigation.getActiveId() === PLAYER_NAV.playPause;
+      const playFocused = activeId === PLAYER_NAV.playPause;
       if (horizontal && (videoFocused.current || playFocused)) {
         event.preventDefault();
         seekStep(action === 'left' ? -1 : 1);
         return;
       }
-      if (!controlsShown && action === 'confirm' && !videoFocused.current) {
+      if (
+        !controlsShown &&
+        action === 'confirm' &&
+        !videoFocused.current &&
+        !nextChoice &&
+        activeId !== PLAYER_NAV.skipIntro
+      ) {
         // A hidden control keeps focus; the first press only shows it, it doesn't act on it
         event.preventDefault();
         show();
@@ -774,7 +832,17 @@ export function PlayerControls({
       />
       <SurfaceContextProvider value="overMedia">
         <FocusGroup id={PLAYER_NAV.prompts} layout="horizontal">
-          <div ref={promptsRef}>{prompts}</div>
+          <div ref={promptsRef}>
+            {onSkipIntro && (
+              <div className={styles.skipIntro}>
+                <Button navId={PLAYER_NAV.skipIntro} onClick={onSkipIntro}>
+                  {t('player.skipIntro')}
+                </Button>
+              </div>
+            )}
+            {nextPrompt && <NextEpisodePrompt {...nextPrompt} />}
+            {prompts}
+          </div>
         </FocusGroup>
       </SurfaceContextProvider>
       <div ref={controls} className={styles.controls}>

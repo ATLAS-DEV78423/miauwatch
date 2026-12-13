@@ -68,6 +68,8 @@ export const sources: Translation<typeof english> = {
   'sources.saveFailed': 'Non è stato possibile salvare le impostazioni.',
   'sources.settingsTitle': 'Impostazioni di {name}',
   'sources.saveSettings': 'Salva impostazioni',
+  'sources.targetLanguages': 'Lingue di destinazione',
+  'sources.anyLanguage': 'Qualsiasi lingua',
   'sources.defaultOption': 'Predefinito',
   'sources.defaultOptionWith': 'Predefinito ({value})',
   'sources.show': 'Mostra {label}',

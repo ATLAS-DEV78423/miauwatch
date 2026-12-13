@@ -57,6 +57,10 @@ export interface SourceSearchRequest {
    * ignored.
    */
   preferProviders?: string[];
+  /** Audio preference for ranking only. Unlike language it does not change the queries. */
+  audioLanguage?: string;
+  /** Leading preferred providers with evidence from this show, ahead of language defaults. */
+  showPreferenceCount?: number;
 }
 export type MatchedBy = 'imdb' | 'tmdb' | 'tvdb' | 'anidb' | 'anilist' | 'kitsu' | 'title';
 export type Accuracy = 'high' | 'medium' | 'low';
@@ -252,7 +256,7 @@ export interface CardigannCatalog {
   sync: CardigannSyncStatus;
 }
 
-export const sources = contract('sources', '1.6', {
+export const sources = contract('sources', '1.7', {
   search: stream<SourceSearchRequest, SourceSearchItem, 'vpn_required'>(),
   /** Bytes of the .torrent (base64), or null. Tries fileRef → itorrents → torrage. */
   torrentFile: call<{ hash: string; fileRef?: string }, string | null, 'vpn_required'>(),

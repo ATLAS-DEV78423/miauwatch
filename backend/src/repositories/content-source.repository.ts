@@ -160,6 +160,9 @@ export class ContentSourceRepository {
         .into(ContentSource)
         .values(source)
         .orIgnore()
+        // SQLite gives a skipped insert no row id, which TypeORM can't map back to the entity
+        // (it throws on a fresh connection); the row is read by hash below.
+        .updateEntity(false)
         .execute()
     );
     // Read, score and write in one transaction so a concurrent stats update can't interleave
@@ -226,6 +229,8 @@ export class ContentSourceRepository {
         .into(MovieSource)
         .values({ movieId, sourceId, videoFilePath: null })
         .orIgnore()
+        // A skipped insert has no row id for TypeORM to map back.
+        .updateEntity(false)
         .execute()
     );
   }

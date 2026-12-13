@@ -74,6 +74,9 @@ export interface ProviderPage {
   hasMore: boolean;
 }
 export interface Provider {
+  /** A website locale can suggest a match but says nothing about missing audio. */
+  readonly languageHint?: string;
+  readonly targetLanguages?: readonly string[];
   readonly id: string;
   readonly name: string;
   readonly kind: 'cardigann' | 'torznab' | 'stremio' | 'http';

@@ -60,6 +60,9 @@ export class CardigannProvider implements Provider {
   readonly settingsSchema: ProviderSetting[];
   readonly hosts: string[];
   readonly description?: string;
+  get language() {
+    return this.definition.language;
+  }
   private readonly state = { link: 0 };
   private readonly categories: { movie: string[]; tv: string[]; anime: string[] };
   private readonly paged: boolean;

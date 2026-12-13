@@ -612,3 +612,22 @@ it('asks an addon accepting Kitsu ids by Kitsu entry, numbering results as reque
     await imdbOnly.search({ kind: 'tv', kitsuId: 8627, idEp: 1, season: 0, ep: 6 }, ctx(client))
   ).toEqual({ results: [], hasMore: false });
 });
+
+it('suggests languages from the installed manifest and retains the default across overrides', async () => {
+  const { client, ready } = service(url =>
+    json({
+      ...TORRENT_ADDON,
+      id: url.host === 'italian.example' ? 'community.ilcorsaroviola.ita' : 'com.keopps.peerflix',
+    })
+  );
+  await ready();
+  const italian = await client.addStremioProvider({ url: 'https://italian.example/manifest.json' });
+  expect(italian.settingsSchema.find(s => s.name === 'targetLanguages')?.default).toBe('it');
+  const changed = await client.updateProvider({
+    id: italian.id,
+    settings: { targetLanguages: '*' },
+  });
+  expect(changed.settingsSchema.find(s => s.name === 'targetLanguages')?.default).toBe('it');
+  const multi = await client.addStremioProvider({ url: 'https://multi.example/manifest.json' });
+  expect(multi.settingsSchema.find(s => s.name === 'targetLanguages')?.default).toBe('es,en');
+});

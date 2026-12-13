@@ -75,6 +75,14 @@ describe('preferredAudioLanguage', () => {
 });
 
 describe('withTrackLanguages', () => {
+  it('leaves a track tagged with a language it cannot read as it is', () => {
+    const named = [
+      { index: 0, language: 'chinese' },
+      { index: 1, language: 'eng' },
+    ];
+    expect(withTrackLanguages(named, 'ja')).toEqual(named);
+  });
+
   it('reads the only untagged track as the original language', () => {
     expect(
       withTrackLanguages(

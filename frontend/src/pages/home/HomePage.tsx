@@ -5,10 +5,14 @@ import { useTraktPrompt } from '@features/integrations/hooks/useTraktPrompt';
 import { TraktModal } from '@features/integrations/ui/TraktModal';
 import type { NotificationItem } from '@features/notifications/api/notifications.api';
 import { notificationPlayable } from '@features/notifications/lib/notification-copy';
+import { storedLanguageChoice } from '@features/player/lib/language-choice';
+import { preferredAudioLanguage } from '@features/player/lib/language-options';
 import { getPlayerTitle } from '@features/player/lib/playback-copy';
 import { subtitleLanguageForMedia } from '@features/player/lib/subtitle-language';
 import { PlayerView } from '@features/player/ui/PlayerView';
-import type { MediaDto } from '@miauwatch/backend';
+import { TvPrebuffer } from '@features/player/ui/TvPrebuffer';
+import { languagePreferencesOf, titleLanguages } from '@features/profiles/lib/language-preferences';
+import type { MediaDto, PlayableRef } from '@miauwatch/backend';
 import { ErrorNotice } from '@shared/components';
 import { builtForTizen, glRowsEnabled, glTuningOverride } from '@shared/config/constants';
 import { getTvGlTextureBudget } from '@shared/config/tv-profile';
@@ -235,7 +239,20 @@ const HomeContent: FC<HomePageProps> = ({ route, interactive = true, onHydrated 
     [store]
   );
   const rowRefs = useRef(new Map<number, CategoryRowHandle>());
+  const [detailsEpisode, setDetailsEpisode] = useState<Extract<
+    PlayableRef,
+    { kind: 'episode' }
+  > | null>(null);
+  const episodeFocus =
+    view === 'details' &&
+    selectedMedia?._type === 'tvshow' &&
+    detailsEpisode?.showMediaId === selectedMedia.mediaId
+      ? detailsEpisode
+      : view === 'player' && playable?.kind === 'episode'
+        ? playable
+        : null;
   const publishInterestAfterScroll = useRealtimeInterest({
+    episodeFocus,
     sessionId,
     rowRefs,
     rowCount: displayCategories.length,
@@ -256,6 +273,7 @@ const HomeContent: FC<HomePageProps> = ({ route, interactive = true, onHydrated 
   });
 
   const preparationInputs = useHomePreparation({
+    episodeFocus,
     sessionId,
     selectedMedia,
     view,
@@ -623,8 +641,30 @@ const HomeContent: FC<HomePageProps> = ({ route, interactive = true, onHydrated 
     );
   }
 
+  const detailTarget: PlayableRef | null =
+    view === 'details' && selectedMedia?._type === 'movie'
+      ? { kind: 'movie', mediaId: selectedMedia.mediaId }
+      : episodeFocus;
   return (
     <main ref={navigation.attachPage} className={styles.page} tabIndex={-1}>
+      {builtForTizen &&
+        window.webapis?.avplaystore &&
+        view === 'details' &&
+        sessionId &&
+        titleLanguage &&
+        detailTarget && (
+          <TvPrebuffer
+            session={sessionId}
+            playable={detailTarget}
+            audioLanguage={
+              storedLanguageChoice(progressEntries, detailTarget).audioLanguage ??
+              preferredAudioLanguage(
+                titleLanguages(languagePreferencesOf(currentUser), titleLanguage.anime),
+                titleLanguage.originalLanguage
+              )
+            }
+          />
+        )}
       <FocusPrefetch
         focused={selectedMedia}
         sessionId={sessionId}
@@ -649,6 +689,7 @@ const HomeContent: FC<HomePageProps> = ({ route, interactive = true, onHydrated 
             media={selectedMedia}
             onBack={navigation.returnToBrowse}
             onWatch={navigation.openPlayer}
+            onEpisodeFocus={setDetailsEpisode}
             preparationInputs={preparationInputs}
           />
         ) : view === 'details' ? (

@@ -152,6 +152,26 @@ describe('ContentSourceRepository', () => {
     expect(await repository.isLinkedToMovie(other.id, forFirst.id)).toBe(false);
   });
 
+  it('stores sources already known as the first writes after a restart', async () => {
+    const { database, factory } = await setupTest();
+    const movie = await factory.createTestMovie();
+    const [stored] = await database
+      .getContentSourceRepository()
+      .upsertForMovie(movie.id, [sourceInput()]);
+
+    // On a fresh connection SQLite reports no row id for a skipped insert, which TypeORM
+    // couldn't map back to an entity: a search finding a known source failed after startup.
+    await database.close();
+    const reopened = await dbHelper.setupTestDatabase();
+    const repository = reopened.getContentSourceRepository();
+    const [again] = await repository.upsertForMovie(movie.id, [sourceInput()]);
+
+    expect(again.id).toBe(stored.id);
+    expect(await repository.isLinkedToMovie(movie.id, stored.id)).toBe(true);
+    expect(await reopened.getRepository(ContentSource).count()).toBe(1);
+    expect(await reopened.getRepository(MovieSource).count()).toBe(1);
+  });
+
   it('queues a shared source for metadata once and skips sources without movies', async () => {
     const { repository, factory } = await setupTest();
     const first = await factory.createTestMovie();

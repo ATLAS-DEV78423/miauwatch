@@ -136,6 +136,8 @@ export interface StorageInventory {
  */
 export class StorageService extends (EventEmitter as new () => TypedEmitter<{
   delete: (storage: Storage) => void;
+  /** Files of a source just recorded complete (downloaded and verified). */
+  filesComplete: (sourceId: number, paths: string[]) => void;
 }>) {
   private readonly storageRepository: StorageRepository;
   private readonly storageFiles: StorageFileRepository;
@@ -510,7 +512,9 @@ export class StorageService extends (EventEmitter as new () => TypedEmitter<{
 
   async markFilesComplete(sourceId: number, paths: string[]): Promise<void> {
     const storage = await this.storageRepository.findBySourceId(sourceId);
-    if (storage) await this.storageFiles.markFilesComplete(storage.id, paths);
+    if (!storage) return;
+    await this.storageFiles.markFilesComplete(storage.id, paths);
+    if (paths.length) this.emit('filesComplete', sourceId, paths);
   }
 
   /**

@@ -9,6 +9,10 @@ const entry = z
     name: z.string().trim().min(1).max(100),
     version: z.string().min(1).max(50),
     kind: z.enum(['cardigann', 'torznab', 'stremio', 'http']),
+    targetLanguages: z
+      .array(z.string().regex(/^[a-z]{2,3}$/))
+      .max(100)
+      .optional(),
     cardigann: z.string().optional(), // Definition id within its source
     source: z.string().trim().min(1).max(300).default(PROWLARR_SOURCE_KEY),
     baseUrl: z.string().url().optional(), // torznab/http; the manifest.json URL for stremio

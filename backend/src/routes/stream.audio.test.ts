@@ -17,9 +17,11 @@ const setupTest = () => {
     expiresAt: new Date(Date.now() + 60_000),
   };
   const playbackSessionService = {
+    prebufferTarget: jest.fn(),
     verify: jest.fn().mockResolvedValue(grant),
     reportStreamStage: jest.fn(),
     noteStreamRequested: jest.fn(),
+    noteStreamFile: jest.fn(),
   };
   const streamService = {
     getSourceById: jest.fn(),
@@ -31,7 +33,7 @@ const setupTest = () => {
       .fn()
       .mockResolvedValue(new Response('fixture', { headers: { 'Content-Type': 'video/mp4' } })),
   };
-  const tvRemuxService = { requestWhenDownloaded: jest.fn() };
+  const tvRemuxService = { requestAhead: jest.fn() };
   const seekThumbnailService = {
     thumbnail: jest.fn().mockResolvedValue(new Uint8Array([0xff, 0xd8])),
   };
@@ -57,6 +59,32 @@ const setupTest = () => {
   };
 };
 
+describe('TV prebuffer', () => {
+  it('reads the verified file speculatively until a playback grant takes over', async () => {
+    const { app, mediaLoadClient, playbackSessionService, source, grant } = setupTest();
+    playbackSessionService.prebufferTarget.mockReturnValueOnce({
+      ...grant,
+      filePath: source.filePath,
+    });
+    mediaLoadClient.streamFile.mockImplementation(
+      async () => new Response('data', { status: 206 })
+    );
+    const headers = { range: 'bytes=0-3' };
+    expect((await app.request('/' + token, { headers })).status).toBe(206);
+    expect(mediaLoadClient.streamFile).toHaveBeenLastCalledWith(source, headers.range, true);
+    expect(playbackSessionService.noteStreamRequested).not.toHaveBeenCalled();
+    expect((await app.request('/' + token, { headers })).status).toBe(206);
+    expect(mediaLoadClient.streamFile).toHaveBeenLastCalledWith(source, headers.range);
+    expect(playbackSessionService.noteStreamRequested).toHaveBeenCalledWith(token);
+  });
+  it('rejects a changed file before reading any bytes', async () => {
+    const { app, mediaLoadClient, playbackSessionService, grant } = setupTest();
+    playbackSessionService.prebufferTarget.mockReturnValue({ ...grant, filePath: 'different.mkv' });
+    expect((await app.request('/' + token)).status).toBe(403);
+    expect(mediaLoadClient.streamFile).not.toHaveBeenCalled();
+  });
+});
+
 describe('direct streaming errors', () => {
   it.each([
     ['source_file_unavailable', 404],
@@ -80,45 +108,6 @@ describe('direct streaming errors', () => {
     expect(response.status).toBe(401);
     expect(streamService.resolvePlaybackTarget).not.toHaveBeenCalled();
     expect(mediaLoadClient.streamFile).not.toHaveBeenCalled();
-  });
-});
-
-describe('next-episode prefetch', () => {
-  const setupPrefetch = () => {
-    const { playbackSessionService, streamService } = setupTest();
-    const nextEpisodePrefetchService = { start: jest.fn() };
-    const app = createStreamRoutes({
-      rateLimitGuard: noRateLimit,
-      playbackSessionService,
-      streamService,
-      nextEpisodePrefetchService,
-    } as never).onError(handleError);
-    return { app, playbackSessionService, nextEpisodePrefetchService };
-  };
-
-  it('starts the server-side prefetch and answers at once', async () => {
-    const { app, playbackSessionService, nextEpisodePrefetchService } = setupPrefetch();
-    const grant = {
-      sourceId: 9,
-      userId: 'viewer',
-      playableKind: 'episode',
-      playableKey: 'e:1:1:2',
-    };
-    playbackSessionService.verify.mockResolvedValue(grant);
-
-    const response = await app.request(`/${token}/prefetch?remux=true`, { method: 'POST' });
-
-    expect(response.status).toBe(202);
-    expect(nextEpisodePrefetchService.start).toHaveBeenCalledWith(grant, token, { remux: true });
-  });
-
-  it('prefetches only episodes, for a valid streaming key', async () => {
-    const { app, playbackSessionService, nextEpisodePrefetchService } = setupPrefetch();
-    playbackSessionService.verify.mockResolvedValueOnce({ playableKind: 'movie' });
-    expect((await app.request(`/${token}/prefetch`, { method: 'POST' })).status).toBe(404);
-    playbackSessionService.verify.mockResolvedValueOnce(null);
-    expect((await app.request(`/${token}/prefetch`, { method: 'POST' })).status).toBe(401);
-    expect(nextEpisodePrefetchService.start).not.toHaveBeenCalled();
   });
 });
 

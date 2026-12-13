@@ -50,6 +50,32 @@ describe('useRealtimeInterest', () => {
     return { ...hook, props, window };
   };
 
+  it('keeps focus on the actual episode during the details to player transition', () => {
+    const { props } = setup();
+    const episodeFocus = {
+      kind: 'episode' as const,
+      showMediaId: 9,
+      seasonNumber: 1,
+      episodeNumber: 5,
+    };
+    const { rerender } = renderHook(
+      (view: 'details' | 'player') =>
+        useRealtimeInterest({
+          ...props,
+          selectedMedia: { _type: 'tvshow', mediaId: 9 } as MediaDto,
+          view,
+          episodeFocus,
+        }),
+      { initialProps: 'details' as 'details' | 'player' }
+    );
+    rerender('player');
+    expect(
+      published('focus')
+        .slice(-2)
+        .map(action => action.payload.media)
+    ).toEqual([episodeFocus, episodeFocus]);
+  });
+
   it('publishes on mount and again only when the interest changes', () => {
     const { rerender, props } = setup();
     expect(published('focus')).toHaveLength(1);

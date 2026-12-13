@@ -7,8 +7,15 @@ import type {
 
 import type { ProviderRow, Store } from '../db/store';
 import type { HttpClient } from '../http/http-client';
+import { languageCodes } from '../util/language';
 import type { DefinitionIndex, IndexRow } from './cardigann/definition-index';
-import { addonGuard, normalizeManifestUrl, parseManifest, unusableReason } from './stremio/stremio';
+import {
+  addonGuard,
+  normalizeManifestUrl,
+  parseManifest,
+  StremioProvider,
+  unusableReason,
+} from './stremio/stremio';
 import { MASK, type Registry } from './registry';
 
 export class AdminError extends Error {
@@ -141,6 +148,16 @@ export class ProviderAdmin {
         if (!setting) throw new AdminError('bad_request', `Unknown setting ${name}`);
         if (typeof value !== 'string' && typeof value !== 'boolean')
           throw new AdminError('bad_request', `Invalid value for ${name}`);
+        if (name === 'targetLanguages' && value !== '') {
+          if (
+            typeof value !== 'string' ||
+            (value !== '*' && !/^[a-z]{2,3}(,[a-z]{2,3}){0,99}$/.test(value))
+          )
+            throw new AdminError('bad_request', 'Invalid target languages');
+          // As the codes preferences use: `eng` is saved as `en`, which the planner matches
+          settings[name] = value === '*' ? value : languageCodes(value.split(',')).join(',');
+          continue;
+        }
         if (setting.type === 'password' && value === MASK) {
           if (saved === null)
             throw new AdminError('bad_request', 'Unreadable credentials must be replaced');
@@ -431,6 +448,8 @@ export class ProviderAdmin {
       priority: this.nextPriority(),
     });
     this.store.setSettings(id, { manifestUrl: url.href });
+    const instance = this.registry.instance(this.store.provider(id)!);
+    if (instance instanceof StremioProvider) instance.rememberManifest(manifest);
     this.changed();
     return this.view(this.store.provider(id)!);
   }

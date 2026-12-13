@@ -153,8 +153,7 @@ describe('remuxPlayable', () => {
 
 describe('TvRemuxService', () => {
   const target = { source: { id: 4 }, filePath: 'S01E02.mkv', matchKind: 'single' } as never;
-  const setupTest = (options: { complete?: boolean[]; probe?: ProbeResult | null } = {}) => {
-    const complete = [...(options.complete ?? [true])];
+  const setupTest = (options: { probe?: ProbeResult | null } = {}) => {
     const mediaLoad = {
       requestRemux: jest.fn(
         async (_target: unknown, plan: { durationSeconds: number }, priority: string) => ({
@@ -164,7 +163,6 @@ describe('TvRemuxService', () => {
         })
       ),
       getRemuxStatus: jest.fn(async () => null),
-      isFileComplete: jest.fn(async () => complete.shift() ?? true),
       onRemuxChanged: jest.fn(() => () => undefined),
     };
     const audio = {
@@ -192,23 +190,42 @@ describe('TvRemuxService', () => {
     expect(await service.request(target, 'watching')).toBeNull();
   });
 
-  it('remuxes a prefetched episode once it is downloaded', async () => {
+  it('queues a prefetched episode’s remux at once, while it still downloads', async () => {
     jest.useFakeTimers();
     try {
-      const { service, mediaLoad, audio } = setupTest({ complete: [false, false, true] });
-      service.requestWhenDownloaded(target);
-      service.requestWhenDownloaded(target);
+      const { service, mediaLoad, audio } = setupTest();
+      service.requestAhead(target);
+      service.requestAhead(target);
       await jest.advanceTimersByTimeAsync(0);
-      expect(mediaLoad.isFileComplete).toHaveBeenCalledTimes(1);
-      await jest.advanceTimersByTimeAsync(120_000);
+      expect(audio.probeFile).toHaveBeenCalledTimes(1);
       expect(audio.probeFile).toHaveBeenCalledWith(target);
-      expect(mediaLoad.requestRemux).toHaveBeenCalledWith(target, expect.anything(), 'next');
+      expect(mediaLoad.requestRemux.mock.calls).toEqual([[target, expect.anything(), 'next']]);
       await jest.advanceTimersByTimeAsync(600_000);
-      expect(mediaLoad.isFileComplete).toHaveBeenCalledTimes(3);
+      expect(mediaLoad.requestRemux).toHaveBeenCalledTimes(1);
       service.close();
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it('makes a call joining a prefetch remux under way wait for its first request', async () => {
+    const { service, mediaLoad } = setupTest();
+    let answer!: () => void;
+    const answered = new Promise<void>(resolve => (answer = resolve));
+    mediaLoad.requestRemux.mockImplementationOnce(async (_target, plan, priority) => {
+      await answered;
+      return { state: 'queued', priority, durationSeconds: plan.durationSeconds };
+    });
+    let joinedDone = false;
+    const first = service.requestAhead(target);
+    const joined = service.requestAhead(target).then(() => (joinedDone = true));
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    expect(mediaLoad.requestRemux).toHaveBeenCalledTimes(1);
+    expect(joinedDone).toBe(false);
+    answer();
+    await Promise.all([first, joined]);
+    expect(joinedDone).toBe(true);
+    service.close();
   });
 
   it('asks again later for a prefetched episode whose remux request failed', async () => {
@@ -216,7 +233,7 @@ describe('TvRemuxService', () => {
     try {
       const { service, mediaLoad } = setupTest();
       mediaLoad.requestRemux.mockRejectedValueOnce(new Error('media-load restarting'));
-      service.requestWhenDownloaded(target);
+      service.requestAhead(target);
       await jest.advanceTimersByTimeAsync(0);
       expect(mediaLoad.requestRemux).toHaveBeenCalledTimes(1);
       await jest.advanceTimersByTimeAsync(60_000);
@@ -234,7 +251,7 @@ describe('TvRemuxService', () => {
     try {
       const { service, mediaLoad } = setupTest();
       mediaLoad.requestRemux.mockRejectedValue(new Error('media-load unavailable'));
-      service.requestWhenDownloaded(target);
+      service.requestAhead(target);
       await jest.advanceTimersByTimeAsync(4 * 60 * 60_000);
       expect(mediaLoad.requestRemux).toHaveBeenCalledTimes(180);
       service.close();

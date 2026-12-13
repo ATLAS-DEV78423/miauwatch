@@ -40,6 +40,17 @@ export class Progress {
   @Column({ length: 16 })
   state: 'completed' | 'paused' | 'playing';
 
+  /** The audio language the viewer chose (ISO 639-1); null while none was chosen. */
+  @Column({ type: 'varchar', length: 8, nullable: true })
+  audioLanguage: string | null;
+
+  /**
+   * The subtitle language the viewer chose (ISO 639-1), `off` for subtitles turned off; null
+   * while none was chosen.
+   */
+  @Column({ type: 'varchar', length: 8, nullable: true })
+  subtitleLanguage: string | null;
+
   @CreateDateColumn()
   createdAt: Date;
 

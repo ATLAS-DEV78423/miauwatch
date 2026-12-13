@@ -90,6 +90,23 @@ describe('ProgressService', () => {
     expect(repository.upsert).toHaveBeenCalledWith('user-1', update);
   });
 
+  it('tells its listeners of each saved update, whatever one of them does', async () => {
+    const { service } = setupTest(false);
+    const failing = jest.fn(() => {
+      throw new Error('listener bug');
+    });
+    const heard = jest.fn();
+    service.onUpdate(failing);
+    const stop = service.onUpdate(heard);
+
+    await expect(service.update('user-1', update)).resolves.toBeUndefined();
+    expect(heard).toHaveBeenCalledWith('user-1', update);
+
+    stop();
+    await service.update('user-1', update);
+    expect(heard).toHaveBeenCalledTimes(1);
+  });
+
   it('propagates a failed local save without exporting', async () => {
     const { service, repository, listClient } = setupTest();
     const error = new Error('database unavailable');
@@ -147,6 +164,49 @@ describe('ProgressService', () => {
     await expect(service.findByUser('user-1')).resolves.toEqual([remote]);
     expect(repository.upsert).not.toHaveBeenCalled();
     expect(listClient.syncPlayback).not.toHaveBeenCalled();
+  });
+
+  it('lists the languages chosen with an entry, subtitles turned off as null', async () => {
+    const { service, repository } = setupTest(false);
+    const updatedAt = new Date('2026-10-04T10:00:00Z');
+    const row = { positionSeconds: 30, durationSeconds: 100, state: 'paused', updatedAt };
+    repository.findByUser.mockResolvedValue([
+      {
+        ...row,
+        playableKind: 'movie',
+        playableKey: 'm:123',
+        audioLanguage: 'en',
+        subtitleLanguage: 'off',
+      },
+      {
+        ...row,
+        playableKind: 'movie',
+        playableKey: 'm:124',
+        audioLanguage: null,
+        subtitleLanguage: 'it',
+      },
+      {
+        ...row,
+        playableKind: 'movie',
+        playableKey: 'm:125',
+        audioLanguage: null,
+        subtitleLanguage: null,
+      },
+    ] as Progress[]);
+    const [chosen, subtitled, none] = await service.findByUser('user-1');
+    expect(chosen).toMatchObject({ audioLanguage: 'en', subtitleLanguage: null });
+    expect(subtitled).not.toHaveProperty('audioLanguage');
+    expect(subtitled).toMatchObject({ subtitleLanguage: 'it' });
+    expect(none).not.toHaveProperty('audioLanguage');
+    expect(none).not.toHaveProperty('subtitleLanguage');
+  });
+
+  it('keeps the chosen languages away from the list service', async () => {
+    const { service, repository, listClient } = setupTest();
+    const chosen = { ...update, audioLanguage: 'en', subtitleLanguage: 'it' };
+    await service.update('user-1', chosen);
+    expect(repository.upsert).toHaveBeenCalledWith('user-1', chosen);
+    expect(listClient.syncPlayback).toHaveBeenCalledWith('user-1', update);
   });
 
   it('propagates repository read failures', async () => {

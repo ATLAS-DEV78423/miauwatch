@@ -89,6 +89,7 @@ import ThumbUpOutlineIcon from '~icons/mdi/thumb-up-outline';
 interface MediaDetailsProps {
   media: MediaDto;
   onWatch: (playable: PlayableRef) => void;
+  onEpisodeFocus?: (episode: Extract<PlayableRef, { kind: 'episode' }> | null) => void;
   onBack: () => void;
   preparation?: PreloadPreparationSnapshot | null;
 }
@@ -175,7 +176,13 @@ export function MediaDetails(props: MediaDetailsProps) {
   );
 }
 
-function DetailsScreen({ media, onBack, onWatch, preparation = null }: MediaDetailsProps) {
+function DetailsScreen({
+  media,
+  onBack,
+  onWatch,
+  onEpisodeFocus,
+  preparation = null,
+}: MediaDetailsProps) {
   const t = useT();
   const dispatch = useDispatch();
   const [ensureBackdropFocus] = useEnsureBackdropFocusMutation();
@@ -475,6 +482,34 @@ function DetailsScreen({ media, onBack, onWatch, preparation = null }: MediaDeta
   // The focused episode is remembered for coming back from the player, highlights its season,
   // and near the end of the loaded ones loads the next season
   const focusedEpisode = parseEpisodeNavId(useActiveIdWithin(EPISODES_GROUP));
+  const season = activeSeasonNumber ?? initialSeason;
+  const opening = season === undefined ? undefined : loadedSeasons[season];
+  const candidate = focusedEpisode ?? selectedEpisode;
+  const warmSeason = candidate?.seasonNumber ?? season;
+  const warmEpisode =
+    candidate?.episodeNumber ??
+    (opening && !progress.isLoading ? targetEpisodeForSeason(opening)?.episodeNumber : undefined);
+  useEffect(() => {
+    if (
+      !onEpisodeFocus ||
+      media._type !== 'tvshow' ||
+      warmSeason === undefined ||
+      warmEpisode === undefined
+    )
+      return;
+    const timer = window.setTimeout(
+      () =>
+        onEpisodeFocus({
+          kind: 'episode',
+          showMediaId: media.mediaId,
+          seasonNumber: warmSeason,
+          episodeNumber: warmEpisode,
+        }),
+      300
+    );
+    return () => window.clearTimeout(timer);
+  }, [media._type, media.mediaId, warmSeason, warmEpisode, onEpisodeFocus]);
+  useEffect(() => () => onEpisodeFocus?.(null), [onEpisodeFocus, media.mediaId]);
   const focusedSeasonNumber = focusedEpisode?.seasonNumber;
   const focusedEpisodeNumber = focusedEpisode?.episodeNumber;
   useEffect(() => {

@@ -113,14 +113,14 @@ export const notice = style({
   padding: `0 ${space.xl} ${space.sm}`,
 });
 
-/** "Skip intro": bottom end, above the controls. */
+/** "Skip intro": aligned with the toolbar’s primary control. */
 export const skipIntro = style({
   position: 'absolute',
-  right: tvSafeArea.x,
+  left: space.xl,
   bottom: '16vh',
   zIndex: 1,
   selectors: {
-    '[dir="rtl"] &': { right: 'auto', left: tvSafeArea.x },
+    '[dir="rtl"] &': { left: 'auto', right: space.xl },
   },
 });
 

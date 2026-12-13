@@ -13,6 +13,18 @@ import type {
   RawResult,
 } from '../types';
 
+const ADDON_LANGUAGES = new Map([
+  ['community.ilcorsaroviola.ita', ['it']],
+  ['com.keopps.peerflix', ['es', 'en']],
+]);
+const LANGUAGE_HINTS = [
+  { code: 'it', suffix: 'ita', content: /\bitalian (?:torrents|streams|movies|content)\b/i },
+  { code: 'fr', suffix: 'fra', content: /\bfrench (?:torrents|streams|movies|content)\b/i },
+  { code: 'es', suffix: 'spa', content: /\bspanish (?:torrents|streams|movies|content)\b/i },
+  { code: 'de', suffix: 'deu', content: /\bgerman (?:torrents|streams|movies|content)\b/i },
+  { code: 'en', suffix: 'eng', content: /\benglish (?:torrents|streams|movies|content)\b/i },
+];
+
 const MANIFEST_TTL_MS = 24 * 3600_000;
 const FAILED_MANIFEST_TTL_MS = 5 * 60_000;
 const MAX_MANIFEST_BYTES = 256 * 1024;
@@ -293,6 +305,24 @@ export class StremioProvider implements Provider {
     return addonGuard(this.url, this.trustedHosts());
   }
 
+  rememberManifest(manifest: StremioManifest) {
+    this.state.manifest = manifest;
+    this.state.until = this.now() + MANIFEST_TTL_MS;
+  }
+
+  languages(): string[] {
+    const manifest = this.state.manifest;
+    if (!manifest) return [];
+    const id = manifest.id.toLowerCase();
+    const known = ADDON_LANGUAGES.get(id);
+    if (known) return known;
+    const suffix = LANGUAGE_HINTS.find(hint => id.endsWith('.' + hint.suffix));
+    if (suffix) return [suffix.code];
+    return LANGUAGE_HINTS.filter(hint => hint.content.test(manifest.description ?? '')).map(
+      hint => hint.code
+    );
+  }
+
   get caps(): ProviderCaps {
     return this.state.manifest ? capsOf(this.state.manifest) : DEFAULT_CAPS;
   }
@@ -317,8 +347,7 @@ export class StremioProvider implements Provider {
   async prepare(ctx: { signal: AbortSignal; http: HttpClient }): Promise<void> {
     if (this.state.until > this.now()) return;
     try {
-      this.state.manifest = await this.manifest(ctx);
-      this.state.until = this.now() + MANIFEST_TTL_MS;
+      this.rememberManifest(await this.manifest(ctx));
     } catch {
       ctx.signal.throwIfAborted();
       this.state.until = this.now() + FAILED_MANIFEST_TTL_MS;

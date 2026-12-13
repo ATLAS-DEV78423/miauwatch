@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import type { Torrent } from 'webtorrent';
+// @ts-expect-error WebTorrent's selection list has no types of its own.
+import { Selections } from 'webtorrent/lib/selections.js';
 
 import EncryptedChunkStore, {
   paddedLength,
@@ -2707,7 +2709,10 @@ describe('DownloadService', () => {
         pieceLength: 4,
         select: jest.fn(),
         deselect: jest.fn(),
-      } as unknown as Torrent;
+        _select: jest.fn(),
+        _deselect: jest.fn(),
+        bitfield: { get: () => false },
+      } as unknown as Torrent & { _select: AnyMock; _deselect: AnyMock };
       (setup.service.client as unknown as { torrents: Torrent[] }).torrents = [torrent];
       const stored = createMockStorage({ sourceId: 7, location: '/tmp/test-downloads/pack' });
       setup.mockStorageService.getStorageBySource.mockImplementation(async () => stored);
@@ -2744,11 +2749,57 @@ describe('DownloadService', () => {
       ]);
       await reconcile(7);
       expect(torrent.select).toHaveBeenCalledWith(8, 8, 1);
-      expect(torrent.select).toHaveBeenCalledWith(14, 15, 1);
+      // A region of its own: a plain selection would merge with the file's at its priority.
+      expect(torrent._select).toHaveBeenCalledWith(14, 15, 2, expect.any(Function), true);
       mocked(torrent.select).mockClear();
+      torrent._select.mockClear();
       mockStorageService.getLiveClaims.mockResolvedValue([]);
       await reconcile(7);
       expect(torrent.select).not.toHaveBeenCalled();
+      expect(torrent._select).not.toHaveBeenCalled();
+      expect(torrent._deselect).toHaveBeenCalledWith(14, 15, true);
+    });
+
+    it("drops its own unfinished tail, not a reader's selection over the same pieces", async () => {
+      const { mockStorageService, files, torrent, reconcile } = setupSelection();
+      files[1].offset = 8 * 1024 * 1024;
+      files[1].length = 8 * 1024 * 1024;
+      // WebTorrent's own selection list, as `_select` and `_deselect` keep it.
+      const selections = new Selections();
+      const updated = jest.fn();
+      Object.assign(torrent, {
+        pieceLength: 1024 * 1024,
+        pieces: new Array(16),
+        _selections: selections,
+        _updateSelections: updated,
+      });
+      torrent._select.mockImplementation(
+        (from: number, to: number, priority: number, notify: () => void, stream: boolean) => {
+          selections.insert({ from, to, offset: 0, priority, notify, isStreamSelection: stream });
+          // Highest priority first, as WebTorrent keeps them: the reader's goes before the tail.
+          selections.sort(
+            (left: { priority: number }, right: { priority: number }) =>
+              right.priority - left.priority
+          );
+        }
+      );
+      torrent._deselect.mockImplementation((from: number, to: number, stream: boolean) =>
+        selections.remove({ from, to, isStreamSelection: stream })
+      );
+      mockStorageService.getLiveClaims.mockResolvedValue([
+        claim('Show.S01E02.mkv', 'warmup', 'lease', 1024 * 1024),
+      ]);
+      await reconcile(7);
+      // A player reads the index at the end: its readahead spans the tail's very pieces.
+      torrent._select(14, 15, 100, undefined, true);
+
+      mockStorageService.getLiveClaims.mockResolvedValue([]);
+      await reconcile(7);
+
+      expect(selections._items).toEqual([
+        expect.objectContaining({ from: 14, to: 15, priority: 100, isStreamSelection: true }),
+      ]);
+      expect(updated).toHaveBeenCalled();
     });
 
     it('selects a resume window with the file header and tail', async () => {
@@ -2765,7 +2816,7 @@ describe('DownloadService', () => {
 
       expect(torrent.select).toHaveBeenCalledWith(94, 103, 1);
       expect(torrent.select).toHaveBeenCalledWith(64, 67, 1);
-      expect(torrent.select).toHaveBeenCalledWith(126, 127, 1);
+      expect(torrent._select).toHaveBeenCalledWith(126, 127, 2, expect.any(Function), true);
     });
 
     it('keeps a file selected while another owner still claims it', async () => {
@@ -3997,7 +4048,7 @@ describe('DownloadService', () => {
 
       // Get the delete event handler that was registered
       const deleteCall = mockStorageService.on.mock.calls.find(call => call[0] === 'delete');
-      const deleteHandler = deleteCall?.[1];
+      const deleteHandler = deleteCall?.[1] as ((storage: Storage) => unknown) | undefined;
       if (!deleteHandler) {
         throw new Error('Delete event handler not found');
       }
@@ -4025,7 +4076,7 @@ describe('DownloadService', () => {
 
       // Get the delete event handler that was registered
       const deleteCall = mockStorageService.on.mock.calls.find(call => call[0] === 'delete');
-      const deleteHandler = deleteCall?.[1];
+      const deleteHandler = deleteCall?.[1] as ((storage: Storage) => unknown) | undefined;
       if (!deleteHandler) {
         throw new Error('Delete event handler not found');
       }
@@ -4051,7 +4102,7 @@ describe('DownloadService', () => {
 
       // Get the delete event handler that was registered
       const deleteCall = mockStorageService.on.mock.calls.find(call => call[0] === 'delete');
-      const deleteHandler = deleteCall?.[1];
+      const deleteHandler = deleteCall?.[1] as ((storage: Storage) => unknown) | undefined;
       if (!deleteHandler) {
         throw new Error('Delete event handler not found');
       }

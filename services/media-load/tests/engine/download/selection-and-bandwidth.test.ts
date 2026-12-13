@@ -1,4 +1,6 @@
 import type { Torrent } from 'webtorrent';
+// @ts-expect-error The fork's piece selections, untyped: used to check what a pass leaves selected
+import { Selections } from 'webtorrent/lib/selections.js';
 
 import { ClaimSelection } from '../../../src/engine/download/claim-selection';
 import { PlaybackBandwidth } from '../../../src/engine/download/playback-bandwidth';
@@ -26,9 +28,65 @@ const fakeTorrent = () =>
     files: [{ path: 'a.mkv', offset: 0, length: 16, select: jest.fn(), deselect: jest.fn() }],
     select: jest.fn(),
     deselect: jest.fn(),
+    _select: jest.fn(),
+    _deselect: jest.fn(),
+    bitfield: { get: () => false },
     setPriority: jest.fn(),
     throttleDownloadSpeed: jest.fn(),
-  }) as unknown as Torrent & { files: Array<{ select: AnyMock }> };
+  }) as unknown as Torrent & { files: Array<{ select: AnyMock }>; _select: AnyMock };
+
+interface SelectionItem {
+  from: number;
+  to: number;
+  priority: number;
+  isStreamSelection?: boolean;
+}
+
+/**
+ * A torrent of one 4-piece Matroska file whose selections are WebTorrent's own, applied as its
+ * torrent does (`select`, `deselect`, `_select`, `_deselect`), and its downloaded pieces.
+ */
+const selectingTorrent = () => {
+  const selections = new Selections();
+  const downloaded = new Set<number>();
+  const select = (from: number, to: number, priority: number, isStreamSelection = false) => {
+    selections.insert({ from, to, offset: 0, priority, isStreamSelection });
+    selections.sort((a: SelectionItem, b: SelectionItem) => b.priority - a.priority);
+  };
+  const torrent = {
+    path: '/downloads/a',
+    pieceLength: 4,
+    pieces: new Array(4),
+    destroyed: false,
+    bitfield: { get: (piece: number) => downloaded.has(piece) },
+    select: (from: number, to: number, priority: number) => select(from, to, priority),
+    deselect: (from: number, to: number) => selections.remove({ from, to }),
+    _select: (from: number, to: number, priority: number, _notify: unknown, stream: boolean) =>
+      select(from, to, priority, stream),
+    _deselect: (from: number, to: number, stream: boolean) =>
+      selections.remove({ from, to, isStreamSelection: stream }),
+    files: [] as unknown[],
+  };
+  torrent.files = [
+    {
+      path: 'a.mkv',
+      offset: 0,
+      length: 16,
+      select: (priority: number) => torrent.select(0, 3, priority),
+      deselect: () => torrent.deselect(0, 3),
+    },
+  ];
+  const state = () =>
+    (selections._items as SelectionItem[])
+      .map(({ from, to, priority, isStreamSelection }) => ({
+        from,
+        to,
+        priority,
+        stream: !!isStreamSelection,
+      }))
+      .sort((a, b) => a.from - b.from || a.priority - b.priority);
+  return { torrent: torrent as unknown as Torrent, state, downloaded, select };
+};
 
 describe('ClaimSelection', () => {
   const setup = () => {
@@ -93,6 +151,85 @@ describe('ClaimSelection', () => {
 
     await expect(selection.resumeDownload(1)).resolves.toBe(true);
     expect(torrent.files[0].select).toHaveBeenCalledTimes(1);
+  });
+
+  it('fetches a whole-file claim’s tail ahead of its body', async () => {
+    const { selection, storageService, torrent } = setup();
+    storageService.getLiveClaims.mockResolvedValue([
+      { path: 'a.mkv', kind: 'prefetch', rangeStart: 0, rangeEnd: null },
+    ]);
+
+    await selection.reconcileSelection(1);
+
+    expect(torrent.files[0].select).toHaveBeenCalledWith(1);
+    expect(torrent._select).toHaveBeenCalledWith(0, 3, 2, expect.any(Function), true);
+  });
+
+  it('keeps the file at its claim’s priority beside its tail, until the claim goes', async () => {
+    const { torrent, state } = selectingTorrent();
+    const claims = jest.fn(async () => [
+      { path: 'a.mkv', kind: 'prefetch', rangeStart: 0, rangeEnd: null },
+    ]);
+    const selection = new ClaimSelection(
+      {
+        getStorageBySource: async () => ({ location: torrent.path }),
+        getLiveClaims: claims,
+      } as unknown as StorageService,
+      { torrentAt: () => torrent } as unknown as TorrentAttacher,
+      () => undefined
+    );
+
+    await selection.reconcileSelection(1);
+    // Twice: the pass before is replaced, not added to.
+    await selection.reconcileSelection(1);
+    expect(state()).toEqual([
+      { from: 0, to: 3, priority: 1, stream: false },
+      { from: 0, to: 3, priority: 2, stream: true },
+    ]);
+
+    claims.mockResolvedValue([]);
+    await selection.reconcileSelection(1);
+    expect(state()).toEqual([]);
+  });
+
+  it('leaves a reader’s selection alone once the tail it matches is downloaded', async () => {
+    const { torrent, state, downloaded, select } = selectingTorrent();
+    const claims = jest.fn(async () => [
+      { path: 'a.mkv', kind: 'prefetch', rangeStart: 0, rangeEnd: null },
+    ]);
+    const selection = new ClaimSelection(
+      {
+        getStorageBySource: async () => ({ location: torrent.path }),
+        getLiveClaims: claims,
+      } as unknown as StorageService,
+      { torrentAt: () => torrent } as unknown as TorrentAttacher,
+      () => undefined
+    );
+    await selection.reconcileSelection(1);
+    // WebTorrent drops the downloaded tail itself; a reader then selects the same range.
+    for (const piece of [0, 1, 2, 3]) downloaded.add(piece);
+    const tail = state().findIndex(item => item.stream);
+    expect(tail).toBeGreaterThanOrEqual(0);
+    select(0, 3, 5, true);
+    claims.mockResolvedValue([]);
+    await selection.reconcileSelection(1);
+    expect(state()).toEqual(
+      expect.arrayContaining([{ from: 0, to: 3, priority: 5, stream: true }])
+    );
+  });
+
+  it('leaves the tail of a file whose index is not at the end to the body', async () => {
+    const { selection, storageService, torrent } = setup();
+    (torrent.files[0] as { path: string }).path = 'a.avi';
+    storageService.getLiveClaims.mockResolvedValue([
+      { path: 'a.avi', kind: 'prefetch', rangeStart: 0, rangeEnd: null },
+    ]);
+
+    await selection.reconcileSelection(1);
+
+    expect(torrent.files[0].select).toHaveBeenCalledWith(1);
+    expect(torrent.select).not.toHaveBeenCalled();
+    expect(torrent._select).not.toHaveBeenCalled();
   });
 });
 

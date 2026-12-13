@@ -223,6 +223,7 @@ describe('ProviderLanguageStatsService', () => {
     // Torrentio and Nyaa tie (one dub each); AnimeTosho and EZTV brought none
     const plan = await stats.planEpisode(321518, 'en');
     expect(plan.exhaustive).toBe(false);
+    expect(plan.showPreferenceCount).toBe(2);
     expect([...plan.preferProviders].sort()).toEqual(['nyaa', 'torrentio']);
     // Japanese: AnimeTosho and Nyaa
     expect([...(await stats.planEpisode(321518, 'ja')).preferProviders].sort()).toEqual([
@@ -285,7 +286,10 @@ describe('ProviderLanguageStatsService', () => {
       providerIds: ['animetosho'],
       category: 'anime',
     });
-    expect((await stats.planEpisode(2000, 'en')).preferProviders).toEqual(['torrentio']);
+    expect(await stats.planEpisode(2000, 'en')).toMatchObject({
+      preferProviders: ['torrentio'],
+      showPreferenceCount: 0,
+    });
   });
 
   it('plans movies from what providers brought for movies', async () => {

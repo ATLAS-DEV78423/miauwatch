@@ -564,6 +564,8 @@ export class AudioPlaybackService {
   private readonly processes = new Set<ChildProcess>();
   /** Files whose probe failed, by `sourceId:filePath`, while they are tried again. */
   private readonly probeFailures = new Map<string, ProbeFailure>();
+  /** `probeFile` probes in flight, shared by callers that can't cancel theirs. */
+  private readonly pendingProbeFiles = new Map<string, Promise<ProbeResult>>();
   private readonly probedListeners = new Set<(target: PlaybackTarget) => void>();
   private closed = false;
 
@@ -662,7 +664,18 @@ export class AudioPlaybackService {
 
   /** A file's streams, probed (and stored) when unknown; reads count as speculative. */
   async probeFile(target: PlaybackTarget, signal?: AbortSignal): Promise<ProbeResult> {
-    return (await this.knownProbe(target)) ?? this.storedOrProbe(target, true, signal);
+    const known = await this.knownProbe(target);
+    if (known) return known;
+    // A caller's signal would cancel the probe for everyone sharing it: those probe alone.
+    if (signal) return this.storedOrProbe(target, true, signal);
+    const key = `${target.source.id}:${target.filePath}`;
+    const pending = this.pendingProbeFiles.get(key);
+    if (pending) return pending;
+    const probe = this.storedOrProbe(target, true).finally(() => {
+      if (this.pendingProbeFiles.get(key) === probe) this.pendingProbeFiles.delete(key);
+    });
+    this.pendingProbeFiles.set(key, probe);
+    return probe;
   }
 
   /** Probe the bytes again for the watch-once gate; never reads or writes a cached/stored probe. */

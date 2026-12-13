@@ -88,10 +88,13 @@ export function preferredAudioLanguage(
   return mediaLanguage(preferences.audio);
 }
 
-/** Whether a track names no language: none, or `und` (undetermined). */
+/**
+ * Whether a track names no language: none, or `und` (undetermined). A tag that names one this
+ * can't read (`chinese`) still names it.
+ */
 function untagged(language: string | null): boolean {
-  const code = mediaLanguage(language);
-  return !code || code === 'und';
+  const tag = language?.trim();
+  return !tag || tag.toLowerCase().split(/[-_]/)[0] === 'und';
 }
 
 /**
@@ -123,6 +126,7 @@ export function isForeignAudio(
   trackIndex: number | undefined,
   subtitleLanguage: string
 ): boolean {
-  const language = tracks.find(track => track.index === trackIndex)?.language ?? null;
-  return !untagged(language) && mediaLanguage(language) !== mediaLanguage(subtitleLanguage);
+  const code = mediaLanguage(tracks.find(track => track.index === trackIndex)?.language);
+  // An untagged track says nothing, nor does one whose tag can't be read.
+  return !!code && code !== 'und' && code !== mediaLanguage(subtitleLanguage);
 }

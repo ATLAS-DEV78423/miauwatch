@@ -4,7 +4,6 @@ import { logger } from '@logger';
 
 import { Database } from '@database/database';
 import { MigrationService } from '@database/migrations/migration.service';
-import { ErrorWithStatus } from '@errors/error-with-status.error';
 import { handleError } from '@middleware/error-handler.middleware';
 import type { ServiceInstanceStatus } from '@mytypes/configuration';
 import { MediaRatingRepository } from '@repositories/media-rating.repository';
@@ -31,6 +30,7 @@ import { AudioPlaybackService } from '@services/playback/audio-playback.service'
 import { AudioSourcesService } from '@services/playback/audio-sources.service';
 import { ClamAvService } from '@services/playback/clamav.service';
 import { NextEpisodePrefetchService } from '@services/playback/next-episode-prefetch.service';
+import { NextEpisodeTrigger } from '@services/playback/next-episode-trigger.service';
 import { PlaybackPiecesService } from '@services/playback/playback-pieces.service';
 import { PlaybackSessionService } from '@services/playback/playback-session.service';
 import { PlaybackTargetService } from '@services/playback/playback-target.service';
@@ -265,30 +265,33 @@ try {
     users: db.getUserRepository(),
     audioHunt: audioHuntService,
   });
-  const nextEpisodePrefetchService = new NextEpisodePrefetchService({
-    sessions: playbackSessionService,
-    resolveGrant: async grant => {
-      try {
-        return (await streamService.resolvePlaybackTarget(grant))?.target ?? null;
-      } catch (error) {
-        // A fake source, or the episode's file missing from it: another source is looked for.
-        if (error instanceof ErrorWithStatus && error.status === 'source_file_unavailable')
-          return null;
-        throw error;
-      }
-    },
-    preparation: playablePreparationService,
-    downloads: mediaLoadClient,
-    audioHunt: audioHuntService,
-    audio: audioPlaybackService,
-    remux: tvRemuxService,
-    ttlMs: configurationService.getOrThrow('STREAM_TOKEN_EXPIRATION'),
-  });
   const audioSourcesService = new AudioSourcesService(
     mediaService,
     sourceService,
     db.getEpisodeSourceRepository(),
     db.getMediaProbeRepository()
+  );
+  const nextEpisodePrefetchService = new NextEpisodePrefetchService({
+    sessions: playbackSessionService,
+    preparation: playablePreparationService,
+    downloads: mediaLoadClient,
+    audioHunt: audioHuntService,
+    languageSearch: audioSourcesService,
+    audio: audioPlaybackService,
+    subtitles: sourceSubtitlesService,
+    remux: tvRemuxService,
+    ttlMs: configurationService.getOrThrow('STREAM_TOKEN_EXPIRATION'),
+  });
+  // The server decides when the next episode downloads, from the viewer's progress.
+  const nextEpisodeTrigger = new NextEpisodeTrigger({
+    sessions: playbackSessionService,
+    media: mediaService,
+    sources: db.getContentSourceRepository(),
+    downloads: mediaLoadClient,
+    prefetch: nextEpisodePrefetchService,
+  });
+  progressService.onUpdate(
+    (userId, update) => void nextEpisodeTrigger.noteProgress(userId, update)
   );
   const playbackPiecesService = new PlaybackPiecesService(
     playbackSessionService,
@@ -466,7 +469,6 @@ try {
     statsService,
     preloadIntentService,
     playbackSessionService,
-    nextEpisodePrefetchService,
     audioSourcesService,
     audioPlaybackService,
     seekThumbnailService,

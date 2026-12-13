@@ -48,6 +48,26 @@ describe('progress routes', () => {
     expect(service.update).toHaveBeenCalledWith('user-1', update);
   });
 
+  it('passes the chosen languages through and rejects malformed ones', async () => {
+    const { app, service } = setupTest();
+    const post = (body: object) =>
+      app.request('/progress', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    expect((await post({ ...update, audioLanguage: 'en', subtitleLanguage: null })).status).toBe(
+      204
+    );
+    expect(service.update).toHaveBeenCalledWith('user-1', {
+      ...update,
+      audioLanguage: 'en',
+      subtitleLanguage: null,
+    });
+    expect((await post({ ...update, audioLanguage: 'English' })).status).toBe(400);
+    expect((await post({ ...update, subtitleLanguage: '' })).status).toBe(400);
+  });
+
   it("passes the session's streaming key through and rejects an empty one", async () => {
     const { app, service } = setupTest();
     const post = (body: object) =>

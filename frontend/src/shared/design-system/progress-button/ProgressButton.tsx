@@ -43,6 +43,8 @@ export type ProgressButtonProps = Omit<
    * countdown, it runs only on Confirm or click, like any Button. It runs at most once.
    */
   onAction: () => void;
+  /** Stop an external countdown when navigation cancels the fill. */
+  onCountdownCancel?: () => void;
 } & NavigableProps;
 
 const DIRECTIONS = new Set(['up', 'down', 'left', 'right']);
@@ -65,6 +67,7 @@ export const ProgressButton = forwardRef<HTMLButtonElement, ProgressButtonProps>
       paused = false,
       initialProgress = 0,
       onAction,
+      onCountdownCancel,
       disabled = false,
       onMouseMove,
       navId,
@@ -87,16 +90,20 @@ export const ProgressButton = forwardRef<HTMLButtonElement, ProgressButtonProps>
       return true;
     }, []);
 
+    const cancelCountdown = useCallback(() => {
+      if (endCountdown()) onCountdownCancel?.();
+    }, [endCountdown, onCountdownCancel]);
+
     // Captured on the window, so the countdown ends whoever handles the arrow
     useEffect(() => {
       if (!counting) return;
       const onKeyDown = (event: KeyboardEvent) => {
         const keyAction = getKeyboardAction(event);
-        if (keyAction && DIRECTIONS.has(keyAction)) endCountdown();
+        if (keyAction && DIRECTIONS.has(keyAction)) cancelCountdown();
       };
       window.addEventListener('keydown', onKeyDown, true);
       return () => window.removeEventListener('keydown', onKeyDown, true);
-    }, [counting, endCountdown]);
+    }, [counting, cancelCountdown]);
 
     // Disabling ends the countdown for good, like an arrow key
     useEffect(() => {
@@ -119,9 +126,9 @@ export const ProgressButton = forwardRef<HTMLButtonElement, ProgressButtonProps>
     // Focus is virtual: moving it to another element ends the countdown, like an arrow key
     const wasFocused = useRef(focused);
     useEffect(() => {
-      if (wasFocused.current && !focused) endCountdown();
+      if (wasFocused.current && !focused) cancelCountdown();
       wasFocused.current = focused;
-    }, [focused, endCountdown]);
+    }, [focused, cancelCountdown]);
 
     const handleAnimationEnd = (event: AnimationEvent<HTMLSpanElement>) => {
       // Only the clipping layer's own animation: the copy inside ends at the same time

@@ -67,6 +67,8 @@ export const sources = {
   'sources.saveFailed': 'Could not save settings.',
   'sources.settingsTitle': '{name} settings',
   'sources.saveSettings': 'Save settings',
+  'sources.targetLanguages': 'Target languages',
+  'sources.anyLanguage': 'Any language',
   'sources.defaultOption': 'Default',
   'sources.defaultOptionWith': 'Default ({value})',
   'sources.show': 'Show {label}',

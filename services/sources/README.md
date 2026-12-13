@@ -1,8 +1,8 @@
 # Sources service
 
-Bun service implementing the `sources` 1.4 contract on port 3003. It owns source website access; the backend owns persisted candidates, peer metadata, verification, tracker stats, playback and notifications.
+Bun service implementing the `sources` 1.7 contract on port 3003. It owns source website access; the backend owns persisted candidates, peer metadata, verification, tracker stats, playback and notifications.
 
-Indexers run through supported Cardigann definitions fetched at runtime, external Torznab endpoints, or Stremio addons (see below); the service contains no code for any particular site. A search tries indexers that search by IMDb id first, then falls back to episode-title and paginated season-pack queries, which find older seasons omitted from newest-first results. Candidates are validated and deduplicated by info hash.
+Indexers run through supported Cardigann definitions fetched at runtime, external Torznab endpoints, or Stremio addons (see below). A search tries indexers that search by IMDb id first, then falls back to episode-title and paginated season-pack queries, which find older seasons omitted from newest-first results. Candidates are validated and deduplicated by info hash.
 
 Search planning applies provider priority, interactive hedging, background budget sharing, persistent result caching and cooldowns after three failures. Background work reserves 20% of daily request budgets for interactive use. Source website requests pass through the bounded HTTP client, including VPN checks, mirrors, metadata caches and FlareSolverr. Definition synchronization can use git, as described below.
 
@@ -39,6 +39,7 @@ A repository is a JSON array fetched over HTTP(S) (256 KB maximum, refreshed dai
     "name": "My indexer",
     "version": "1.0.0",
     "kind": "torznab",
+    "targetLanguages": ["es", "en"],
     "baseUrl": "https://indexer.example/api",
     "defaults": { "enabled": false, "priority": 50, "dailyBudget": 500 },
     "settings": { "apiKey": "" }
@@ -52,6 +53,22 @@ provider; do not advertise or install it as a working integration. A repository 
 reported in its `lastError`. Refreshing updates a provider's definition when its `version` changes
 and keeps the admin's `enabled`, `priority` and settings. Settings named like passwords or API keys
 are masked in responses.
+
+### Target languages
+
+An optional repository `targetLanguages` array lists lowercase language codes. An empty array
+means any language. Otherwise, when the field is omitted, the service looks for a Jackett
+`lang:fr` filter, Stremio manifest hints, or a Cardigann site locale. The locale is a weak
+hint because a site's interface and its releases can use different languages.
+
+Admins can override the default in provider settings. The `targetLanguages` setting accepts
+comma-separated codes (`es,en`), `*` for any language, or an empty string to restore detection.
+Codes from every source are read as the two-letter codes language preferences use (`eng`, `en-US`
+→ `en`); a three-letter code with no two-letter form stays as it is (`fil`).
+The search request's `audioLanguage` orders providers without changing search queries. Evidence
+from this show comes first, then matching targets, category evidence, matching site locales,
+general providers, and finally other targets. Exhaustive searches retain all eligible providers.
+These preferences never assign audio tracks to releases.
 
 ## Cardigann definitions and Torznab
 

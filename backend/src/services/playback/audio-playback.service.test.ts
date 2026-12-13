@@ -664,6 +664,17 @@ describe('probeFresh for the watch-once gate', () => {
 
     expect(probe).not.toHaveBeenCalled();
   });
+
+  it('reads an unprobed file once for callers asking at the same time', async () => {
+    const service = new AudioPlaybackService({} as never, undefined, store(null));
+    const probe = jest.fn(async () => fresh);
+    internals(service).probe = probe;
+
+    const both = await Promise.all([service.probeFile(target), service.probeFile(target)]);
+
+    expect(both).toEqual([fresh, fresh]);
+    expect(probe).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('probes that fail', () => {

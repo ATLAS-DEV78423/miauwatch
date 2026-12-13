@@ -36,30 +36,72 @@ export function primaryLanguage(code: string | null | undefined): string | undef
   }
 }
 
-/** Three-letter codes media files often carry, for the languages without Intl.Locale mapping. */
+/**
+ * Three-letter codes media files carry (ISO 639-2, bibliographic and terminology forms), as their
+ * ISO 639-1 code. Intl.Locale maps only some of them, and Tizen 5.5 has no Intl.Locale at all.
+ */
 const ISO_639_2: Record<string, string> = {
+  ara: 'ar',
+  chi: 'zh',
+  zho: 'zh',
+  cze: 'cs',
+  ces: 'cs',
+  dan: 'da',
+  dut: 'nl',
+  nld: 'nl',
   eng: 'en',
-  ita: 'it',
-  lit: 'lt',
-  pol: 'pl',
-  rus: 'ru',
-  spa: 'es',
+  fin: 'fi',
   fre: 'fr',
   fra: 'fr',
   ger: 'de',
   deu: 'de',
-  por: 'pt',
+  gre: 'el',
+  ell: 'el',
+  heb: 'he',
+  hin: 'hi',
+  hun: 'hu',
+  ind: 'id',
+  ita: 'it',
   jpn: 'ja',
   kor: 'ko',
-  chi: 'zh',
-  zho: 'zh',
+  lit: 'lt',
+  may: 'ms',
+  msa: 'ms',
+  nob: 'nb',
+  nor: 'no',
+  pol: 'pl',
+  por: 'pt',
+  rum: 'ro',
+  ron: 'ro',
+  rus: 'ru',
+  slo: 'sk',
+  slk: 'sk',
+  spa: 'es',
+  swe: 'sv',
+  tha: 'th',
+  tur: 'tr',
+  ukr: 'uk',
+  vie: 'vi',
 };
 
-/** A media language tag as the ISO 639-1 code the preferences use, when there is one. */
+/** Every language with a known code: the offered ones first, then the others media files carry. */
+export const KNOWN_LANGUAGES: readonly string[] = [
+  ...new Set<string>([...MEDIA_LANGUAGES, ...Object.values(ISO_639_2)]),
+];
+
+/**
+ * A media language tag as the ISO 639-1 code the preferences use, when there is one; otherwise
+ * its two- or three-letter code. Undefined for anything else (a long subtag such as `chinese`),
+ * which saved progress would reject.
+ */
 export function mediaLanguage(code: string | null | undefined): string | undefined {
   const primary = primaryLanguage(code)?.toLowerCase();
   if (!primary) return undefined;
-  return ISO_639_2[primary] ?? primary;
+  // Own codes only: a tag like `constructor` isn't looked up on Object's prototype
+  const language = Object.prototype.hasOwnProperty.call(ISO_639_2, primary)
+    ? ISO_639_2[primary]!
+    : primary;
+  return /^[a-z]{2,3}$/.test(language) ? language : undefined;
 }
 
 /**

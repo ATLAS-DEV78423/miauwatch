@@ -74,6 +74,8 @@ export const sources: Translation<typeof english> = {
   'sources.saveFailed': 'Nepavyko išsaugoti nustatymų.',
   'sources.settingsTitle': '„{name}“ nustatymai',
   'sources.saveSettings': 'Išsaugoti nustatymus',
+  'sources.targetLanguages': 'Tikslinės kalbos',
+  'sources.anyLanguage': 'Bet kuri kalba',
   'sources.defaultOption': 'Numatytoji reikšmė',
   'sources.defaultOptionWith': 'Numatytoji reikšmė ({value})',
   'sources.show': 'Rodyti „{label}“',

@@ -4,3 +4,10 @@ import { style } from '@vanilla-extract/css';
 export const form = style({
   maxWidth: '35rem',
 });
+
+export const languages = style({
+  display: 'grid',
+  gridTemplateColumns: 'repeat(auto-fit, minmax(10rem, 1fr))',
+  gap: '0.5rem',
+  marginTop: '0.5rem',
+});

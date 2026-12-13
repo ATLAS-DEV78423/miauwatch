@@ -51,6 +51,11 @@ const searchSchema = z
     airDate: z.string().nullable().optional(),
     purpose: z.enum(['interactive', 'background']),
     skipProviders: z.array(z.string().max(MAX_PROVIDER_ID_LENGTH)).max(1000).optional(),
+    audioLanguage: z
+      .string()
+      .regex(/^[a-z]{2,3}$/)
+      .optional(),
+    showPreferenceCount: z.number().int().min(0).max(100).optional(),
     preferProviders: z.array(z.string().max(MAX_PROVIDER_ID_LENGTH)).max(100).optional(),
     language: z
       .string()
