@@ -2,7 +2,7 @@
 
 Implementation and upgrade notes. For a shorter overview, see the [release notes](CHANGELOG.md).
 
-## Unreleased
+## 2026-12-13 v0.5.0 Smarter Playback and a more personalized home
 
 ### Playback
 
