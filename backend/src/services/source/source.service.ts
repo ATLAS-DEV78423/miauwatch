@@ -113,14 +113,13 @@ function searchScope(
 }
 
 /** What a search plan adds to a request: a search in a language already asks every provider. */
-function withPlan(
-  plan: SearchPlan | null,
-  scope: { language?: string }
-): { preferProviders?: string[]; exhaustive?: boolean } {
-  if (!plan) return {};
+function withPlan(plan: SearchPlan | null, scope: { language?: string }, audioLanguage?: string) {
+  const wanted = scope.language ?? audioLanguage;
   return {
-    ...(plan.preferProviders.length ? { preferProviders: plan.preferProviders } : {}),
-    ...(plan.exhaustive && !scope.language ? { exhaustive: true } : {}),
+    ...(wanted && /^[a-z]{2,3}$/.test(wanted) ? { audioLanguage: wanted } : {}),
+    ...(plan?.showPreferenceCount ? { showPreferenceCount: plan.showPreferenceCount } : {}),
+    ...(plan?.preferProviders.length ? { preferProviders: plan.preferProviders } : {}),
+    ...(plan?.exhaustive && !scope.language ? { exhaustive: true } : {}),
   };
 }
 
@@ -392,7 +391,7 @@ export class SourceService {
             },
             purpose: isOnDemand ? 'interactive' : 'background',
             ...scope,
-            ...withPlan(plan, scope),
+            ...withPlan(plan, scope, language ?? audioLanguage),
             ...(transport ? { transport } : {}),
           },
           this.searchLifetime.signal
@@ -566,9 +565,13 @@ export class SourceService {
      * others alone don't stop that (they are still linked).
      */
     acceptSource?: (source: ContentSource) => boolean;
+    localOnly?: boolean;
+    /** A local playback can proceed without waiting for a weak swarm refresh. */
+    locallyPlayable?: (matches: EpisodeSource[]) => Promise<boolean>;
   }): Promise<EpisodeSource[]> {
     if (!this.isEpisodeWithinLeakTolerance(episode.airDate)) return [];
     const existing = await this.episodeSourceRepository.findByEpisodeId(episode.episodeId);
+    if (episode.localOnly) return existing;
     // Only matches the caller may keep stop a search.
     const single = existing.filter(
       association =>
@@ -593,6 +596,7 @@ export class SourceService {
     )
       return existing.filter(association => this.offers(association.source));
     if (single.length && !episode.language) {
+      if (await episode.locallyPlayable?.(single)) return existing;
       this.weakEpisodeSearches.set(episode.episodeId, Date.now());
       if (this.weakEpisodeSearches.size > 1000)
         this.weakEpisodeSearches.delete(this.weakEpisodeSearches.keys().next().value!);
@@ -987,7 +991,7 @@ export class SourceService {
           ...(episode.episodeTitle ? { episodeTitle: episode.episodeTitle } : {}),
           purpose: 'interactive',
           ...scope,
-          ...withPlan(plan, scope),
+          ...withPlan(plan, scope, language ?? episode.audioLanguage),
           ...(transport ? { transport } : {}),
         },
         AbortSignal.any([this.searchLifetime.signal, timeout])

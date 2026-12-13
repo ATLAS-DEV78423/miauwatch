@@ -59,6 +59,7 @@ export interface RemuxServiceDeps {
     ): Promise<() => Promise<void>>;
     markAsAccessed(sourceId: number): Promise<void>;
     on(event: 'delete', listener: (storage: Storage) => void): unknown;
+    on(event: 'filesComplete', listener: (sourceId: number, paths: string[]) => void): unknown;
   };
   isFileComplete(sourceId: number, filePath: string): Promise<boolean>;
   /** The source file's bytes, honouring `Range`, without counting as playback. */
@@ -128,6 +129,18 @@ export class RemuxService {
 
   constructor(private readonly deps: RemuxServiceDeps) {
     deps.storage.on('delete', storage => this.storageRemoved(storage));
+    // A remux waiting for its file runs as soon as the file is complete, not at the next retry.
+    deps.storage.on('filesComplete', () => this.filesCompleted());
+  }
+
+  private filesCompleted(): void {
+    if (this.closed) return;
+    const job = this.job;
+    if (job)
+      void this.preemptForWaiting(job).catch(error =>
+        logger.warn('Remux', 'Could not check the waiting remuxes', error)
+      );
+    else this.schedule();
   }
 
   /** Requeue remuxes a previous process left running, and start the queue. */
@@ -156,8 +169,8 @@ export class RemuxService {
   }
 
   /**
-   * Queue a remux of a stored file, or raise the priority of the queued or running one. A viewer
-   * waiting for it stops a lower-priority remux (which runs again later) and runs at normal
+   * Queue a remux of a stored file, or raise the priority of the queued or running one. It stops
+   * a running remux of lower priority (which runs again later); a viewer's runs at normal
    * niceness.
    */
   async request(
@@ -175,13 +188,13 @@ export class RemuxService {
     this.deps.repository.upsert(storage.id, filePath, plan, priority);
     const record = this.deps.repository.find(sourceId, filePath)!;
     const job = this.job;
-    if (job && priority === 'watching') {
-      if (job.record.id === record.id) {
-        job.record.priority = 'watching';
-        if (job.child?.pid) this.renice(job.child.pid, WATCHING_NICE);
-      } else if (record.state === 'queued') {
-        await this.preempt(job, record);
-      }
+    if (job?.record.id === record.id) {
+      // The stored priority only rises: the running job ranks as it does now, so a queued remux
+      // of a priority it was promoted past does not stop it.
+      job.record.priority = record.priority;
+      if (priority === 'watching' && job.child?.pid) this.renice(job.child.pid, WATCHING_NICE);
+    } else if (job && record.state === 'queued') {
+      await this.preempt(job, record);
     }
     this.schedule();
     return this.status(record);
@@ -332,25 +345,32 @@ export class RemuxService {
   }
 
   /**
-   * Stop the running remux, below `watching`, for a queued one a viewer is waiting for, once that
-   * one's file is downloaded (a remux that cannot run yet would leave the stopped one waiting for
-   * nothing). True when it was stopped.
+   * Stop the running remux for a queued one of higher priority (a viewer waiting, or the next
+   * episode over a background remux), once that one's file is downloaded (a remux that cannot run
+   * yet would leave the stopped one waiting for nothing). True when it was stopped.
    */
   private async preempt(job: Job, waiting: RemuxRecord): Promise<boolean> {
-    const lower = () => PRIORITY_RANK[job.record.priority] > PRIORITY_RANK.watching;
+    const lower = () => PRIORITY_RANK[job.record.priority] > PRIORITY_RANK[waiting.priority];
     if (!lower() || !(await this.fileComplete(waiting))) return false;
     // Promoted, finished or stopped while the file was checked.
     if (!lower() || this.job !== job || job.stopped) return false;
-    logger.info('Remux', `Pausing remux ${job.record.id} for one a viewer is waiting for`);
+    logger.info(
+      'Remux',
+      `Pausing remux ${job.record.id} (${job.record.priority}) for a ${waiting.priority} one`
+    );
     job.stopped = 'requeue';
     job.child?.kill('SIGKILL');
     return true;
   }
 
-  /** Stop the running remux for a waiting one whose file finished downloading since it asked. */
+  /**
+   * Stop the running remux for a queued one of higher priority whose file finished downloading
+   * since it asked.
+   */
   private async preemptForWaiting(job: Job): Promise<void> {
+    // Highest priority first: past the running one's rank, none would stop it.
     for (const record of this.deps.repository.queued()) {
-      if (record.priority !== 'watching') break;
+      if (PRIORITY_RANK[record.priority] >= PRIORITY_RANK[job.record.priority]) break;
       if (this.job !== job || job.stopped || (await this.preempt(job, record))) return;
     }
   }

@@ -135,113 +135,13 @@ describe('usePlaybackPrompts', () => {
     expect(createNextSession.mock.calls[0]![0].preferences).not.toHaveProperty('audioLanguage');
   });
 
-  it('asks again for a next episode prepared in an audio language before downloading it', async () => {
-    const fetchMock = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(new Response(null, { status: 202 }));
-    createNextSession
-      .mockReturnValueOnce({ unwrap: () => Promise.resolve({ streamUrl: '/api/stream/first' }) })
-      .mockReturnValue({ unwrap: () => Promise.resolve({ streamUrl: '/api/stream/found' }) });
-    const { result } = renderPrompts(sessionWith({}), 100, nextEpisode, 'en');
-    await waitFor(() => expect(createNextSession).toHaveBeenCalledTimes(1));
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    // Past 70%: the server may have found a source with the audio meanwhile.
-    act(() => result.current.handleTimeUpdate({ currentTime: 720, duration: 1000 } as PlayerMedia));
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-    expect(createNextSession).toHaveBeenCalledTimes(2);
-    expect(String(fetchMock.mock.calls[0]![0])).toContain('/api/stream/found/prefetch');
-
-    // Once only.
-    act(() => result.current.handleTimeUpdate({ currentTime: 730, duration: 1000 } as PlayerMedia));
-    expect(createNextSession).toHaveBeenCalledTimes(2);
-    fetchMock.mockRestore();
-  });
-
-  it('refreshes a request still in flight at 70% once it is answered', async () => {
-    const fetchMock = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(new Response(null, { status: 202 }));
-    let answer!: (value: unknown) => void;
-    createNextSession
-      .mockReturnValueOnce({ unwrap: () => new Promise(resolve => (answer = resolve)) })
-      .mockReturnValue({ unwrap: () => Promise.resolve({ streamUrl: '/api/stream/found' }) });
-    const { result } = renderPrompts(sessionWith({}), 100, nextEpisode, 'en');
-    await waitFor(() => expect(createNextSession).toHaveBeenCalledTimes(1));
-
-    // Seeked past 70% before the first answer came
-    act(() => result.current.handleTimeUpdate({ currentTime: 720, duration: 1000 } as PlayerMedia));
-    await act(async () => {
-      answer({ streamUrl: '/api/stream/first' });
-      await Promise.resolve();
-    });
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-    expect(createNextSession).toHaveBeenCalledTimes(2);
-    expect(String(fetchMock.mock.calls[0]![0])).toContain('/api/stream/found/prefetch');
-    fetchMock.mockRestore();
-  });
-
-  it('refreshes the next episode again on each playback', async () => {
+  it("leaves the next episode's download to the server", async () => {
     const fetchMock = vi
       .spyOn(globalThis, 'fetch')
       .mockResolvedValue(new Response(null, { status: 202 }));
     createNextSession.mockReturnValue({
       unwrap: () => Promise.resolve({ streamUrl: '/api/stream/next' }),
     });
-    const other = { ...playable, episodeNumber: 5 };
-    const otherNext = { playable: { ...playable, episodeNumber: 6 }, title: 'Episode 6' };
-    const videoRef = { current: { currentTime: 100, duration: 1000 } as PlayerMedia };
-    const view = renderHook(
-      ({ current, next }) =>
-        usePlaybackPrompts({
-          playable: current,
-          nextEpisode: next,
-          session: sessionWith({}),
-          avplay: false,
-          audioLanguage: 'en',
-          videoRef,
-          seekTo: vi.fn(),
-          completeOnce: vi.fn(),
-          onPlayNext: vi.fn(),
-        }),
-      { initialProps: { current: playable, next: nextEpisode } }
-    );
-    const reach70 = async () => {
-      act(() =>
-        view.result.current.handleTimeUpdate({ currentTime: 720, duration: 1000 } as PlayerMedia)
-      );
-      await act(async () => {
-        await Promise.resolve();
-      });
-    };
-    await waitFor(() => expect(createNextSession).toHaveBeenCalledTimes(1));
-    await reach70();
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-    expect(createNextSession).toHaveBeenCalledTimes(2);
-
-    // Another episode, then back before 70%: its next one is asked for, then refreshed again
-    view.rerender({ current: other, next: otherNext });
-    await waitFor(() => expect(createNextSession).toHaveBeenCalledTimes(3));
-    view.rerender({ current: playable, next: nextEpisode });
-    await waitFor(() => expect(createNextSession).toHaveBeenCalledTimes(4));
-    await act(async () => {
-      await Promise.resolve();
-    });
-    await reach70();
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-    expect(createNextSession).toHaveBeenCalledTimes(5);
-    fetchMock.mockRestore();
-  });
-
-  it('takes a retry at 70% as the refresh, and never asks again once downloading', async () => {
-    const fetchMock = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(new Response(null, { status: 202 }));
-    createNextSession
-      .mockReturnValueOnce({ unwrap: () => Promise.reject(new Error('no source yet')) })
-      .mockReturnValue({ unwrap: () => Promise.resolve({ streamUrl: '/api/stream/retried' }) });
     const { result } = renderPrompts(sessionWith({}), 100, nextEpisode, 'en');
     await waitFor(() => expect(createNextSession).toHaveBeenCalledTimes(1));
     await act(async () => {
@@ -249,19 +149,48 @@ describe('usePlaybackPrompts', () => {
     });
 
     act(() => result.current.handleTimeUpdate({ currentTime: 720, duration: 1000 } as PlayerMedia));
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-    expect(String(fetchMock.mock.calls[0]![0])).toContain('/api/stream/retried/prefetch');
-
-    act(() => result.current.handleTimeUpdate({ currentTime: 730, duration: 1000 } as PlayerMedia));
     await act(async () => {
       await Promise.resolve();
     });
-    expect(createNextSession).toHaveBeenCalledTimes(2);
+    expect(createNextSession).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
     fetchMock.mockRestore();
   });
 
-  const renderWithProps = (initialProps: { current: PlayableRef; audioLanguage?: string }) =>
-    renderHook(
+  it('asks once more for a next episode that could not be prepared, past 40%', async () => {
+    createNextSession
+      .mockReturnValueOnce({ unwrap: () => Promise.reject(new Error('no source yet')) })
+      .mockReturnValue({ unwrap: () => Promise.reject(new Error('still none')) });
+    const { result } = renderPrompts(sessionWith({}), 100, nextEpisode);
+    await waitFor(() => expect(createNextSession).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    act(() => result.current.handleTimeUpdate({ currentTime: 390, duration: 1000 } as PlayerMedia));
+    expect(createNextSession).toHaveBeenCalledTimes(1);
+    act(() => result.current.handleTimeUpdate({ currentTime: 400, duration: 1000 } as PlayerMedia));
+    expect(createNextSession).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Once only, not on every timeupdate
+    act(() => result.current.handleTimeUpdate({ currentTime: 410, duration: 1000 } as PlayerMedia));
+    expect(createNextSession).toHaveBeenCalledTimes(2);
+  });
+
+  it('joins the early request still in flight instead of asking again', async () => {
+    createNextSession.mockReturnValue({ unwrap: () => new Promise(() => undefined) });
+    const { result } = renderPrompts(sessionWith({}), 100, nextEpisode);
+    await waitFor(() => expect(createNextSession).toHaveBeenCalledTimes(1));
+    act(() => result.current.handleTimeUpdate({ currentTime: 720, duration: 1000 } as PlayerMedia));
+    expect(createNextSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("doesn't join a request an earlier playback of the same episode made", async () => {
+    createNextSession.mockReturnValue({ unwrap: () => new Promise(() => undefined) });
+    const view = renderHook(
       ({ current, audioLanguage }) =>
         usePlaybackPrompts({
           playable: current,
@@ -274,105 +203,32 @@ describe('usePlaybackPrompts', () => {
           completeOnce: vi.fn(),
           onPlayNext: vi.fn(),
         }),
-      { initialProps }
+      { initialProps: { current: playable as PlayableRef, audioLanguage: 'en' } }
     );
-
-  it('asks again at 70% in an audio language chosen after the early request', async () => {
-    const fetchMock = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(new Response(null, { status: 202 }));
-    createNextSession
-      .mockReturnValueOnce({ unwrap: () => Promise.resolve({ streamUrl: '/api/stream/first' }) })
-      .mockReturnValue({ unwrap: () => Promise.resolve({ streamUrl: '/api/stream/lt' }) });
-    const view = renderWithProps({ current: playable });
-    await waitFor(() => expect(createNextSession).toHaveBeenCalledTimes(1));
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(createNextSession.mock.calls[0]![0].preferences).not.toHaveProperty('audioLanguage');
-
-    view.rerender({ current: playable, audioLanguage: 'lt' });
-    act(() =>
-      view.result.current.handleTimeUpdate({ currentTime: 720, duration: 1000 } as PlayerMedia)
-    );
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-    expect(createNextSession).toHaveBeenCalledTimes(2);
-    expect(createNextSession.mock.calls[1]![0].preferences.audioLanguage).toBe('lt');
-    expect(String(fetchMock.mock.calls[0]![0])).toContain('/api/stream/lt/prefetch');
-    fetchMock.mockRestore();
-  });
-
-  it("doesn't join or take a request an earlier playback of the same episode made", async () => {
-    const fetchMock = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(new Response(null, { status: 202 }));
-    let answerOld!: (session: { streamUrl: string }) => void;
-    createNextSession
-      .mockReturnValueOnce({ unwrap: () => new Promise(resolve => (answerOld = resolve)) })
-      .mockReturnValue({ unwrap: () => Promise.resolve({ streamUrl: '/api/stream/new' }) });
-    const view = renderWithProps({ current: playable, audioLanguage: 'en' });
     await waitFor(() => expect(createNextSession).toHaveBeenCalledTimes(1));
 
     // Played again from the start, now in Lithuanian; the old request is still pending
     view.rerender({ current: { ...playable }, audioLanguage: 'lt' });
     act(() =>
-      view.result.current.handleTimeUpdate({ currentTime: 720, duration: 1000 } as PlayerMedia)
+      view.result.current.handleTimeUpdate({ currentTime: 400, duration: 1000 } as PlayerMedia)
     );
     expect(createNextSession).toHaveBeenCalledTimes(2);
     expect(createNextSession.mock.calls[1]![0].preferences.audioLanguage).toBe('lt');
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-    await act(async () => {
-      answerOld({ streamUrl: '/api/stream/old' });
-      await new Promise(resolve => setTimeout(resolve, 0));
-    });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(String(fetchMock.mock.calls[0]![0])).toContain('/api/stream/new/prefetch');
-    fetchMock.mockRestore();
   });
 
-  it('starts no download for a next episode answered after the player closed', async () => {
-    const fetchMock = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(new Response(null, { status: 202 }));
-    let answer!: (session: { streamUrl: string }) => void;
-    createNextSession
-      .mockReturnValueOnce({ unwrap: () => Promise.reject(new Error('no source yet')) })
-      .mockReturnValue({
-        unwrap: () => new Promise(resolve => (answer = resolve)),
-      });
-    const { result, unmount } = renderPrompts(sessionWith({}), 100, nextEpisode);
-    await waitFor(() => expect(createNextSession).toHaveBeenCalledTimes(1));
-    await act(async () => {
-      await Promise.resolve();
-    });
-    act(() => result.current.handleTimeUpdate({ currentTime: 720, duration: 1000 } as PlayerMedia));
-    expect(createNextSession).toHaveBeenCalledTimes(2);
-
-    unmount();
-    answer({ streamUrl: '/api/stream/late' });
-    await act(async () => {
-      await new Promise(resolve => setTimeout(resolve, 0));
-    });
-    expect(fetchMock).not.toHaveBeenCalled();
-    fetchMock.mockRestore();
-  });
-
-  it('refreshes no next episode once the player closed while its request was pending', async () => {
+  it('keeps no next session answered after the player closed', async () => {
     let answer!: (session: { streamUrl: string }) => void;
     createNextSession.mockReturnValue({
       unwrap: () => new Promise(resolve => (answer = resolve)),
     });
-    const { result, unmount } = renderPrompts(sessionWith({}), 100, nextEpisode, 'en');
+    const { result, unmount } = renderPrompts(sessionWith({}), 950, nextEpisode);
     await waitFor(() => expect(createNextSession).toHaveBeenCalledTimes(1));
-    // Reached 70% while the first request (made with the audio language) is pending
-    act(() => result.current.handleTimeUpdate({ currentTime: 720, duration: 1000 } as PlayerMedia));
-    expect(createNextSession).toHaveBeenCalledTimes(1);
-
     unmount();
     await act(async () => {
       answer({ streamUrl: '/api/stream/late' });
-      await new Promise(resolve => setTimeout(resolve, 20));
+      await new Promise(resolve => setTimeout(resolve, 0));
     });
+    expect(result.current.nextCountdown).toBeNull();
     expect(createNextSession).toHaveBeenCalledTimes(1);
   });
 
@@ -394,12 +250,31 @@ describe('usePlaybackPrompts', () => {
     });
 
     act(() => result.current.updatePrompts());
-    expect(result.current.nextCountdown).toBe(50);
+    expect(result.current.nextCountdown).toEqual({ remaining: 50, duration: 90 });
 
     videoRef.current.currentTime = 1000;
     act(() => result.current.updatePrompts());
     expect(completeOnce).toHaveBeenCalledTimes(1);
     expect(onPlayNext).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a stopped countdown stopped, for a prompt drawn again', async () => {
+    createNextSession.mockReturnValue({
+      unwrap: () => Promise.resolve({ streamUrl: '/api/stream/next' }),
+    });
+    const { result, videoRef, onPlayNext } = renderPrompts(sessionWith({}), 950, nextEpisode);
+    await waitFor(() => expect(createNextSession).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    act(() => result.current.updatePrompts());
+    act(() => result.current.cancelNextCountdown());
+    expect(result.current.nextCountdown).toEqual({ remaining: 50, duration: 90, cancelled: true });
+
+    videoRef.current.currentTime = 1000;
+    act(() => result.current.updatePrompts());
+    expect(onPlayNext).not.toHaveBeenCalled();
+    expect(result.current.nextCountdown).toMatchObject({ cancelled: true });
   });
 
   it('prepares a new next episode while the previous one is still being prepared', async () => {

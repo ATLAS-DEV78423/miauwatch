@@ -531,3 +531,45 @@ it('keeps the interactive budget reserve usable while the same background query 
   expect(interactive.find(i => i.type === 'candidate')).toMatchObject({ candidate: { hash } });
   db.close();
 });
+
+it('orders show evidence, language matches, category evidence, unrestricted and fallback providers', async () => {
+  const calls: string[] = [];
+  const { client, admin, db } = setup(url => {
+    calls.push(url.host);
+    return Response.json({ results: [] });
+  });
+  useProviders(
+    db,
+    ['fallback', 'general', 'category', 'italian', 'show'].map((id, index) => ({
+      id,
+      priority: 10 * (index + 1),
+      yaml: idTitle(id, id).replace('en-US', id === 'italian' ? 'it-IT' : 'en-US'),
+    }))
+  );
+  await ready(admin);
+  await client.updateProvider({ id: 'test-general', settings: { targetLanguages: '*' } });
+  await client.updateProvider({ id: 'test-fallback', settings: { targetLanguages: 'fr' } });
+  await client.updateProvider({ id: 'test-italian', settings: { targetLanguages: 'it' } });
+  await collect(
+    client.search({
+      ...request,
+      audioLanguage: 'it',
+      exhaustive: true,
+      preferProviders: ['test-show', 'test-category'],
+      showPreferenceCount: 1,
+    })
+  );
+  expect([...new Set(calls)]).toEqual(['show', 'italian', 'category', 'general', 'fallback']);
+  calls.length = 0;
+  await client.updateProvider({ id: 'test-fallback', settings: { targetLanguages: 'es,it' } });
+  await client.updateProvider({ id: 'test-italian', settings: { targetLanguages: '' } });
+  await collect(
+    client.search({
+      ...request,
+      media: { ...request.media, tmdbId: 124, imdbId: 'tt7654321', title: 'Another Show' },
+      audioLanguage: 'it',
+    })
+  );
+  expect([...new Set(calls)]).toEqual(['fallback', 'italian', 'general', 'category', 'show']);
+  db.close();
+});

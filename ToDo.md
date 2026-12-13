@@ -45,7 +45,9 @@ See [TV source support plan](docs/architecture/tv-source-support.md).
 - [x] When seeking show thumbnails above the progress bar
 - [x] Show episode name/number instead of just the name of the show ( Preparing "{show name} {episode name}" for playback )
 - [x] Update the top bar to include [{back button}, {play from beginning}, {next episode (optional)}], use icons with tooltip
-- [ ] Move skip intro to the left
+- [x] Move skip intro button to the left aligned with the play button, when it becomes visible if no player controls are visible then the skip intro button is focused
+- [x] Next episode button doesn't animate on TV, same as skip intro button when no player controls are visible it auto focus
+- [ ] Investigate why an half downloaded episode is not playing
 
 ## Storage page
 
@@ -124,3 +126,4 @@ See [Downloads, storage, and privacy](docs/features/storage-privacy.md#planned-e
 ## TV
 
 - [ ] Add support for Smart Hub Preview
+- [ ] Fix scrolling search area

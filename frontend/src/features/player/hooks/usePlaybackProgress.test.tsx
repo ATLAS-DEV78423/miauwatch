@@ -199,6 +199,49 @@ describe('usePlaybackProgress', () => {
     );
   });
 
+  it('saves the left episode with its own languages, not those of the one shown next', () => {
+    const store = configureStore({ reducer: { noop: () => null } });
+    const wrapper = ({ children }: PropsWithChildren) => (
+      <Provider store={store}>{children}</Provider>
+    );
+    const episode = (episodeNumber: number) => ({
+      kind: 'episode' as const,
+      showMediaId: 1,
+      seasonNumber: 1,
+      episodeNumber,
+    });
+    const languageChoice = { current: { audioLanguage: 'ja', subtitleLanguage: null } as object };
+    const videoRef = { current: media(600, 1420) };
+    const { result, rerender } = renderHook(
+      ({ target }) => {
+        const resume = useResumePoint(target);
+        return usePlaybackProgress({
+          playable: target,
+          videoRef,
+          audioPreparing: { current: false },
+          delivery: undefined,
+          audioDelivery: undefined,
+          resume,
+          streamingKey: undefined,
+          languageChoice,
+        });
+      },
+      { wrapper, initialProps: { target: episode(7) } }
+    );
+    // As PlayerView does: episode 8 is shown with its own (none yet) before 7's leave is saved.
+    languageChoice.current = {};
+    rerender({ target: episode(8) });
+    result.current.captureLeave(episode(7))?.();
+    expect(saved).toHaveBeenCalledWith({
+      playable: episode(7),
+      positionSeconds: 600,
+      durationSeconds: 1420,
+      state: 'paused',
+      audioLanguage: 'ja',
+      subtitleLanguage: null,
+    });
+  });
+
   it('keeps a target restarted on another source resumable, even in its credits', () => {
     const { result } = renderProgress(media(1336, 1420), undefined, 'key');
     result.current.captureLeave(playable)?.();

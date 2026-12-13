@@ -1,6 +1,7 @@
 export { useInterfaceLanguage, useT } from './I18nContext';
 export { I18nProvider } from './I18nProvider';
 export {
+  KNOWN_LANGUAGES,
   languageName,
   MEDIA_LANGUAGES,
   mediaLanguage,

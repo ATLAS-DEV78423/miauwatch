@@ -9,9 +9,11 @@ import {
   MATROSKA_TAIL_BYTES,
   RESUME_HEADER_BYTES,
   TAIL_INDEXED_FILE,
+  TAIL_PRIORITY_BOOST,
 } from './constants';
 import { getTorrentPieceCount, prefixPieces } from './layout';
 import type { TorrentAttacher } from './torrent-attacher';
+import type { StreamSelectingTorrent } from './types';
 
 /** A claim request as stored: its range resolved and its lifetime turned into an expiry. */
 export const claimInput = (claim: ClaimRequest): ClaimInput => {
@@ -41,6 +43,15 @@ export class ClaimSelection {
   private readonly pausedSources = new Set<number>();
   /** The last queued selection change of each source; see `serializeSelection`. */
   private readonly selectionTails = new Map<number, Promise<void>>();
+  /**
+   * The tails each source's selection put ahead of their files, with the torrent they were
+   * selected on. They are stream selections: WebTorrent merges overlapping or adjacent plain
+   * selections into one at the highest priority, which would raise the whole file to the tail's.
+   */
+  private readonly tailSelections = new Map<
+    number,
+    { torrent: StreamSelectingTorrent; tails: Array<{ range: [number, number]; tag: () => void }> }
+  >();
 
   constructor(
     private readonly storageService: StorageService,
@@ -52,6 +63,39 @@ export class ClaimSelection {
   /** Stop holding a source's selection empty; the next pass applies its claims again. */
   unpause(sourceId: number): void {
     this.pausedSources.delete(sourceId);
+  }
+
+  /**
+   * Drop the tails a source's last selection pass added. Each is removed as the selection it is
+   * (WebTorrent's `_deselect` removes the first stream selection of the range, which may be a
+   * reader's over the same pieces); one already downloaded is gone, dropped by WebTorrent.
+   */
+  private clearTails(sourceId: number): void {
+    const applied = this.tailSelections.get(sourceId);
+    this.tailSelections.delete(sourceId);
+    if (!applied || applied.torrent.destroyed) return;
+    const { torrent, tails } = applied;
+    const items = torrent._selections?._items;
+    if (items && torrent._updateSelections) {
+      let removed = false;
+      for (const { tag } of tails) {
+        const index = items.findIndex(item => item.notify === tag);
+        if (index < 0) continue;
+        items.splice(index, 1);
+        removed = true;
+      }
+      if (removed) torrent._updateSelections();
+      return;
+    }
+    // A torrent that doesn't expose its selections: by range, unless already downloaded.
+    for (const {
+      range: [first, last],
+    } of tails) {
+      let downloaded = true;
+      for (let piece = first; piece <= last && downloaded; piece++)
+        downloaded = torrent.bitfield?.get(piece) === true;
+      if (!downloaded) torrent._deselect(first, last, true);
+    }
   }
 
   /** Run selection changes for one source in order, so the last applied state is the newest. */
@@ -74,9 +118,11 @@ export class ClaimSelection {
     return this.serializeSelection(sourceId, async () => {
       const storage = await this.storageService.getStorageBySource(sourceId);
       const torrent = storage && this.torrents.torrentAt(storage.location);
+      this.clearTails(sourceId);
       if (!torrent?.files?.length) return;
       clearSelection(torrent);
       if (this.pausedSources.has(sourceId)) return;
+      const tails: Array<{ range: [number, number]; tag: () => void }> = [];
       const wanted = new Map<
         string,
         { priority: number; whole: boolean; ranges: Array<[number, number]>; tail: boolean }
@@ -93,7 +139,7 @@ export class ClaimSelection {
         if (claim.rangeEnd === null) entry.whole = true;
         else entry.ranges.push([rangeStart, claim.rangeEnd]);
         if (claim.kind === 'warmup' && rangeStart > 0) entry.ranges.push([0, RESUME_HEADER_BYTES]);
-        if (claim.kind === 'warmup' && TAIL_INDEXED_FILE.test(claim.path)) entry.tail = true;
+        if (TAIL_INDEXED_FILE.test(claim.path)) entry.tail = true;
         wanted.set(claim.path, entry);
       }
       const pieceCount = getTorrentPieceCount(torrent);
@@ -102,18 +148,21 @@ export class ClaimSelection {
         if (!file) continue;
         if (want.whole) {
           file.select(want.priority);
-          continue;
+        } else {
+          for (const [rangeStart, rangeEnd] of want.ranges) {
+            const start = Math.min(rangeStart, file.length - 1);
+            const { firstPiece, lastPiece } = prefixPieces(
+              Number(file.offset ?? 0) + start,
+              Math.min(rangeEnd, file.length) - start,
+              torrent.pieceLength,
+              pieceCount
+            );
+            torrent.select(firstPiece, lastPiece, want.priority);
+          }
         }
-        for (const [rangeStart, rangeEnd] of want.ranges) {
-          const start = Math.min(rangeStart, file.length - 1);
-          const { firstPiece, lastPiece } = prefixPieces(
-            Number(file.offset ?? 0) + start,
-            Math.min(rangeEnd, file.length) - start,
-            torrent.pieceLength,
-            pieceCount
-          );
-          torrent.select(firstPiece, lastPiece, want.priority);
-        }
+        // The player reads the index at the end before it plays anything, so the tail comes
+        // first: a half-downloaded file then starts from local pieces even with no peers. A region
+        // of its own, so the rest of the file keeps its claim's priority.
         if (want.tail) {
           const tailBytes = Math.min(file.length, MATROSKA_TAIL_BYTES);
           const tail = prefixPieces(
@@ -122,9 +171,20 @@ export class ClaimSelection {
             torrent.pieceLength,
             pieceCount
           );
-          torrent.select(tail.firstPiece, tail.lastPiece, want.priority);
+          // Called by WebTorrent as the tail downloads; it is what tells this selection apart.
+          const tag = () => undefined;
+          (torrent as StreamSelectingTorrent)._select(
+            tail.firstPiece,
+            tail.lastPiece,
+            want.priority + TAIL_PRIORITY_BOOST,
+            tag,
+            true
+          );
+          tails.push({ range: [tail.firstPiece, tail.lastPiece], tag });
         }
       }
+      if (tails.length)
+        this.tailSelections.set(sourceId, { torrent: torrent as StreamSelectingTorrent, tails });
     }).finally(() => this.onSelectionChanged());
   }
 
@@ -150,6 +210,7 @@ export class ClaimSelection {
       if (torrent.files && torrent.files.length > 0) {
         this.pausedSources.add(sourceId);
         clearSelection(torrent);
+        this.clearTails(sourceId);
         logger.info('DownloadService', `Paused download for movie source ${sourceId}`);
         return true;
       }

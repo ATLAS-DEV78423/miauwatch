@@ -8,6 +8,8 @@ import type { ProgressListResponse } from '@mytypes/progress.types';
 
 import type { Deps } from './common.types';
 
+const languageCode = z.string().regex(/^[a-z]{2,3}$/);
+
 const progressSchema = z
   .object({
     playable: playableRefSchema,
@@ -15,6 +17,8 @@ const progressSchema = z
     durationSeconds: z.number().finite().positive(),
     state: z.enum(['playing', 'paused', 'completed']),
     streamingKey: z.string().min(1).max(256).optional(),
+    audioLanguage: languageCode.optional(),
+    subtitleLanguage: languageCode.nullable().optional(),
   })
   .strict()
   .refine(value => value.positionSeconds <= value.durationSeconds, {

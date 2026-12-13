@@ -9,6 +9,7 @@ const {
   createSession,
   updateProgress,
   resumeEntry,
+  progressEntries,
   startAudioPlayback,
   stopAudioPlayback,
   searchSubtitles,
@@ -19,6 +20,7 @@ const {
   createSession: vi.fn(),
   updateProgress: vi.fn(),
   resumeEntry: { current: undefined as ProgressEntry | undefined },
+  progressEntries: { current: [] as ProgressEntry[] },
   startAudioPlayback: vi.fn(),
   stopAudioPlayback: vi.fn(),
 }));
@@ -77,7 +79,7 @@ vi.mock('@features/notifications/api/notifications.api', async () => {
 vi.mock('@features/player/lib/audio-playback', () => ({ startAudioPlayback }));
 vi.mock('@features/progress/api/progress.api', () => ({
   progressForPlayable: () => resumeEntry.current,
-  useGetProgressQuery: () => ({ data: { progress: [] } }),
+  useGetProgressQuery: () => ({ data: { progress: progressEntries.current } }),
   useUpdateProgressMutation: () => [updateProgress],
 }));
 vi.mock('@features/realtime/realtime.middleware', () => ({
@@ -194,6 +196,7 @@ describe('PlayerView', () => {
       unwrap: () => Promise.resolve({ configured: false, available: false, candidates: [] }),
     });
     resumeEntry.current = undefined;
+    progressEntries.current = [];
     startAudioPlayback.mockReset().mockReturnValue(stopAudioPlayback);
     stopAudioPlayback.mockReset();
   });
@@ -665,7 +668,7 @@ describe('PlayerView', () => {
     expect(play).toHaveFocus();
   });
 
-  it('reaches Skip intro with the arrows, between the video and play/pause', async () => {
+  async function renderBeforeIntro() {
     createSession.mockReturnValue({
       unwrap: () =>
         Promise.resolve({
@@ -680,18 +683,45 @@ describe('PlayerView', () => {
           },
         }),
     });
-    render(<PlayerView playable={playable} title="Episode 1" onBack={vi.fn()} />);
+    const view = render(<PlayerView playable={playable} title="Episode 1" onBack={vi.fn()} />);
     const video = (await screen.findByLabelText('Episode 1')) as HTMLVideoElement;
     Object.defineProperty(video, 'duration', { configurable: true, value: 1469 });
     fireEvent.durationChange(video);
     const seek = screen.getByRole('slider', { name: 'Seek' });
     await waitFor(() => expect(seek).toBeEnabled());
+    const controls = screen.getByLabelText('Playback controls');
+    act(() => controls.focus());
+    return { video, controls, view };
+  }
+
+  it('focuses Skip intro on entry with hidden controls and skips on the first Confirm', async () => {
+    const { video, controls, view } = await renderBeforeIntro();
+    Object.defineProperty(video, 'paused', { configurable: true, value: false });
+    fireEvent.play(video);
+    vi.useFakeTimers();
+    try {
+      fireEvent.pointerMove(controls);
+      act(() => vi.advanceTimersByTime(3000));
+      video.currentTime = 150;
+      fireEvent.timeUpdate(video);
+      const skip = screen.getByRole('button', { name: 'Skip intro' });
+      expect(skip).toHaveFocus();
+      expect(screen.getByRole('banner', { hidden: true })).toHaveAttribute('data-hidden');
+      fireEvent.keyDown(skip, { key: 'Enter' });
+      expect(video.currentTime).toBe(204);
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it('reaches Skip intro with the arrows, between the video and play/pause', async () => {
+    const { video, controls } = await renderBeforeIntro();
     video.currentTime = 150;
     fireEvent.timeUpdate(video);
-    const controls = screen.getByLabelText('Playback controls');
+    expect(controls).toHaveFocus();
     const press = (key: string) =>
       fireEvent.keyDown(document.activeElement ?? document.body, { key });
-    act(() => controls.focus());
 
     press('ArrowDown');
     const skip = screen.getByRole('button', { name: 'Skip intro' });
@@ -1202,6 +1232,15 @@ describe('PlayerView', () => {
     await waitFor(() => expect(createSession).toHaveBeenCalledTimes(2));
     expect(createSession.mock.lastCall?.[0].sourceId).toBe(7);
     expect(screen.queryByRole('button', { name: 'Switch to English audio' })).toBeNull();
+
+    // The switch is the viewer's choice: reported with progress, for the next episode
+    const playing = (await screen.findByLabelText('Audio offer fixture')) as HTMLVideoElement;
+    Object.defineProperty(playing, 'duration', { configurable: true, value: 100 });
+    playing.currentTime = 20;
+    fireEvent.pause(playing);
+    await waitFor(() =>
+      expect(updateProgress).toHaveBeenCalledWith(expect.objectContaining({ audioLanguage: 'en' }))
+    );
   });
 
   it('puts away the audio offer when the viewer keeps the audio', async () => {
@@ -1346,6 +1385,146 @@ describe('PlayerView', () => {
       );
     }
   );
+
+  it('plays an episode in the languages chosen for its show, and reports them', async () => {
+    const episode = (episodeNumber: number) => ({
+      kind: 'episode' as const,
+      showMediaId: 9001,
+      seasonNumber: 1,
+      episodeNumber,
+    });
+    progressEntries.current = [
+      {
+        playable: episode(2),
+        positionSeconds: 1400,
+        durationSeconds: 1400,
+        state: 'completed',
+        updatedAt: '2026-12-12T10:00:00Z',
+        audioLanguage: 'en',
+        subtitleLanguage: 'it',
+      },
+    ];
+    createSession.mockReturnValue({ unwrap: () => Promise.resolve(session) });
+    render(<PlayerView playable={episode(3)} title="Episode 3" onBack={vi.fn()} />);
+    const video = (await screen.findByLabelText('Episode 3')) as HTMLVideoElement;
+    expect(createSession.mock.calls[0]![0].preferences.audioLanguage).toBe('en');
+    // Italian subtitles turned on, from any provider
+    await waitFor(() =>
+      expect(searchSubtitles).toHaveBeenCalledWith(
+        expect.objectContaining({ language: 'it', refresh: false })
+      )
+    );
+    expect(searchSubtitles).toHaveBeenCalledWith(expect.not.objectContaining({ localOnly: true }));
+
+    Object.defineProperty(video, 'duration', { configurable: true, value: 100 });
+    video.currentTime = 20;
+    fireEvent.pause(video);
+    await waitFor(() =>
+      expect(updateProgress).toHaveBeenCalledWith(
+        expect.objectContaining({
+          playable: episode(3),
+          audioLanguage: 'en',
+          subtitleLanguage: 'it',
+        })
+      )
+    );
+  });
+
+  it('carries the audio chosen in an episode to the next one before its report is saved', async () => {
+    const episode = (episodeNumber: number) => ({
+      kind: 'episode' as const,
+      showMediaId: 9001,
+      seasonNumber: 1,
+      episodeNumber,
+    });
+    const track = (index: number, language: string) => ({
+      index,
+      language,
+      title: null,
+      codec: 'ac3',
+      channels: 6,
+      isDefault: index === 0,
+    });
+    progressEntries.current = [];
+    createSession.mockReturnValue({
+      unwrap: () =>
+        Promise.resolve({
+          ...session,
+          delivery: {
+            mode: 'audio-transcode',
+            audioCodec: 'ac3',
+            durationSeconds: 120,
+            mimeType: 'video/mp4',
+            defaultAudioTrackIndex: 0,
+            audioTracks: [track(0, 'fra'), track(1, 'eng')],
+          },
+        }),
+    });
+    const view = render(<PlayerView playable={episode(3)} title="Episode 3" onBack={vi.fn()} />);
+    await screen.findByLabelText('Episode 3');
+    await waitFor(() => expect(startAudioPlayback).toHaveBeenCalled());
+    act(() => startAudioPlayback.mock.lastCall?.[0].onReady());
+    fireEvent.click(screen.getByRole('button', { name: 'Audio' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'English' }));
+
+    // The cached progress list doesn't have the choice yet
+    const requests = createSession.mock.calls.length;
+    view.rerender(<PlayerView playable={episode(4)} title="Episode 4" onBack={vi.fn()} />);
+    await waitFor(() => expect(createSession.mock.calls.length).toBeGreaterThan(requests));
+    expect(createSession.mock.lastCall![0]).toMatchObject({
+      playable: episode(4),
+      preferences: expect.objectContaining({ audioLanguage: 'en' }),
+    });
+  });
+
+  it('keeps subtitles off for a show whose subtitles were turned off', async () => {
+    const episode = (episodeNumber: number) => ({
+      kind: 'episode' as const,
+      showMediaId: 9001,
+      seasonNumber: 1,
+      episodeNumber,
+    });
+    progressEntries.current = [
+      {
+        playable: episode(2),
+        positionSeconds: 1400,
+        durationSeconds: 1400,
+        state: 'completed',
+        updatedAt: '2026-12-12T10:00:00Z',
+        subtitleLanguage: null,
+      },
+    ];
+    createSession.mockReturnValue({
+      unwrap: () =>
+        Promise.resolve({
+          ...session,
+          delivery: {
+            mode: 'direct',
+            durationSeconds: 120,
+            mimeType: 'video/mp4',
+            defaultAudioTrackIndex: 0,
+            audioTracks: [
+              {
+                index: 0,
+                language: 'jpn',
+                title: null,
+                codec: 'aac',
+                channels: 2,
+                isDefault: true,
+              },
+            ],
+          },
+        }),
+    });
+    render(<PlayerView playable={episode(3)} title="Episode 3" onBack={vi.fn()} />);
+    // Foreign audio would turn them on, but the viewer turned them off for this show
+    await waitFor(() =>
+      expect(searchSubtitles).toHaveBeenCalledWith(expect.objectContaining({ localOnly: true }))
+    );
+    expect(searchSubtitles).not.toHaveBeenCalledWith(
+      expect.not.objectContaining({ localOnly: true })
+    );
+  });
 
   it('turns subtitles on when foreign audio arrives with a delivery after the session', async () => {
     createSession.mockReturnValue({
@@ -1667,7 +1846,7 @@ describe('PlayerView', () => {
     expect(stopAudioPlayback).toHaveBeenCalledTimes(4);
   });
 
-  it('searches ahead at playback start and requests the next episode download at 70%', async () => {
+  it('searches ahead at playback start and leaves the next episode download to the server', async () => {
     const nextEpisode = {
       playable: { kind: 'episode' as const, showMediaId: 9001, seasonNumber: 1, episodeNumber: 2 },
       title: 'Episode 2',
@@ -1698,22 +1877,85 @@ describe('PlayerView', () => {
       );
 
       Object.defineProperty(video, 'duration', { configurable: true, value: 100 });
-      video.currentTime = 69;
+      video.currentTime = 90;
       fireEvent.timeUpdate(video);
+      await act(async () => {
+        await Promise.resolve();
+      });
       expect(fetchMock).not.toHaveBeenCalled();
-      video.currentTime = 70;
-      fireEvent.timeUpdate(video);
-
-      await waitFor(() =>
-        expect(fetchMock).toHaveBeenCalledWith('/api/stream/next-key/prefetch', {
-          method: 'POST',
-          cache: 'no-store',
-        })
-      );
+      expect(createSession).toHaveBeenCalledTimes(2);
     } finally {
       vi.unstubAllGlobals();
     }
   });
+
+  it.each(['Enter', 'ArrowRight'])(
+    'focuses the next episode prompt with hidden controls and handles %s',
+    async key => {
+      const nextEpisode = {
+        playable: {
+          kind: 'episode' as const,
+          showMediaId: 9001,
+          seasonNumber: 1,
+          episodeNumber: 2,
+        },
+        title: 'Episode 2',
+      };
+      createSession.mockReturnValue({
+        unwrap: () =>
+          Promise.resolve({
+            ...session,
+            delivery: {
+              mode: 'direct',
+              durationSeconds: 120,
+              creditsStartSeconds: 80,
+              mimeType: 'video/mp4',
+            },
+          }),
+      });
+      const onPlayNext = vi.fn();
+      const view = render(
+        <PlayerView
+          playable={playable}
+          title="Episode 1"
+          onBack={vi.fn()}
+          nextEpisode={nextEpisode}
+          onPlayNext={onPlayNext}
+        />
+      );
+      const video = (await screen.findByLabelText('Episode 1')) as HTMLVideoElement;
+      await waitFor(() => expect(createSession).toHaveBeenCalledTimes(2));
+      Object.defineProperty(video, 'paused', { configurable: true, value: false });
+      fireEvent.play(video);
+      vi.useFakeTimers();
+      try {
+        fireEvent.pointerMove(screen.getByLabelText('Playback controls'));
+        act(() => vi.advanceTimersByTime(3000));
+        video.currentTime = 80;
+        fireEvent.timeUpdate(video);
+        const next = screen.getByRole('button', { name: 'Play next episode (5s)' });
+        expect(next).toHaveFocus();
+        expect(next).toHaveAttribute('data-progress');
+        video.currentTime = 82;
+        fireEvent.timeUpdate(video);
+        expect(next.querySelector('[aria-hidden="true"]')).toHaveStyle({
+          animationDelay: '-2000ms',
+        });
+        fireEvent.keyDown(next, { key });
+        if (key === 'Enter') expect(onPlayNext).toHaveBeenCalledTimes(1);
+        else {
+          expect(screen.getByRole('button', { name: 'Stay on this episode' })).toHaveFocus();
+          expect(next).not.toHaveAttribute('data-progress');
+          video.currentTime = 86;
+          fireEvent.timeUpdate(video);
+          expect(onPlayNext).not.toHaveBeenCalled();
+        }
+      } finally {
+        view.unmount();
+        vi.useRealTimers();
+      }
+    }
+  );
 
   it('uses a five-second chapter countdown and suppresses auto-next for combined files', async () => {
     const nextEpisode = {
@@ -1755,7 +1997,7 @@ describe('PlayerView', () => {
       await waitFor(() => expect(createSession).toHaveBeenCalledTimes(2));
       video.currentTime = 80;
       fireEvent.timeUpdate(video);
-      expect(screen.getByRole('button', { name: 'Play next episode (5s)' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Play next episode (5s)' })).not.toHaveFocus();
       video.currentTime = 85;
       fireEvent.timeUpdate(video);
       expect(onPlayNext).toHaveBeenCalledTimes(1);

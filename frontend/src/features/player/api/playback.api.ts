@@ -12,6 +12,8 @@ import { t } from '@shared/i18n';
 import { selectCurrentSessionId } from '@store/slices/auth';
 import type { RootState } from '@store/store';
 
+import { prebufferKey, type TvBuffer } from '../lib/tv-prebuffer';
+
 export type PlaybackPreferences =
   import('@miauwatch/backend').CreatePlaybackSessionRequest['preferences'];
 
@@ -99,10 +101,24 @@ export const playbackApi = createApi({
         });
       },
     }),
+    prebuffer: builder.mutation<
+      { buffer: TvBuffer | null },
+      Pick<CreatePlaybackSessionRequest, 'playable' | 'preferences'>
+    >({
+      async queryFn(input, api) {
+        return request<{ buffer: TvBuffer | null }>(api, t('api.failedToStartPlayback'), headers =>
+          backendClient.api.playback.prebuffer.$post({ json: input }, { headers })
+        );
+      },
+    }),
     createSession: builder.mutation<CreatePlaybackSessionResponse, CreatePlaybackSessionRequest>({
       async queryFn({ playable, preferences, deferDownload, avoidSourceIds, sourceId }, api) {
         const session = selectCurrentSessionId(api.getState() as RootState);
         const headers: Record<string, string> = session ? { 'X-Session-Id': session } : {};
+        const key =
+          session && !deferDownload && !sourceId && !avoidSourceIds?.length
+            ? prebufferKey(session, playable, preferences.audioLanguage)
+            : undefined;
         return authenticatedRequest<CreatePlaybackSessionResponse>({
           requestFn: () =>
             backendClient.api.playback.sessions.$post(
@@ -110,6 +126,7 @@ export const playbackApi = createApi({
                 json: {
                   playable,
                   preferences,
+                  ...(key ? { prebufferKey: key } : {}),
                   ...(deferDownload ? { deferDownload } : {}),
                   // Sources this browser failed to play, so the backend picks another one.
                   ...(avoidSourceIds?.length ? { avoidSourceIds } : {}),
@@ -133,6 +150,7 @@ export const playbackApi = createApi({
 });
 
 export const {
+  usePrebufferMutation,
   useCreateSessionMutation,
   useSearchSubtitlesMutation,
   useGetAudioSourcesQuery,

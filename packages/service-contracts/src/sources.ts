@@ -96,6 +96,10 @@ export interface SourceSearchRequest {
    * searches collect both for the shared pool).
    */
   transport?: SourceTransport;
+  /** Audio preference for ranking only. Unlike language it does not change the queries. */
+  audioLanguage?: string;
+  /** Leading preferred providers with evidence from this show, ahead of language defaults. */
+  showPreferenceCount?: number;
 }
 export type MatchedBy = 'imdb' | 'tmdb' | 'tvdb' | 'anidb' | 'anilist' | 'kitsu' | 'title';
 export type Accuracy = 'high' | 'medium' | 'low';

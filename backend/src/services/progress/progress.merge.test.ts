@@ -32,4 +32,29 @@ describe('two-way playback progress merge', () => {
     const local = entry('2026-10-04T10:00:00Z');
     expect(mergeProgress([local], [])).toEqual([local]);
   });
+
+  it('keeps the local languages, subtitles turned off included, under newer remote progress', () => {
+    const local: ProgressEntry = {
+      ...entry('2026-10-04T10:00:00Z'),
+      audioLanguage: 'it',
+      subtitleLanguage: null,
+    };
+    const remote = { ...entry('2026-10-04T11:00:00Z', 'completed'), positionSeconds: 90 };
+    expect(mergeProgress([local], [remote])).toEqual([
+      {
+        ...remote,
+        audioLanguage: 'it',
+        subtitleLanguage: null,
+        // Chosen with the local progress, not with the newer remote one.
+        audioLanguageAt: local.updatedAt,
+        subtitleLanguageAt: local.updatedAt,
+      },
+    ]);
+  });
+
+  it('keeps the languages an entry chose over the other entry', () => {
+    const local: ProgressEntry = { ...entry('2026-10-04T12:00:00Z'), subtitleLanguage: 'en' };
+    const remote: ProgressEntry = { ...entry('2026-10-04T11:00:00Z'), subtitleLanguage: null };
+    expect(mergeProgress([local], [remote])).toEqual([local]);
+  });
 });

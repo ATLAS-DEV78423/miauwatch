@@ -202,7 +202,10 @@ export interface AVPlay {
       | 'PLAYER_DISPLAY_MODE_AUTO_ASPECT_RATIO'
   ) => void;
   setListener: (listener: AVPlayListeners) => void;
-  setStreamingProperty: (property: 'SET_MODE_4K', value: 'TRUE' | 'FALSE') => void;
+  setStreamingProperty: {
+    (property: 'SET_MODE_4K', value: 'TRUE' | 'FALSE'): void;
+    (property: 'PREBUFFER_MODE', value: string): void;
+  };
   /** How much AVPlay buffers before it plays (`FOR_PLAY`) and after it ran dry (`FOR_RESUME`). */
   setBufferingParam?: (
     option: 'PLAYER_BUFFER_FOR_PLAY' | 'PLAYER_BUFFER_FOR_RESUME',
@@ -217,6 +220,7 @@ export interface AVPlay {
 
 export interface WebApis {
   avplay: AVPlay;
+  avplaystore?: { getPlayer(): AVPlay };
   productinfo?: {
     isUdPanelSupported: () => boolean;
     /** Starts with the model year: `23_PTM_QTV_T09` is a 2023 TV. */

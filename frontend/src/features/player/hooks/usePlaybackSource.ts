@@ -407,6 +407,7 @@ export function usePlaybackSource({
     }
     setError(null);
     setStatus('preparing');
+    performance.mark?.('playback-request');
     onRequestStart();
 
     // Sources this player already failed to play: the backend cannot see a browser rejection.
@@ -442,6 +443,7 @@ export function usePlaybackSource({
           return;
         }
         setStatus(result.preparation.state === 'warm' ? 'ready' : 'preparing');
+        performance.mark?.('playback-session');
         onSessionCreated(result);
         sessionSubtitleKey.current = subtitleKeyRef.current;
         // The session can render before this settles (its store update may flush first): the

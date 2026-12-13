@@ -450,6 +450,7 @@ describe('SourceService', () => {
       await jest.advanceTimersByTimeAsync(0);
 
       expect(providerStats.planMovie).toHaveBeenCalledWith('it');
+      expect(mockSourcesClient.search.mock.calls[0][0].audioLanguage).toBe('it');
       expect(mockSourcesClient.search.mock.calls[0][0].preferProviders).toEqual(['ilcorsaronero']);
       expect(providerStats.addSourceProviders).toHaveBeenCalledWith(52, ['torrentio', 'nyaa']);
       expect(providerStats.addUnitSourceProviders).toHaveBeenCalledWith(`m:${mockMovie.id}`, 52, [
@@ -969,6 +970,21 @@ describe('SourceService', () => {
       await search();
       await search();
 
+      expect(releases).toHaveBeenCalledTimes(1);
+    });
+
+    it('skips weak swarm discovery only while the local file can play', async () => {
+      const { search, releases, episodeSources } = setupEpisodeTest(true);
+      const match = {
+        episodeId: 5,
+        sourceId: 11,
+        matchKind: 'single',
+        source: { id: 11, broadcasters: 0 },
+      };
+      episodeSources.findByEpisodeId.mockReset().mockResolvedValue([match]);
+      expect(await search({ locallyPlayable: async () => true })).toEqual([match]);
+      expect(releases).not.toHaveBeenCalled();
+      await search({ locallyPlayable: async () => false });
       expect(releases).toHaveBeenCalledTimes(1);
     });
 

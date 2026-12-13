@@ -9,7 +9,7 @@ import type {
   ProgressUpdateRequest,
 } from '@mytypes/progress.types';
 import type { PlaybackGrantRepository } from '@repositories/playback-grant.repository';
-import type { ProgressRepository } from '@repositories/progress.repository';
+import { type ProgressRepository, SUBTITLES_OFF } from '@repositories/progress.repository';
 import type { ListClientService } from '@services/list/list-client.service';
 import type { EpisodeNumberingService } from '@services/media/episode-numbering.service';
 import type { WatchOnceCleanupService } from '@services/playback/watch-once-cleanup.service';
@@ -23,6 +23,7 @@ export class ProgressService {
     string,
     { expiresAt: number; entries: ProgressEntry[] }
   >();
+  private readonly listeners = new Set<(userId: string, update: ProgressUpdateRequest) => void>();
 
   constructor(
     database: Database,
@@ -42,6 +43,13 @@ export class ProgressService {
    */
   async update(userId: string, update: ProgressUpdateRequest): Promise<void> {
     await this.progressRepository.upsert(userId, update);
+    for (const listener of this.listeners) {
+      try {
+        listener(userId, update);
+      } catch (error) {
+        logger.warn('Progress', 'A progress listener failed', error);
+      }
+    }
     if (update.state === 'completed' && update.streamingKey && this.grants && this.reclaim) {
       try {
         // The streaming key names this session's grant: progress is per user and title, so the
@@ -74,6 +82,12 @@ export class ProgressService {
     }
   }
 
+  /** Hear every saved progress update (the next episode's prefetch follows it). */
+  onUpdate(listener: (userId: string, update: ProgressUpdateRequest) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
   /**
    * Return local and imported progress, newest first, with local entries winning timestamp ties.
    * An unavailable or failing list service contributes no entries. Repository failures propagate;
@@ -97,6 +111,13 @@ export class ProgressService {
         durationSeconds: item.durationSeconds,
         state: item.state,
         updatedAt: item.updatedAt.toISOString(),
+        ...(item.audioLanguage ? { audioLanguage: item.audioLanguage } : {}),
+        ...(item.subtitleLanguage
+          ? {
+              subtitleLanguage:
+                item.subtitleLanguage === SUBTITLES_OFF ? null : item.subtitleLanguage,
+            }
+          : {}),
       })),
       remote
     );
@@ -147,9 +168,11 @@ export class ProgressService {
     );
   }
 
-  /** The progress Trakt receives: its numbering, and never the session's streaming key. */
+  /** The progress Trakt receives: its numbering, and never the session's key or languages. */
   private async exported({
     streamingKey: _streamingKey,
+    audioLanguage: _audioLanguage,
+    subtitleLanguage: _subtitleLanguage,
     ...progress
   }: ProgressUpdateRequest): Promise<PlaybackProgressState> {
     if (!this.numbering) return progress;

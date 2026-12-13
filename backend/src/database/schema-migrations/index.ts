@@ -4,6 +4,7 @@ import { AddGrantCompletedAt1797120000000 } from './AddGrantCompletedAt179712000
 import { AddLanguagePreferences1795286483967 } from './AddLanguagePreferences1795286483967';
 import { AddMediaProbeVersion1795936251934 } from './AddMediaProbeVersion1795936251934';
 import { AddMediaVariant1794649236030 } from './AddMediaVariant1794649236030';
+import { AddProgressLanguages1797724800000 } from './AddProgressLanguages1797724800000';
 import { AddProviderLanguageStats1796835683659 } from './AddProviderLanguageStats1796835683659';
 import { AddSourceLanguages1796515200000 } from './AddSourceLanguages1796515200000';
 import { AddSourceTransport1796860800000 } from './AddSourceTransport1796860800000';
@@ -27,4 +28,5 @@ export const schemaMigrations: SchemaMigration[] = [
   AddProviderLanguageStats1796835683659,
   AddSourceTransport1796860800000,
   AddGrantCompletedAt1797120000000,
+  AddProgressLanguages1797724800000,
 ];

@@ -85,6 +85,7 @@ export function useHomeNavigation({
 
   const openPlayer = useCallback(
     (next: PlayableRef, parent?: AppRoute) => {
+      performance.mark?.('playback-click');
       navigate(
         next.kind === 'movie'
           ? { type: 'moviePlayer', mediaId: next.mediaId }

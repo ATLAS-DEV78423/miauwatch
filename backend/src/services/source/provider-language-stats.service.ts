@@ -117,6 +117,7 @@ export function preferenceOrder(bands: readonly ProviderBand[], random = Math.ra
 export interface SearchPlan {
   /** Providers to ask first, best band first. */
   preferProviders: string[];
+  showPreferenceCount?: number;
   /** Ask every provider: the title has no searches yet to learn from. */
   exhaustive: boolean;
 }
@@ -156,8 +157,10 @@ export class ProviderLanguageStatsService {
     const others = category
       ? (await this.categoryBands(category, wanted)).filter(band => !known.has(band.providerId))
       : [];
+    const show = preferenceOrder(own, this.random);
     return {
-      preferProviders: preferenceOrder([...own, ...others], this.random),
+      preferProviders: [...show, ...preferenceOrder(others, this.random)],
+      showPreferenceCount: show.length,
       exhaustive: false,
     };
   }

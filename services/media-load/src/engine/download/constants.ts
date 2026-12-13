@@ -13,6 +13,11 @@ export const RESUME_HEADER_BYTES = 4 * 1024 * 1024;
 export const RESUME_LEAD_BYTES = 16 * 1024 * 1024;
 /** Containers whose index may sit at the end of the file, so warmups also fetch the tail. */
 export const TAIL_INDEXED_FILE = /\.(mkv|webm|mp4|m4v|mov)$/i;
+/**
+ * Added to a claim's priority for its file's tail: WebTorrent shuffles selections of equal
+ * priority, so the tail would otherwise wait behind the sequential body. Stays below readahead.
+ */
+export const TAIL_PRIORITY_BOOST = 1;
 /** Pieces, from the one a reader is blocked on, that it selects and marks critical. */
 export const READER_WINDOW_PIECES = 2;
 /** Above every claim priority: a reader is waiting on these bytes right now. */

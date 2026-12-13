@@ -482,6 +482,12 @@ export class RealtimeGateway {
               durationSeconds: message.durationSeconds,
               state: message.state,
               ...(message.streamingKey ? { streamingKey: message.streamingKey } : {}),
+              ...(message.audioLanguage !== undefined
+                ? { audioLanguage: message.audioLanguage }
+                : {}),
+              ...(message.subtitleLanguage !== undefined
+                ? { subtitleLanguage: message.subtitleLanguage }
+                : {}),
             });
             this.send(state, {
               type: 'progress-ack',
@@ -996,7 +1002,11 @@ export class RealtimeGateway {
       (value.streamingKey === undefined ||
         (typeof value.streamingKey === 'string' &&
           value.streamingKey.length > 0 &&
-          value.streamingKey.length <= 256))
+          value.streamingKey.length <= 256)) &&
+      (value.audioLanguage === undefined || isLanguageCode(value.audioLanguage)) &&
+      (value.subtitleLanguage === undefined ||
+        value.subtitleLanguage === null ||
+        isLanguageCode(value.subtitleLanguage))
     );
   }
 
@@ -1054,4 +1064,9 @@ export class RealtimeGateway {
 /** Only a VPN check that reports the connection unprotected fences the engine off its peers. */
 function isNetworkProtected(status: ServiceInstanceStatus): boolean {
   return status.vpn !== 'unprotected';
+}
+
+/** An ISO 639 code as the player reports a chosen language. */
+function isLanguageCode(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-z]{2,3}$/.test(value);
 }

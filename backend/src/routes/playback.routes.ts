@@ -38,6 +38,22 @@ export const createPlaybackRoutes = ({
       }
     )
     .post(
+      '/prebuffer',
+      rateLimitGuard(30),
+      authGuard(),
+      zValidator(
+        'json',
+        createPlaybackSessionRequestSchema.pick({ playable: true, preferences: true })
+      ),
+      async c => {
+        const { user, sessionId } = c.get('sessionInfo');
+        const { playable, preferences } = c.req.valid('json');
+        return c.json({
+          buffer: await playbackSessionService.prebuffer(user.id, sessionId, playable, preferences),
+        });
+      }
+    )
+    .post(
       '/sessions',
       rateLimitGuard(10),
       authGuard(),
@@ -45,6 +61,12 @@ export const createPlaybackRoutes = ({
       async c => {
         const session = c.get('sessionInfo');
         const request = c.req.valid('json');
+        let previous = performance.now();
+        const onStage = (name: string) => {
+          const now = performance.now();
+          c.header('Server-Timing', `${name};dur=${(now - previous).toFixed(1)}`, { append: true });
+          previous = now;
+        };
         let result;
         try {
           result = await playbackSessionService.create(
@@ -52,6 +74,7 @@ export const createPlaybackRoutes = ({
             request.playable,
             request.preferences,
             {
+              ...(request.prebufferKey ? { prebufferKey: request.prebufferKey, onStage } : {}),
               ...(request.deferDownload ? { deferDownload: true } : {}),
               ...(request.avoidSourceIds?.length ? { avoidSourceIds: request.avoidSourceIds } : {}),
               ...(request.sourceId ? { sourceId: request.sourceId } : {}),

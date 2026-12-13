@@ -421,8 +421,9 @@ describe('PlayerView on a Samsung TV', () => {
         }),
     });
     const view = render(<PlayerView playable={playable} title="Movie" onBack={vi.fn()} />);
-    await waitFor(() => expect(createSession).toHaveBeenCalled());
     await act(async () => undefined);
+    // The saved progress also holds the languages chosen for the title: the session waits for it
+    expect(createSession).not.toHaveBeenCalled();
     expect(avplay.open).not.toHaveBeenCalled();
 
     resumeEntry.current = {

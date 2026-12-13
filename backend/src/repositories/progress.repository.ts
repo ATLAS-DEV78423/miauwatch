@@ -7,7 +7,12 @@ import { playableKey } from '@mytypes/playable.types';
 
 export type ProgressUpdate = Pick<Progress, 'durationSeconds' | 'positionSeconds' | 'state'> & {
   playable: PlayableRef;
+  audioLanguage?: string;
+  subtitleLanguage?: string | null;
 };
+
+/** Stored for subtitles the viewer turned off. */
+export const SUBTITLES_OFF = 'off';
 
 export class ProgressRepository {
   private readonly progressRepository: Repository<Progress>;
@@ -24,6 +29,11 @@ export class ProgressRepository {
       positionSeconds: update.positionSeconds,
       durationSeconds: update.durationSeconds,
       state: update.state,
+      // A report without a choice keeps the one already stored.
+      ...(update.audioLanguage !== undefined ? { audioLanguage: update.audioLanguage } : {}),
+      ...(update.subtitleLanguage !== undefined
+        ? { subtitleLanguage: update.subtitleLanguage ?? SUBTITLES_OFF }
+        : {}),
       // SQLite upsert does not apply TypeORM's UpdateDateColumn automatically on conflict.
       updatedAt: new Date(),
     } satisfies Partial<Progress>;

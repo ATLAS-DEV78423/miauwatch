@@ -66,6 +66,9 @@ export function applyProgressUpdate(
       if (existing) {
         Object.assign(existing, next);
         delete existing.nextEpisode;
+        // A language reported now was chosen now, not when an older report chose the one before.
+        if (update.audioLanguage !== undefined) delete existing.audioLanguageAt;
+        if (update.subtitleLanguage !== undefined) delete existing.subtitleLanguageAt;
       } else {
         draft.progress.push(next);
       }

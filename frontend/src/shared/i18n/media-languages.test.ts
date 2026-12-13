@@ -35,5 +35,19 @@ describe('primaryLanguage', () => {
       expect(mediaLanguage('eng')).toBe('en');
       expect(mediaLanguage('jpn')).toBe('ja');
     });
+
+    it('matches a Dutch track, in either three-letter form, to the device language', () => {
+      expect(mediaLanguage('dut')).toBe(mediaLanguage('nl'));
+      expect(mediaLanguage('nld')).toBe('nl');
+    });
+  });
+});
+
+describe('mediaLanguage', () => {
+  it('gives only codes saved progress accepts: two or three lowercase letters', () => {
+    expect(mediaLanguage('it-IT')).toBe('it');
+    expect(mediaLanguage('fil')).toBe('fil');
+    expect(mediaLanguage('chinese')).toBeUndefined();
+    expect(mediaLanguage('not a language')).toBeUndefined();
   });
 });
