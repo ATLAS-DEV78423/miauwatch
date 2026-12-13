@@ -438,3 +438,81 @@ jobs:
 
       - name: Inspect image
         run: docker buildx imagetools inspect "${IMAGE}:${{ steps.meta.outputs.version }}"
+
+  publish-tv-beta:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [publish-manifest, tizen-tv]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: publish-tv-beta
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: ./.github/actions/setup-test-environment
+
+      - name: Package the Samsung TV beta
+        run: |
+          TIZEN_BUILD_NUMBER=$(git rev-list --first-parent --count HEAD) scripts/package-tizen.sh
+          unzip -tq dist/miauwatch.wgt
+
+      - name: Publish rolling prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A slower run or a retry must never roll the beta back.
+          if git show-ref --verify --quiet refs/tags/beta && ! git merge-base --is-ancestor refs/tags/beta HEAD; then
+            echo "Beta already points to a different or newer build."
+            exit 0
+          fi
+          notes="Samsung TV build from $GITHUB_SHA. Open miauwatch.wgt in Apps2Samsung using Custom WGT/TPK."
+          asset=miauwatch.wgt
+          staged=miauwatch.wgt.upload
+          backup=miauwatch.wgt.previous
+          asset_url() {
+            gh release view beta --json assets --jq ".assets[] | select(.name == \"$1\") | .apiUrl"
+          }
+          rename_asset() {
+            gh api -X PATCH "$(asset_url "$1")" -f name="$2" >/dev/null
+          }
+          if gh release view beta >/dev/null 2>&1; then
+            git push origin HEAD:refs/tags/beta --force-with-lease=refs/tags/beta:$(git rev-parse refs/tags/beta)
+
+            # Upload under a temporary name and check it round-trips before touching the live
+            # download, so a failed upload leaves the current beta in place.
+            mkdir -p "$RUNNER_TEMP/beta-upload" "$RUNNER_TEMP/beta-verify"
+            cp dist/miauwatch.wgt "$RUNNER_TEMP/beta-upload/$staged"
+            gh release upload beta "$RUNNER_TEMP/beta-upload/$staged" --clobber
+            gh release download beta --pattern "$staged" --dir "$RUNNER_TEMP/beta-verify" --clobber
+            expected=$(sha256sum dist/miauwatch.wgt | cut -d' ' -f1)
+            actual=$(sha256sum "$RUNNER_TEMP/beta-verify/$staged" | cut -d' ' -f1)
+            if [ "$expected" != "$actual" ]; then
+              echo "Uploaded $staged does not match the build ($actual != $expected)."
+              exit 1
+            fi
+
+            # Keep the current asset as a backup until the new one has taken its name.
+            if [ -n "$(asset_url "$asset")" ]; then
+              if [ -n "$(asset_url "$backup")" ]; then
+                gh release delete-asset beta "$backup" --yes
+              fi
+              rename_asset "$asset" "$backup"
+            fi
+            if ! rename_asset "$staged" "$asset"; then
+              echo "Could not rename $staged to $asset; restoring the previous build."
+              if [ -n "$(asset_url "$backup")" ]; then
+                rename_asset "$backup" "$asset"
+              fi
+              exit 1
+            fi
+            if [ -n "$(asset_url "$backup")" ]; then
+              gh release delete-asset beta "$backup" --yes
+            fi
+
+            gh release edit beta --prerelease --latest=false --notes "$notes"
+          else
+            gh release create beta dist/miauwatch.wgt --target "$GITHUB_SHA" \
+              --title "Samsung TV beta" --prerelease --latest=false --notes "$notes"
+          fi

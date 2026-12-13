@@ -32,8 +32,11 @@ origin (no path), e.g. `npm run package:tizen -- https://miauwatch.example.com`,
 starts on it. `--no-pairing` leaves the pairing service out, `--pairing-url <origin>` uses your
 own. The script builds the frontend with `VITE_TIZEN=true`
 into `dist/frontend-tizen` (one classic script with relative paths, hash routing, polyfills for
-Chromium 69), adds `frontend/tizen/config.xml` with the version from the root `package.json`
+Chromium 69), adds `frontend/tizen/config.xml` with the numeric version from the root `package.json`
 and the 512x423 launcher icon, and zips it into `dist/miauwatch.wgt`.
+Published packages use the first-parent commit count on `main` for the third version number.
+This lets Apps2Samsung distinguish successive betas and the next stable release. The version
+shown inside Miauwatch still comes from `package.json`.
 Chromium 69 ignores newer CSS (flex `gap`, `inset`, `aspect-ratio`, `clamp()`, `:focus-visible`
 and more), so this build rewrites the extracted stylesheet with a PostCSS pass
 (`frontend/src/shared/styles/legacy-chromium-postcss.ts`). It fails the build on `clamp()`,

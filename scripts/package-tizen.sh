@@ -65,10 +65,22 @@ if ! command_exists zip; then
   exit 1
 fi
 
-VERSION="$(node -p "require('${PROJECT_ROOT}/package.json').version")"
+# Samsung requires numeric x.y.z. Published builds use main's first-parent
+# count so Apps2Samsung sees each beta and the following release as newer.
+cd "${PROJECT_ROOT}"
+VERSION="$(node -e '
+  const version = require("./package.json").version;
+  const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(version);
+  if (!match) throw new Error("Invalid app version: " + version);
+  const [, major, minor, patch] = match;
+  const build = process.env.TIZEN_BUILD_NUMBER ?? patch;
+  if (major > 255 || minor > 255 || !/^(0|[1-9]\d*)$/.test(build) || build > 65535) {
+    throw new Error("Invalid Tizen version: " + [major, minor, build].join(".") + " (maximum 255.255.65535)");
+  }
+  console.log([major, minor, build].join("."));
+')"
 
 print_status "Building the Tizen frontend ${VERSION} for ${API_URL:-the server picked on the TV} (pairing: ${PAIRING_URL})..."
-cd "${PROJECT_ROOT}"
 # A Turbo cache hit restores its files over whatever the last build left, so a build for another
 # server would otherwise end up in the package too
 rm -rf "${BUILD_DIR}"
@@ -82,6 +94,11 @@ VITE_TIZEN=true VITE_API_URL="${API_URL:-/}" VITE_TV_PAIRING_URL="${PAIRING_URL}
 
 sed "s/version=\"[^\"]*\" viewmodes/version=\"${VERSION}\" viewmodes/" \
   "${PROJECT_ROOT}/frontend/tizen/config.xml" > "${BUILD_DIR}/config.xml"
+if ! grep -Fq "version=\"${VERSION}\" viewmodes" "${BUILD_DIR}/config.xml"; then
+  print_error "Could not set the widget version in config.xml"
+  exit 1
+fi
+cp LICENSE "${BUILD_DIR}/LICENSE"
 # The launcher icon, generated from frontend/public/favicon.svg
 node "${SCRIPT_DIR}/generate-tv-icons.mjs" "${BUILD_DIR}"
 

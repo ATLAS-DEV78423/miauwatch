@@ -121,7 +121,8 @@ jobs:
       # from there). Packaged without a server: the TV finds one on first start, or the installer
       # writes it into index.html. Built before tagging, so a failed build releases nothing.
       - name: Package the TV app
-        run: scripts/package-tizen.sh
+        # The release commit below adds one first-parent commit to main.
+        run: TIZEN_BUILD_NUMBER=$(( $(git rev-list --first-parent --count HEAD) + 1 )) scripts/package-tizen.sh
 
       - name: Commit and tag
         env:
