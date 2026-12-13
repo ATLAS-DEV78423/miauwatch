@@ -99,10 +99,10 @@ describe('DownloadService', () => {
   };
 
   describe('DHT bootstrap', () => {
-    const build = (bootstrap?: string[], DISABLE_DISCOVERY = false) =>
+    const build = (bootstrap?: string[], DISABLE_DISCOVERY = false, TORRENTS_ALLOWED = true) =>
       new DownloadService(
         mockInstance(StorageServiceClass) as Mocked<StorageService>,
-        testConfig({ DISABLE_DISCOVERY }),
+        testConfig({ DISABLE_DISCOVERY, TORRENTS_ALLOWED }),
         bootstrap
       );
     const dhtOption = () => (WebTorrentMock.lastOptions as { dht?: unknown }).dht;
@@ -120,6 +120,60 @@ describe('DownloadService', () => {
     it('turns the DHT off when discovery is disabled, whatever the bootstrap', () => {
       build(['1.1.1.1:6881'], true);
       expect(dhtOption()).toBe(false);
+    });
+
+    it('turns the DHT off in http-only mode, whatever the bootstrap', () => {
+      build(['1.1.1.1:6881'], false, false);
+      expect(dhtOption()).toBe(false);
+    });
+  });
+
+  describe('torrent cutoff (http-only)', () => {
+    const fakeTorrent = () => {
+      const discovery = { destroy: jest.fn() };
+      const torrent = {
+        infoHash: 'b'.repeat(40),
+        pause: jest.fn(),
+        resume: jest.fn(),
+        removePeer: jest.fn(),
+        _peers: new Map([['peer-1', {}]]),
+        discovery: discovery as typeof discovery | null,
+        _startDiscovery: jest.fn(),
+      };
+      return { torrent, discovery };
+    };
+
+    it('fences and removes every client torrent, keeping its files', async () => {
+      const { service } = setupTest();
+      const { torrent, discovery } = fakeTorrent();
+      (mockedTorrentInstance as unknown as { torrents: unknown[] }).torrents = [torrent];
+
+      await service.setTorrentAllowed(false);
+
+      expect(torrent.pause).toHaveBeenCalled();
+      expect(discovery.destroy).toHaveBeenCalled();
+      expect(mockedTorrentInstance.remove).toHaveBeenCalledWith(torrent, {
+        destroyStore: false,
+      });
+    });
+
+    it('refuses new torrents and metadata lookups while torrents are off', async () => {
+      const { service, configService } = setupTest();
+      (mockedTorrentInstance as unknown as { torrents: unknown[] }).torrents = [];
+      configService.set('TORRENTS_ALLOWED', false);
+      const hash = 'abcdef1234567890abcdef1234567890abcdef12';
+
+      await expect(
+        service.getSourceMetadataFile(`magnet:?xt=urn:btih:${hash}`, hash, 5000)
+      ).rejects.toMatchObject({ status: 'torrent_closed' });
+      await expect(
+        (
+          units(service).torrents as unknown as {
+            addTorrent: (source: object, storage: object) => Promise<Torrent>;
+          }
+        ).addTorrent({ hash, magnetLink: `magnet:?xt=urn:btih:${hash}` }, { location: '/x' })
+      ).rejects.toMatchObject({ status: 'torrent_closed' });
+      expect(mockedTorrentInstance.add).not.toHaveBeenCalled();
     });
   });
 

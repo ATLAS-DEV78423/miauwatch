@@ -29,6 +29,7 @@ import { PlaybackBandwidth } from './download/playback-bandwidth';
 import { PlaybackState } from './download/playback-state';
 import { SeedScheduler } from './download/seed-scheduler';
 import { StorageHooks } from './download/storage-hooks';
+import { getTorrentPieceCount } from './download/layout';
 import { TorrentAttacher, type TorrentAttacherOptions } from './download/torrent-attacher';
 import type {
   DownloadProgress,
@@ -77,7 +78,7 @@ export class DownloadService {
   private readonly claimSweep: NodeJS.Timeout;
 
   constructor(
-    storageService: StorageService,
+    private readonly storageService: StorageService,
     config: EngineConfig,
     /** DHT bootstrap nodes (`ip:port`); see `resolveDhtBootstrap`. Default: the DHT's own. */
     dhtBootstrap?: string[],
@@ -191,6 +192,42 @@ export class DownloadService {
     if (!allowed) this.startup.noteNetworkBlocked();
     this.torrents.setNetworkAllowed(allowed);
     if (allowed) await this.startup.restoreIfPending();
+  }
+
+  /** Whether torrents may move bytes at all (false in http-only mode). */
+  torrentsAllowed(): boolean {
+    return this.torrents.torrentsAllowed;
+  }
+
+  /**
+   * The transport cutoff. Off: every real torrent is fenced (trackers/peers stop now), its
+   * progress saved and removed from the client, seed timers cancelled and any waiting seeding
+   * restore dropped — stored pieces stay readable and http sources are untouched. On again:
+   * a seeding restore that waited runs; new claims attach torrents as before.
+   */
+  async setTorrentAllowed(allowed: boolean): Promise<void> {
+    if (allowed) {
+      await this.startup.restoreIfPending();
+      return;
+    }
+    this.startup.clearRestorePending();
+    this.torrents.fenceTorrents();
+    for (const torrent of [...this.torrents.client.torrents]) {
+      const sourceIds = [...(this.tracker.sourcesOf(torrent) ?? [])];
+      const [first] = sourceIds;
+      if (first !== undefined && torrent.bitfield?.buffer) {
+        await this.storageService
+          .updateDownloadProgress({
+            sourceId: first,
+            downloadedPieces: new Uint8Array(torrent.bitfield.buffer),
+            totalPieces: getTorrentPieceCount(torrent),
+            size: torrent.length,
+          })
+          .catch(() => undefined);
+      }
+      for (const sourceId of sourceIds) this.seeding.cancel(sourceId);
+      await this.torrents.remove(torrent, { destroyStore: false }).catch(() => undefined);
+    }
   }
 
   /** Apply the current seed duration to completed downloads without resetting playback claims. */

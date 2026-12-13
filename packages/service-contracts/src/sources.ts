@@ -50,6 +50,8 @@ export interface HttpLink {
    */
   stripPrefixUntilTsSync?: boolean;
 }
+/** How a source's bytes are fetched: a swarm download, or a direct http link. */
+export type SourceTransport = 'torrent' | 'http';
 export interface SourceSearchRequest {
   media: SourceMediaRef;
   season?: number;
@@ -88,6 +90,12 @@ export interface SourceSearchRequest {
    * only when this is set, so an older backend never takes one for a torrent.
    */
   acceptHttp?: boolean;
+  /**
+   * Ask only for this transport (since 1.8): providers that cannot serve it are not asked at
+   * all, and candidates of the other transport are dropped. Absent means either (background
+   * searches collect both for the shared pool).
+   */
+  transport?: SourceTransport;
 }
 export type MatchedBy = 'imdb' | 'tmdb' | 'tvdb' | 'anidb' | 'anilist' | 'kitsu' | 'title';
 export type Accuracy = 'high' | 'medium' | 'low';
@@ -101,7 +109,7 @@ export interface SourceCandidate {
   /** Built with merged trackers; empty for an http source. */
   magnetLink: string;
   /** How the source is fetched (since 1.7); absent means a torrent. */
-  transport?: 'torrent' | 'http';
+  transport?: SourceTransport;
   /** Http sources: the opaque reference `resolveHttp` turns into a link; never a raw URL. */
   httpRef?: string;
   /** Http sources: the file's name, as a torrent's file list would give it. */
@@ -295,7 +303,7 @@ export interface CardigannCatalog {
   sync: CardigannSyncStatus;
 }
 
-export const sources = contract('sources', '1.7', {
+export const sources = contract('sources', '1.8', {
   search: stream<SourceSearchRequest, SourceSearchItem, 'vpn_required'>(),
   /** Bytes of the .torrent (base64), or null. Tries fileRef → itorrents → torrage. */
   torrentFile: call<{ hash: string; fileRef?: string }, string | null, 'vpn_required'>(),

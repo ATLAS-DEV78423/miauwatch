@@ -36,6 +36,7 @@ const RESTART_KEYS = [
   'CONTENT_CONNECTION_LIMIT',
   'CONTENT_CONNECTION_BUDGET',
   'DISABLE_DISCOVERY',
+  'TORRENTS_ALLOWED',
   'STATIC_TRACKERS',
   'BEST_TRACKERS_DOWNLOAD_URL',
   'BLACKLISTED_TRACKERS_DOWNLOAD_URL',
@@ -128,7 +129,11 @@ export class MediaLoadRuntime {
       else {
         const start = (async () => {
           try {
-            await this.start(next.DISABLE_DISCOVERY ? undefined : await resolveDhtBootstrap());
+            await this.start(
+              next.DISABLE_DISCOVERY || !next.TORRENTS_ALLOWED
+                ? undefined
+                : await resolveDhtBootstrap()
+            );
           } catch (error) {
             this.settings = previous;
             throw error;
@@ -153,6 +158,9 @@ export class MediaLoadRuntime {
     downloads.client.throttleUpload?.(Number(next.CONTENT_UPLOAD_LIMIT));
     if (previous?.CONTENT_SEED_DURATION_SECONDS !== next.CONTENT_SEED_DURATION_SECONDS) {
       await downloads.rescheduleSeedExpiry();
+    }
+    if (previous?.TORRENTS_ALLOWED !== next.TORRENTS_ALLOWED) {
+      await downloads.setTorrentAllowed(next.TORRENTS_ALLOWED);
     }
     await storage.reload();
     return { restartKeys };

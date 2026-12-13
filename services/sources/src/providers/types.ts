@@ -1,4 +1,4 @@
-import type { HttpLink } from '@miauwatch/service-contracts';
+import type { HttpLink, SourceTransport } from '@miauwatch/service-contracts';
 import type { TrackerMetadata } from '@miauwatch/source-metadata-extractor';
 
 import type { HttpClient } from '../http/http-client';
@@ -84,6 +84,8 @@ export interface Provider {
   readonly name: string;
   readonly kind: 'cardigann' | 'torznab' | 'stremio' | 'http';
   readonly caps: ProviderCaps;
+  /** The transports this provider can serve; a transport search asks only those that can. */
+  readonly transports: SourceTransport[];
   readonly rate: { perMinute: number; minIntervalMs: number; dailyBudget: number | null };
   readonly requiresFlareSolverr: boolean;
   /** A sentence from the definition describing the indexer. */

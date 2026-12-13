@@ -312,6 +312,7 @@ function numbering(
 
 export class StremioProvider implements Provider {
   readonly kind = 'stremio' as const;
+  readonly transports: Provider['transports'] = ['torrent', 'http'];
   // Public addons are shared services that block abusive addresses: stay well under their limits.
   readonly rate: Provider['rate'] = { perMinute: 20, minIntervalMs: 2000, dailyBudget: null };
   readonly requiresFlareSolverr = false;

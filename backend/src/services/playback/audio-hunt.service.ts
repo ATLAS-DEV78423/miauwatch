@@ -67,6 +67,8 @@ export interface AudioHuntRequest {
   preferences: PlaybackPreferences & { audioLanguage: string };
   /** Sources not to inspect (the one already playing). */
   exclude?: readonly number[];
+  /** Only sources this accepts may be hunted (the server's allowed transports, when set). */
+  acceptSource?: (source: ContentSource) => boolean;
   budget: AudioHuntBudget;
   /**
    * Checked before each source: false when this request's viewer left. A shared hunt stops once
@@ -116,7 +118,7 @@ export class AudioHuntService {
   }
 
   private async run(
-    { key, playable, preferences, exclude = [], budget }: AudioHuntRequest,
+    { key, playable, preferences, exclude = [], acceptSource, budget }: AudioHuntRequest,
     wanted: () => boolean
   ): Promise<ContentSource | null> {
     const language = preferences.audioLanguage;
@@ -141,7 +143,7 @@ export class AudioHuntService {
     let lookups: Promise<unknown> = Promise.resolve();
     const next = () => {
       const lookup = lookups.then(() =>
-        this.nextCandidate(playable, preferences, taken, stop.signal)
+        this.nextCandidate(playable, preferences, taken, stop.signal, acceptSource)
       );
       lookups = lookup.catch(() => undefined);
       return lookup;
@@ -222,12 +224,14 @@ export class AudioHuntService {
     playable: PlayableRef,
     preferences: PlaybackPreferences & { audioLanguage: string },
     taken: Set<number>,
-    signal: AbortSignal
+    signal: AbortSignal,
+    acceptSource?: (source: ContentSource) => boolean
   ): Promise<{ source: ContentSource; target: PlaybackTarget | null } | null> {
     const prepared = await this.deps.preparation.prepare(playable, {
       through: 'warm',
       resolveOnly: true,
       avoidSourceIds: [...taken],
+      ...(acceptSource ? { acceptSource } : {}),
       preferences,
       workClass: 'background',
       signal,

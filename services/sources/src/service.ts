@@ -59,6 +59,7 @@ const searchSchema = z
       .optional(),
     exhaustive: z.boolean().optional(),
     acceptHttp: z.boolean().optional(),
+    transport: z.enum(['torrent', 'http']).optional(),
   })
   .refine(r => r.media.kind === 'movie' || (r.season !== undefined && r.episode !== undefined));
 const httpRefSchema = z.object({ ref: z.string().min(1).max(32000) });

@@ -314,3 +314,184 @@ it('turns an addon HLS stream into a .ts file', () => {
   expect(next.hash).not.toBe(candidate.hash);
   expect(JSON.parse(candidate.httpRef!.slice('sealed:'.length))).toMatchObject({ format: 'hls' });
 });
+
+it('keeps headers and mirrors within a cumulative byte budget so the sealed ref fits its cap', () => {
+  const { seal: realSeal } = createSeal('unused', 'test');
+  const originOf = (prefix: string, total: number) =>
+    `https://${prefix}${'x'.repeat(total - 8 - 8 - prefix.length)}.example/v`;
+  const headers = Object.fromEntries(
+    Array.from({ length: 20 }, (_, i) => [`x-h${i}`, 'a'.repeat(4096)])
+  );
+  const mirrors = Array.from({ length: 10 }, (_, i) => originOf(`m${i}`, 500));
+  const link = httpLink(`https://cdn.example/${'a'.repeat(7800)}`, headers, {
+    format: 'hls',
+    mirrors,
+  })!;
+  const headerBytes = Object.entries(link.headers).reduce(
+    (sum, [name, value]) => sum + Buffer.byteLength(name) + Buffer.byteLength(value),
+    0
+  );
+  expect(headerBytes).toBeLessThanOrEqual(8000);
+  expect(link.headers['x-h0']).toBe('a'.repeat(4096));
+  expect(Object.keys(link.headers).length).toBeLessThan(20);
+  const mirrorBytes = (link.mirrors ?? []).reduce(
+    (sum, origin) => sum + Buffer.byteLength(origin),
+    0
+  );
+  expect(mirrorBytes).toBeLessThanOrEqual(4000);
+  const sealed = realSeal(JSON.stringify({ kind: 'http', provider: provider.id, ...link }));
+  expect(sealed.length).toBeLessThanOrEqual(32000);
+  // A single oversized origin is dropped; a short one after it is kept.
+  const mixed = httpLink(
+    'https://cdn.example/v/index.m3u8',
+    {},
+    {
+      mirrors: [originOf('big', 600), 'https://short.example/v'],
+    }
+  )!;
+  expect(mixed.mirrors).toEqual(['https://short.example']);
+  // Budgets count bytes, not characters: 4050 two-byte chars overflow past a small first header.
+  const multibyte = httpLink('https://files.example/a', {
+    'x-a': 'a'.repeat(20),
+    'x-b': 'é'.repeat(4050),
+    'x-c': 'ok',
+  })!;
+  expect(multibyte.headers).toEqual({ 'x-a': 'a'.repeat(20), 'x-c': 'ok' });
+  // The URL cap applies to the stored href, which percent-encoding expands several-fold.
+  expect(httpLink(`https://cdn.example/${'é'.repeat(8000)}`)).toBeNull();
+  expect(httpLink('https://files.example/café')).toEqual({
+    url: 'https://files.example/caf%C3%A9',
+    headers: {},
+  });
+});
+
+it('bounds the sealed http ref against JSON escaping of headers and URL', () => {
+  const { seal: realSeal, open } = createSeal('unused', 'test');
+  const originOf = (prefix: string, total: number) =>
+    `https://${prefix}${'x'.repeat(total - 8 - 8 - prefix.length)}.example/v`;
+  const mirrors = Array.from({ length: 10 }, (_, i) => originOf(`m${i}`, 500));
+  const httpCandidate = (link: NonNullable<ReturnType<typeof httpLink>>) =>
+    toCandidate(
+      { title: 'Example Movie 2020 1080p', link, size: 1 },
+      provider,
+      'imdb',
+      { kind: 'movie' },
+      { ...movie, acceptHttp: true },
+      realSeal
+    )!;
+  // Quotes double in JSON: the first header alone exceeds the escaped budget, the second fits.
+  const quoted = httpLink(`https://cdn.example/${'a'.repeat(7800)}`, {
+    'x-h0': '"'.repeat(4096),
+    'x-h1': '"'.repeat(3895),
+  })!;
+  expect(Object.keys(quoted.headers)).toEqual(['x-h1']);
+  const quotedCandidate = httpCandidate(quoted);
+  expect(quotedCandidate.transport).toBe('http');
+  expect(quotedCandidate.httpRef!.length).toBeLessThanOrEqual(32000);
+  expect(JSON.parse(open(quotedCandidate.httpRef!)).headers).toEqual({
+    'x-h1': '"'.repeat(3895),
+  });
+  // Other C0 controls expand sixfold in JSON (`\uXXXX`): one such header is dropped at ingestion.
+  const control = httpLink('https://files.example/a', { 'x-h0': '\x01'.repeat(4096) })!;
+  expect(control.headers).toEqual({});
+  expect(httpCandidate(control).httpRef!.length).toBeLessThanOrEqual(32000);
+  // Backslashes double in JSON too: an 8191-byte href of them, saturated ASCII headers (exactly
+  // the escaped budget) and saturated mirrors seal over the guard cap, so the seal site drops
+  // headers longest-first while the media term survives intact.
+  const escaped = httpLink(
+    `https://cdn.example/?q=${'\\'.repeat(8168)}`,
+    { 'x-h0': 'a'.repeat(4096), 'x-h1': 'a'.repeat(3888) },
+    { format: 'hls', mirrors }
+  )!;
+  expect(Object.keys(escaped.headers).sort()).toEqual(['x-h0', 'x-h1']);
+  const escapedCandidate = httpCandidate(escaped);
+  expect(escapedCandidate.httpRef!.length).toBeLessThanOrEqual(31000);
+  const payload = JSON.parse(open(escapedCandidate.httpRef!));
+  expect(payload.headers).toEqual({});
+  expect(payload.url).toBe(escaped.url);
+  expect(payload.mirrors).toEqual(escaped.mirrors);
+});
+
+it('charges mirrors at their JSON-escaped size so the zero-header media term fits', () => {
+  const { seal: realSeal, open } = createSeal('unused', 'test');
+  // Bun's URL serializer preserves raw quotes in the host: 500 raw bytes seal as 984 JSON bytes.
+  const quoteMirrors = Array.from(
+    { length: 10 },
+    (_, i) => `https://${'"'.repeat(482)}m${i}.example/v`
+  );
+  const backslashHref = `https://cdn.example/?q=${'\\'.repeat(8168)}`;
+  const httpCandidate = (link: NonNullable<ReturnType<typeof httpLink>>) =>
+    toCandidate(
+      { title: 'Example Movie 2020 1080p', link, size: 1 },
+      provider,
+      'imdb',
+      { kind: 'movie' },
+      { ...movie, acceptHttp: true },
+      realSeal
+    )!;
+  const escapedMirrorBytes = (link: NonNullable<ReturnType<typeof httpLink>>) =>
+    (link.mirrors ?? []).reduce(
+      (sum, origin) => sum + Buffer.byteLength(JSON.stringify(origin)),
+      0
+    );
+  // Zero headers: href JSON-doubles to ~16k, so mirrors must fit in escaped bytes alone.
+  const bare = httpLink(backslashHref, {}, { format: 'hls', mirrors: quoteMirrors })!;
+  expect(escapedMirrorBytes(bare)).toBeLessThanOrEqual(4000);
+  expect(bare.mirrors!.length).toBeGreaterThan(0);
+  const bareCandidate = httpCandidate(bare);
+  expect(bareCandidate.httpRef!.length).toBeLessThanOrEqual(31000);
+  const barePayload = JSON.parse(open(bareCandidate.httpRef!));
+  expect(barePayload.mirrors).toEqual(bare.mirrors);
+  expect(barePayload.url).toBe(bare.url);
+  // Saturated headers on top: ingestion keeps them and the mirrors; the seal-site guard drops
+  // the headers and the escaped-media term still fits under the guard cap.
+  const saturated = httpLink(
+    backslashHref,
+    { 'x-h0': 'a'.repeat(4096), 'x-h1': 'a'.repeat(3888) },
+    { format: 'hls', mirrors: quoteMirrors }
+  )!;
+  expect(Object.keys(saturated.headers).sort()).toEqual(['x-h0', 'x-h1']);
+  expect(escapedMirrorBytes(saturated)).toBeLessThanOrEqual(4000);
+  const saturatedCandidate = httpCandidate(saturated);
+  expect(saturatedCandidate.httpRef!.length).toBeLessThanOrEqual(31000);
+  const saturatedPayload = JSON.parse(open(saturatedCandidate.httpRef!));
+  expect(saturatedPayload.headers).toEqual({});
+  expect(saturatedPayload.mirrors).toEqual(saturated.mirrors);
+  expect(saturatedPayload.url).toBe(saturated.url);
+});
+
+it('seals the torrent fileRef only when the measured sealed ref fits its cap', () => {
+  const { seal: realSeal } = createSeal('unused', 'test');
+  const candidate = (torrentUrl: string) =>
+    toCandidate(
+      { title: 'Example Movie 2020 1080p', hash: 'a'.repeat(40), torrentUrl },
+      provider,
+      'imdb',
+      { kind: 'movie' },
+      movie,
+      realSeal
+    )!;
+  const kept = candidate(`https://tracker.example/${'a'.repeat(8000)}`);
+  expect(kept.fileRef).toBeDefined();
+  expect(kept.fileRef!.length).toBeLessThanOrEqual(15000);
+  // Exact ASCII boundary for this provider id: 11159 a's seal to exactly 15000, one more drops.
+  const boundary = candidate(`https://tracker.example/${'a'.repeat(11159)}`);
+  expect(boundary.fileRef).toBeDefined();
+  expect(boundary.fileRef!.length).toBeLessThanOrEqual(15000);
+  expect(boundary.fileRef!.length).toBeGreaterThan(14900);
+  const overBoundary = candidate(`https://tracker.example/${'a'.repeat(11160)}`);
+  expect(overBoundary).not.toBeNull();
+  expect(overBoundary.fileRef).toBeUndefined();
+  expect(overBoundary.magnetLink).toContain('magnet:');
+  // Quotes double in JSON, so 11000 raw bytes seal far past the cap.
+  const quoted = candidate('"'.repeat(11000));
+  expect(quoted.fileRef).toBeUndefined();
+  expect(quoted.magnetLink).toContain('magnet:');
+  // Multibyte characters seal by UTF-8 byte length, not character count.
+  expect(candidate('é'.repeat(5000)).fileRef).toBeDefined();
+  expect(candidate('é'.repeat(11000)).fileRef).toBeUndefined();
+  const dropped = candidate(`https://tracker.example/${'a'.repeat(20000)}`);
+  expect(dropped).not.toBeNull();
+  expect(dropped.fileRef).toBeUndefined();
+  expect(dropped.magnetLink).toContain('magnet:');
+});

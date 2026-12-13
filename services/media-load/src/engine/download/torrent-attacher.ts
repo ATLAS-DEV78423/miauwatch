@@ -102,7 +102,8 @@ export class TorrentAttacher {
       uploadLimit: Number(config.getOrThrow('CONTENT_UPLOAD_LIMIT')),
       // blocklist: [this.blacklistedTrackersDownloadUrl],
     };
-    if (config.getOrThrow('DISABLE_DISCOVERY')) {
+    if (config.getOrThrow('DISABLE_DISCOVERY') || !this.torrentsAllowed) {
+      // No DHT node at all when torrents are off: http-only means zero torrent traffic.
       options.dht = false;
     } else if (dhtBootstrap?.length) {
       options.dht = { bootstrap: dhtBootstrap };
@@ -118,14 +119,27 @@ export class TorrentAttacher {
     this.client.on('error', (error: Error) => {
       logger.error('DownloadService', 'Error:', error.message, error);
     });
-    // A torrent whose add began before the network was blocked is fenced once it is ready.
+    // A torrent whose add began before the network was blocked is fenced once it is ready;
+    // one added after torrents were turned off is fenced and taken off the client at once.
     this.client.on('torrent', (torrent: Torrent) => {
+      if (!this.torrentsAllowed) {
+        this.safeFence(torrent, true);
+        void Promise.resolve(this.client.remove(torrent, { destroyStore: false })).catch(
+          () => undefined
+        );
+        return;
+      }
       if (!this.networkAllowed) this.safeFence(torrent, true);
     });
   }
 
   get isNetworkAllowed(): boolean {
     return this.networkAllowed;
+  }
+
+  /** Whether torrents may move bytes at all (false in http-only mode); see `TORRENTS_ALLOWED`. */
+  get torrentsAllowed(): boolean {
+    return this.config.getOrThrow('TORRENTS_ALLOWED') !== false;
   }
 
   /** The attached torrent (or http source) stored at `location`, if any. */
@@ -218,6 +232,17 @@ export class TorrentAttacher {
     if (!this.networkAllowed) throw new ErrorWithStatus(VPN_REQUIRED_MESSAGE, 'vpn_required');
   }
 
+  /** Torrents are off (http-only mode): nothing torrent-shaped may be attached or fetched. */
+  assertTorrentsAllowed(): void {
+    if (!this.torrentsAllowed)
+      throw new ErrorWithStatus('Torrents are off (http-only mode)', 'torrent_closed');
+  }
+
+  /** Fence every real torrent (http sources are untouched): trackers and peers stop now. */
+  fenceTorrents(): void {
+    for (const torrent of this.client.torrents) this.safeFence(torrent, true);
+  }
+
   async loadTrackers(): Promise<void> {
     const [bestTrackers, blacklistedTrackers] = await Promise.all([
       getTrackers(this.bestTrackersDownloadUrl),
@@ -259,6 +284,7 @@ export class TorrentAttacher {
     priority?: number
   ): Promise<Buffer> {
     this.assertNetworkAllowed();
+    this.assertTorrentsAllowed();
     const key = hash.toLowerCase();
     const inFlight = this.metadataLookups.get(key);
     // A caller joining keeps its own deadline; giving up leaves the lookup to the others.
@@ -384,6 +410,7 @@ export class TorrentAttacher {
     timeout: number = 30000
   ): Promise<Torrent> {
     if (isHttpSource(source)) return this.addHttpSource(source, storage, priority, timeout);
+    this.assertTorrentsAllowed();
     let { file } = source;
     const { magnetLink, hash } = source;
     const { location } = storage;

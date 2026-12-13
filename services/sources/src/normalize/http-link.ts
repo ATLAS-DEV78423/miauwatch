@@ -21,8 +21,13 @@ const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9a-z-]{1,64}$/;
 const MAX_HEADERS = 20;
 const MAX_HEADER_VALUE = 4096;
 const MAX_URL = 8192;
+// Per-field caps alone multiply past the sealed httpRef cap (32000), so the totals a link may
+// carry are budgeted too: url (8192) + headers (8000) + mirrors (4000) stays well under it.
+const MAX_HEADER_BYTES = 8000;
 
 const MAX_MIRRORS = 10;
+const MAX_MIRROR_BYTES = 512;
+const MAX_MIRRORS_BYTES = 4000;
 
 /**
  * A provider's direct link, checked: an http(s) URL without credentials, and headers that are
@@ -36,12 +41,20 @@ export function httpLink(url: unknown, headers?: unknown, extras?: unknown): Htt
   const parsed = httpUrl(url);
   if (!parsed) return null;
   const clean: Record<string, string> = {};
+  let headerBytes = 0;
   if (headers && typeof headers === 'object')
     for (const [rawName, value] of Object.entries(headers)) {
       const name = rawName.toLowerCase();
       if (Object.keys(clean).length >= MAX_HEADERS) break;
       if (!HEADER_NAME.test(name) || RESERVED.has(name) || typeof value !== 'string') continue;
       if (value.length > MAX_HEADER_VALUE || /[\r\n\0]/.test(value)) continue;
+      // Charged as sealed: JSON escaping inflates quotes, backslashes and C0 controls.
+      const nameCost = Buffer.byteLength(JSON.stringify(name));
+      const cost = nameCost + Buffer.byteLength(JSON.stringify(value));
+      const replaced =
+        clean[name] === undefined ? 0 : nameCost + Buffer.byteLength(JSON.stringify(clean[name]));
+      if (headerBytes - replaced + cost > MAX_HEADER_BYTES) continue;
+      headerBytes += cost - replaced;
       clean[name] = value;
     }
   const given = (extras && typeof extras === 'object' ? extras : {}) as Record<string, unknown>;
@@ -52,12 +65,18 @@ export function httpLink(url: unknown, headers?: unknown, extras?: unknown): Htt
         ? 'hls'
         : 'file';
   if (format !== 'hls') return { url: parsed.href, headers: clean };
-  const mirrors = (Array.isArray(given.mirrors) ? given.mirrors : [])
-    .map(httpUrl)
-    .filter((mirror): mirror is URL => !!mirror)
-    .map(mirror => mirror.origin)
-    .filter((origin, index, all) => origin !== parsed.origin && all.indexOf(origin) === index)
-    .slice(0, MAX_MIRRORS);
+  const mirrors: string[] = [];
+  let mirrorBytes = 0;
+  for (const mirror of (Array.isArray(given.mirrors) ? given.mirrors : []).map(httpUrl)) {
+    if (!mirror || mirror.origin === parsed.origin || mirrors.includes(mirror.origin)) continue;
+    // Per-origin cap is raw; the cumulative budget is charged as sealed (JSON-escaped), like headers.
+    if (Buffer.byteLength(mirror.origin) > MAX_MIRROR_BYTES) continue;
+    const cost = Buffer.byteLength(JSON.stringify(mirror.origin));
+    if (mirrorBytes + cost > MAX_MIRRORS_BYTES) continue;
+    mirrorBytes += cost;
+    mirrors.push(mirror.origin);
+    if (mirrors.length >= MAX_MIRRORS) break;
+  }
   return {
     url: parsed.href,
     headers: clean,
@@ -78,7 +97,11 @@ function httpUrl(value: unknown): URL | null {
   if (typeof value !== 'string' || value.length > MAX_URL) return null;
   try {
     const parsed = new URL(value);
-    return ['http:', 'https:'].includes(parsed.protocol) && !parsed.username && !parsed.password
+    // The cap applies to the stored href: percent-encoding can expand non-ASCII input several-fold.
+    return ['http:', 'https:'].includes(parsed.protocol) &&
+      !parsed.username &&
+      !parsed.password &&
+      Buffer.byteLength(parsed.href) <= MAX_URL
       ? parsed
       : null;
   } catch {

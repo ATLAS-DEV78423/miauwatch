@@ -51,6 +51,16 @@ export class EngineStartup {
     this.networkBlocks++;
   }
 
+  /** Torrents were turned off: a restore that waited must not resurrect seeding later. */
+  clearRestorePending(): void {
+    this.restorePending = false;
+  }
+
+  /** Whether torrents may move bytes at all (false in http-only mode). */
+  private torrentsAllowed(): boolean {
+    return this.config.getOrThrow('TORRENTS_ALLOWED') !== false;
+  }
+
   async init(): Promise<void> {
     const startedAt = Date.now();
     this._initStatus = { status: 'initializing', details: 'Loading trackers', startedAt };
@@ -113,6 +123,7 @@ export class EngineStartup {
 
   /** The network is allowed again: run a seeding restore that waited for it. */
   async restoreIfPending(): Promise<void> {
+    if (!this.torrentsAllowed()) return;
     if (this.restorePending && this._initStatus.status === 'ready') {
       this.restorePending = false;
       await this.restoreCompletedDownloads().catch(error =>
@@ -122,6 +133,8 @@ export class EngineStartup {
   }
 
   private async restoreCompletedDownloads(): Promise<void> {
+    // Torrents off (http-only): nothing restores, and nothing is left pending for later.
+    if (!this.torrentsAllowed()) return;
     // Seeding reaches peers: wait for a protected connection (`setNetworkAllowed`).
     if (!this.torrents.isNetworkAllowed) {
       this.restorePending = true;
@@ -186,6 +199,7 @@ export class EngineStartup {
       this.seeding.scheduleSeedExpiry(current);
       return;
     }
+    if (!this.torrentsAllowed()) return;
     const torrent = await this.torrents.addTorrentWithLock(current.contentSource, current);
     const savedLayout =
       current.encryptedLayout ?? createEncryptedLayout(torrent, current.contentSource.hash);

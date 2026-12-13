@@ -2182,7 +2182,10 @@ describe('PlaybackSessionService audio language hunt', () => {
     {
       sourceLanguages,
       fileLanguages,
-    }: { sourceLanguages?: string[]; fileLanguages?: string[] } = {}
+    }: {
+      sourceLanguages?: string[];
+      fileLanguages?: string[];
+    } = {}
   ) => {
     const audioHunt = { hunt: jest.fn().mockResolvedValue(found) };
     const source = { id: 1, ...(sourceLanguages ? { audioLangProbed: sourceLanguages } : {}) };
@@ -2192,6 +2195,9 @@ describe('PlaybackSessionService audio language hunt', () => {
         prepare: async () => ({ source, target: movie(source), state: 'cold' }),
       } as never,
       config: { getOrThrow: () => 60000 } as never,
+      users: {
+        findWatchOnceById: jest.fn().mockResolvedValue({ watchOnce: false }),
+      } as never,
       audioPlaybackService: {
         knownDelivery: jest.fn().mockResolvedValue(delivery),
         knownProbe: jest.fn().mockResolvedValue(
@@ -2293,6 +2299,15 @@ describe('PlaybackSessionService audio language hunt', () => {
     await having.service.create('user', episode, english, { deferDownload: true });
     await new Promise(resolve => setImmediate(resolve));
     expect(having.audioHunt.hunt).not.toHaveBeenCalled();
+  });
+
+  it('does not scope the hunt by transport: preparation only sees sources the server allows', async () => {
+    const { service, audioHunt } = setup(japanese);
+    await service.create('user', episode, english);
+    await new Promise(resolve => setImmediate(resolve));
+    const request = audioHunt.hunt.mock.calls[0]![0];
+    expect(request.key).toBe('e:5:1:3:en:avc');
+    expect(request).not.toHaveProperty('acceptSource');
   });
 });
 

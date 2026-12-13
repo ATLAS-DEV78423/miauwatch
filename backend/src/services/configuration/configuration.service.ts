@@ -14,6 +14,8 @@ import type { ConfigurationContext } from './configuration.context';
 import { runLocalServiceAction } from './configuration.local-action';
 import {
   buildServiceConfigSnapshot,
+  inheritedFromKey,
+  isMediaLoadTransportsKey,
   isServiceVpnCheckKey,
   remoteVariableInfo,
 } from './configuration.remote';
@@ -75,6 +77,7 @@ export class ConfigurationService {
     getServiceConfigSnapshot: (serviceName, overrides) =>
       this.getServiceConfigSnapshot(serviceName, overrides),
     vpnCheckInheritors: rawValues => this.vpnCheckInheritors(rawValues),
+    transportInheritors: rawValues => this.transportInheritors(rawValues),
     notifyChanges: () => this.notifyChanges(),
   };
 
@@ -152,15 +155,19 @@ export class ConfigurationService {
       this._variableGroups.set(key, group.id);
     }
     // Each service's VPN check (SOURCES_DISABLE_VPN_CHECK, MEDIA_LOAD_DISABLE_VPN_CHECK) follows
-    // the deployment-wide DISABLE_VPN_CHECK until it is set itself. Only an env var or a saved value
-    // counts as set: storing the inherited default would freeze it, and a later DISABLE_VPN_CHECK
-    // change would no longer reach the service. Snapshots resolve the fallback when they are built.
-    this.autoConfigureDefaults([...keys].filter(isServiceVpnCheckKey), {
-      persistGeneratedDefaults: false,
-      useDefaults: false,
-    });
+    // the deployment-wide DISABLE_VPN_CHECK, and media-load's transport setting follows
+    // SOURCE_ALLOWED_TRANSPORTS, until set itself. Only an env var or a saved value counts as
+    // set: storing the inherited default would freeze it, and a later change to the local key
+    // would no longer reach the service. Snapshots resolve the fallback when they are built.
     this.autoConfigureDefaults(
-      [...keys].filter(key => !isServiceVpnCheckKey(key)),
+      [...keys].filter(key => inheritedFromKey(key) !== undefined),
+      {
+        persistGeneratedDefaults: false,
+        useDefaults: false,
+      }
+    );
+    this.autoConfigureDefaults(
+      [...keys].filter(key => inheritedFromKey(key) === undefined),
       { persistGeneratedDefaults: false }
     );
     const computed = store.computed as Record<string, unknown>;
@@ -448,9 +455,23 @@ export class ConfigurationService {
   private vpnCheckInheritors(
     rawValues: ReadonlyMap<VariableName, string>
   ): { serviceName: ServiceName; group: string }[] {
+    return this.inheritorsMatching(rawValues, isServiceVpnCheckKey);
+  }
+
+  /** Remote services whose own transport setting is unset, so they follow SOURCE_ALLOWED_TRANSPORTS. */
+  private transportInheritors(
+    rawValues: ReadonlyMap<VariableName, string>
+  ): { serviceName: ServiceName; group: string }[] {
+    return this.inheritorsMatching(rawValues, isMediaLoadTransportsKey);
+  }
+
+  private inheritorsMatching(
+    rawValues: ReadonlyMap<VariableName, string>,
+    matches: (key: string) => boolean
+  ): { serviceName: ServiceName; group: string }[] {
     return [...this._dynamicVariableNames.entries()].flatMap(([serviceName, keys]) =>
       [...keys]
-        .filter(key => isServiceVpnCheckKey(key) && !rawValues.get(key))
+        .filter(key => matches(key) && !rawValues.get(key))
         .flatMap(key => {
           const group = this._variableGroups.get(key);
           return group ? [{ serviceName, group }] : [];
@@ -472,6 +493,7 @@ export class ConfigurationService {
 
       // Save values and collect services whose keys actually changed
       const vpnDefaultBefore = store.raw.get('DISABLE_VPN_CHECK');
+      const transportsDefaultBefore = store.raw.get('SOURCE_ALLOWED_TRANSPORTS');
       const changedServices = new Set<ServiceName>();
       const invalidKeys: string[] = [];
       for (const { key, value } of entries) {
@@ -496,6 +518,10 @@ export class ConfigurationService {
       }
       if (vpnDefaultBefore !== store.raw.get('DISABLE_VPN_CHECK')) {
         for (const { serviceName } of this.vpnCheckInheritors(store.raw))
+          changedServices.add(serviceName);
+      }
+      if (transportsDefaultBefore !== store.raw.get('SOURCE_ALLOWED_TRANSPORTS')) {
+        for (const { serviceName } of this.transportInheritors(store.raw))
           changedServices.add(serviceName);
       }
 
@@ -534,6 +560,13 @@ export class ConfigurationService {
       // An unset service VPN check shows the DISABLE_VPN_CHECK value it follows.
       if (isServiceVpnCheckKey(entry.key) && !entry.hasValue)
         return { ...entry, value: vpnDefault, hasValue: true };
+      // An unset media-load transports setting likewise shows SOURCE_ALLOWED_TRANSPORTS.
+      if (isMediaLoadTransportsKey(entry.key) && !entry.hasValue)
+        return {
+          ...entry,
+          value: raw.get('SOURCE_ALLOWED_TRANSPORTS') || 'all',
+          hasValue: true,
+        };
       return entry;
     });
   }

@@ -181,6 +181,8 @@ export function createMediaLoadService(options: MediaLoadServiceOptions = {}): {
     swarmStats: async ({ hash }, ctx) => {
       if (typeof hash !== 'string') return ctx.fail('invalid_hash', 'hash must be a string');
       return peerCall(ctx, async () => {
+        if (runtime.started && !engine().downloads.torrentsAllowed())
+          return ctx.fail('scrape_unavailable', 'Torrents are off (http-only mode)');
         try {
           return await batcher().scrape(hash);
         } catch (error) {

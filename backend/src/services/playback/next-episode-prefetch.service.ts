@@ -156,7 +156,7 @@ export class NextEpisodePrefetchService {
     const key = `${grant.userId}:${grant.playableKey}`;
     const running = this.jobs.get(key);
     // A prepared session gone since (a source judged fake fails it over) says nothing about the
-    // language: the prefetch under way stands.
+    // language: the prefetch under way stands. Another language replaces it.
     if (running && (!prepared || running.preferences.audioLanguage === preferences.audioLanguage)) {
       if (options.remux && !running.remux) {
         running.remux = true;

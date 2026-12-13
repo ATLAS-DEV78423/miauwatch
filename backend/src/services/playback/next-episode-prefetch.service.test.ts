@@ -256,6 +256,21 @@ describe('NextEpisodePrefetchService', () => {
     ]);
   });
 
+  it('prepares the next episode with no per-user mode', async () => {
+    const { service, preparation } = setupTest({
+      playable: [11],
+      ranking: [11],
+    });
+
+    service.start(grant(10), 'key');
+    await settle();
+
+    expect(preparation.prepare).toHaveBeenCalledWith(
+      episode,
+      expect.objectContaining({ resolveOnly: true })
+    );
+  });
+
   it('keeps the playable source when no source has the language', async () => {
     const { service, downloads, events } = setupTest({
       audioLanguage: 'en',

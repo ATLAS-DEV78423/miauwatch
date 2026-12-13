@@ -1,5 +1,6 @@
 import { namesSpecial } from '@miauwatch/anime-mapping';
 import type {
+  HttpLink,
   MatchedBy,
   SourceCandidate,
   SourceSearchRequest,
@@ -25,6 +26,42 @@ const normalized = (s: string) =>
     .trim();
 /** Anime releases start with their group: "[SubsPlease] Title - 07". */
 const withoutGroup = (s: string) => s.replace(/^(?:\s*(?:\[[^\]]*\]|【[^】]*】))+/, '');
+// Measured-char caps with margin under the contract caps (httpRef 32000, fileRef 16000).
+const MAX_HTTP_REF = 31000;
+const MAX_FILE_REF = 15000;
+
+/**
+ * Seal an http link, dropping the longest-valued header and re-sealing while the measured
+ * sealed ref exceeds the guard cap. Ingestion budgets bound the normal path; this enforces the
+ * invariant at the seal site regardless. Mirrors are never dropped here: with no headers left,
+ * the media term at its ingestion-bounded worst (href escaped ≤16,384 + mirrors escaped ≤4,000
+ * + provider ≤318 + JSON structure) seals to ~27.8k, under the guard cap (measured 27,634).
+ */
+function sealHttpRef(providerId: string, link: HttpLink, seal: (value: string) => string): string {
+  const headers = { ...link.headers };
+  let sealed = seal(JSON.stringify({ kind: 'http', provider: providerId, ...link, headers }));
+  while (sealed.length > MAX_HTTP_REF && Object.keys(headers).length) {
+    const longest = Object.keys(headers).reduce((top, name) =>
+      Buffer.byteLength(JSON.stringify(headers[name])) >
+      Buffer.byteLength(JSON.stringify(headers[top]))
+        ? name
+        : top
+    );
+    delete headers[longest];
+    sealed = seal(JSON.stringify({ kind: 'http', provider: providerId, ...link, headers }));
+  }
+  return sealed;
+}
+
+/** A torrent fileRef, sealed only when the measured result fits its cap; the magnet stands without one. */
+function sealFileRef(
+  providerId: string,
+  url: string,
+  seal: (value: string) => string
+): string | undefined {
+  const sealed = seal(JSON.stringify({ provider: providerId, url }));
+  return sealed.length <= MAX_FILE_REF ? sealed : undefined;
+}
 export function toCandidate(
   raw: RawResult,
   provider: Provider,
@@ -36,6 +73,9 @@ export function toCandidate(
 ): SourceCandidate | null {
   // An http source is keyed by its file; it is offered only to callers that can play one.
   if (raw.link && !request.acceptHttp) return null;
+  // A transport search takes only that transport, even from a provider serving both.
+  if (request.transport === 'http' && !raw.link) return null;
+  if (request.transport === 'torrent' && raw.link) return null;
   const filename = raw.link ? (raw.files?.[0] ?? raw.title) : undefined;
   // An http source's key names its episode too, which is known further down.
   let hash = raw.link ? 'http' : (normalizeHash(raw.hash ?? '') ?? magnetHash(raw.magnet));
@@ -203,7 +243,7 @@ export function toCandidate(
           transport: 'http' as const,
           filename,
           // `kind` keeps it apart from a torrent's sealed `fileRef`, which `resolveHttp` refuses.
-          httpRef: seal(JSON.stringify({ kind: 'http', provider: provider.id, ...raw.link })),
+          httpRef: sealHttpRef(provider.id, raw.link, seal),
         }
       : {}),
     releaseName: raw.title,
@@ -238,9 +278,7 @@ export function toCandidate(
     release: raw.release,
     files: raw.files,
     ...(raw.streamFile ? { streamFile: raw.streamFile } : {}),
-    fileRef: raw.torrentUrl
-      ? seal(JSON.stringify({ provider: provider.id, url: raw.torrentUrl }))
-      : undefined,
+    fileRef: raw.torrentUrl ? sealFileRef(provider.id, raw.torrentUrl, seal) : undefined,
     trailerCode: raw.trailerCode,
   };
 }

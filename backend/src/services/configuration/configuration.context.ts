@@ -27,5 +27,9 @@ export interface ConfigurationContext {
   vpnCheckInheritors(
     rawValues: ReadonlyMap<VariableName, string>
   ): { serviceName: ServiceName; group: string }[];
+  /** Remote services whose own transport setting is unset, so they follow SOURCE_ALLOWED_TRANSPORTS. */
+  transportInheritors(
+    rawValues: ReadonlyMap<VariableName, string>
+  ): { serviceName: ServiceName; group: string }[];
   notifyChanges(): void;
 }

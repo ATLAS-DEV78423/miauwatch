@@ -128,7 +128,11 @@ try {
   const backgroundWorker = new BackgroundJobWorker(backgroundJobs);
   const listService = new ListService(db, catalogClient, listClient, backgroundJobs);
   const sourceHealthService = new SourceHealthService();
-  const sourceAvailabilityService = new SourceAvailabilityService(db, notificationService);
+  const sourceAvailabilityService = new SourceAvailabilityService(
+    db,
+    notificationService,
+    configurationService
+  );
   // Every file list that becomes known decides whether its source is real.
   mediaLoadClient.onLayout((sourceId, layout) => {
     sourceAvailabilityService.recordFiles(sourceId, layout.files).catch(error => {
@@ -161,7 +165,7 @@ try {
     sourceHealthService,
     sourceAvailabilityService
   );
-  const streamService = new StreamService(db, mediaService, playbackTargetService);
+  const streamService = new StreamService(db, mediaService, playbackTargetService, sourceService);
   const audioPlaybackService = new AudioPlaybackService(
     mediaLoadClient,
     configurationService,
@@ -281,7 +285,6 @@ try {
   const audioSourcesService = new AudioSourcesService(
     mediaService,
     sourceService,
-    db.getEpisodeSourceRepository(),
     db.getMediaProbeRepository()
   );
   const playbackPiecesService = new PlaybackPiecesService(

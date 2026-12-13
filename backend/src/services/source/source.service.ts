@@ -1,5 +1,5 @@
 import { logger } from '@logger';
-import type { SourceCandidate } from '@miauwatch/service-contracts';
+import type { SourceCandidate, SourceTransport } from '@miauwatch/service-contracts';
 import parseTorrent from 'parse-torrent';
 
 import type { Database } from '@database/database';
@@ -38,7 +38,7 @@ import { type ReleaseLanguageService, storedReleaseName } from './release-langua
 import type { SearchTitlesService } from './search-titles.service';
 import type { SourceAvailabilityService } from './source-availability.service';
 import type { SourceMetadataFileService } from './source-metadata-file.service';
-import { isHttpSource, knowsFiles } from './source-transport';
+import { effectiveTransportOf, isHttpSource, knowsFiles, sourceAllowed } from './source-transport';
 
 /** How long a source whose file list could not be fetched waits before another try. */
 const UNRESOLVED_RETRY_MS = 60 * 60_000;
@@ -307,6 +307,7 @@ export class SourceService {
     try {
       const previousSources = await this.contentSourceRepository.findByMovieId(movie.id);
       const previousBest = previousSources
+        .filter(source => this.offers(source))
         .map(source => ({ source, rank: releaseQualityRank(source.sourceType) }))
         .sort((left, right) => right.rank - left.rank)[0];
       const previousQuality = previousBest?.rank ?? 0;
@@ -352,6 +353,7 @@ export class SourceService {
         language
       );
       const scope = searchScope(movie.contentDirectoriesSearched ?? [], language);
+      const transport = this.effectiveTransport();
       const plan = await this.planSearch(() =>
         this.providerStats!.planMovie(language ?? audioLanguage)
       );
@@ -371,6 +373,7 @@ export class SourceService {
             purpose: isOnDemand ? 'interactive' : 'background',
             ...scope,
             ...withPlan(plan, scope),
+            ...(transport ? { transport } : {}),
           },
           this.searchLifetime.signal
         )) {
@@ -439,20 +442,22 @@ export class SourceService {
         }
       }
       this.backgroundJobs.bulkBestEffort(
-        createdSources.flatMap(source => [
-          {
-            type: 'source.metadata' as const,
-            dedupeKey: String(source.id),
-            payload: { sourceId: source.id },
-            options: { priority: Math.max(1, priority) },
-          },
-          {
-            type: 'source.stats' as const,
-            dedupeKey: String(source.id),
-            payload: { sourceId: source.id },
-            options: { priority: Math.max(1, priority - 20) },
-          },
-        ])
+        createdSources
+          .filter(source => this.offers(source))
+          .flatMap(source => [
+            {
+              type: 'source.metadata' as const,
+              dedupeKey: String(source.id),
+              payload: { sourceId: source.id },
+              options: { priority: Math.max(1, priority) },
+            },
+            {
+              type: 'source.stats' as const,
+              dedupeKey: String(source.id),
+              payload: { sourceId: source.id },
+              options: { priority: Math.max(1, priority - 20) },
+            },
+          ])
       );
       logger.debug('SourceService', `Saved ${createdSources.length} sources for movie ${movie.id}`);
       return { directory: 'sources', sources: createdSources };
@@ -507,6 +512,12 @@ export class SourceService {
       : null;
   }
 
+  /** The episode's stored sources the server's transport setting allows to be offered. */
+  public async getSourcesForEpisode(episodeId: number): Promise<EpisodeSource[]> {
+    const existing = await this.episodeSourceRepository.findByEpisodeId(episodeId);
+    return existing.filter(association => this.offers(association.source));
+  }
+
   /** Search once per show, then associate exact torrent files with catalog episodes. */
   public async getSourcesForEpisodeWithOnDemandSearch(episode: {
     episodeId: number;
@@ -542,6 +553,7 @@ export class SourceService {
     const single = existing.filter(
       association =>
         association.matchKind === 'single' &&
+        this.offers(association.source) &&
         (!episode.acceptSource ||
           (!!association.source && episode.acceptSource(association.source)))
     );
@@ -559,7 +571,7 @@ export class SourceService {
         (single.length &&
           Date.now() - (this.weakEpisodeSearches.get(episode.episodeId) ?? 0) < WEAK_RESEARCH_MS))
     )
-      return existing;
+      return existing.filter(association => this.offers(association.source));
     if (single.length && !episode.language) {
       this.weakEpisodeSearches.set(episode.episodeId, Date.now());
       if (this.weakEpisodeSearches.size > 1000)
@@ -596,7 +608,8 @@ export class SourceService {
     searched: { seasonNumber: number; episodeNumber: number },
     releases: TVRelease[]
   ): Promise<EpisodeSource[]> {
-    const accepted = (release: TVRelease) => episode.acceptSource?.(release.source) ?? true;
+    const accepted = (release: TVRelease) =>
+      this.offers(release.source) && (episode.acceptSource?.(release.source) ?? true);
     const titles: EpisodeTitles = { episode: episode.episodeTitle, show: episode.showTitle };
     const associate = (allowCombined: boolean) =>
       releases.flatMap(release => {
@@ -651,6 +664,8 @@ export class SourceService {
             this.torrentFileLists.set(candidate.metadata, files);
             return;
           }
+          // A torrent source the server's setting excludes is never fetched from peers.
+          if (!this.offers(source)) return;
           let torrentFile: Buffer | undefined =
             source.file ??
             (await this.sourcesClient
@@ -717,7 +732,7 @@ export class SourceService {
     // Announce the episode only once a source is verified to hold real video; unverified
     // matches are checked in the background, which announces it when one proves real.
     const verified = associations.find(
-      association => association.source?.hasVideo === true
+      association => association.source?.hasVideo === true && this.offers(association.source)
     )?.source;
     if (!verified) this.requestSourceVerification(associations.map(({ source }) => source));
     if (verified && episode.showMediaId && episode.showTitle) {
@@ -734,7 +749,7 @@ export class SourceService {
         logger.warn('SourceService', 'TV episode notification could not be stored', error);
       }
     }
-    return associations;
+    return associations.filter(association => this.offers(association.source));
   }
 
   /**
@@ -853,7 +868,9 @@ export class SourceService {
     onLate?: (releases: TVRelease[]) => void
   ): Promise<TVRelease[]> {
     // The audio language orders the providers: a search for another one is not the same search.
-    const key = `${episode.showImdbId ?? episode.showTmdbId}:${episode.seasonNumber}:${episode.episodeNumber}${language ? `:${language}` : episode.audioLanguage ? `|audio:${episode.audioLanguage}` : ''}`;
+    // Neither is a search for another transport: its releases are another mode's to offer.
+    const transport = this.effectiveTransport();
+    const key = `${episode.showImdbId ?? episode.showTmdbId}:${episode.seasonNumber}:${episode.episodeNumber}${language ? `:${language}` : episode.audioLanguage ? `|audio:${episode.audioLanguage}` : ''}${transport ? `|transport:${transport}` : ''}`;
     const cached = this.tvReleaseSearches.get(key);
     const entry =
       cached && cached.expiresAt > Date.now() ? cached : this.startTVSearch(key, episode, language);
@@ -933,6 +950,7 @@ export class SourceService {
             this.providerStats!.planEpisode(episode.showTmdbId!, language ?? episode.audioLanguage)
           )
         : null;
+      const transport = this.effectiveTransport();
       for await (const item of this.sourcesClient.search(
         {
           media: {
@@ -950,6 +968,7 @@ export class SourceService {
           purpose: 'interactive',
           ...scope,
           ...withPlan(plan, scope),
+          ...(transport ? { transport } : {}),
         },
         AbortSignal.any([this.searchLifetime.signal, timeout])
       )) {
@@ -972,12 +991,13 @@ export class SourceService {
         ))
           unattributed.add(providerId);
         releases.set(source.hash, { metadata, source });
-        this.backgroundJobs.enqueueBestEffort({
-          type: 'source.stats',
-          dedupeKey: String(source.id),
-          payload: { sourceId: source.id },
-          options: { priority: 20 },
-        });
+        if (this.offers(source))
+          this.backgroundJobs.enqueueBestEffort({
+            type: 'source.stats',
+            dedupeKey: String(source.id),
+            payload: { sourceId: source.id },
+            options: { priority: 20 },
+          });
       }
       return [...releases.values()];
     })().catch(async error => {
@@ -1044,6 +1064,8 @@ export class SourceService {
   }
 
   public async seedSourceMetadataJobs(): Promise<void> {
+    // Torrent metadata fetches are torrent traffic: http-only seeds none.
+    if (this.effectiveTransport() === 'http') return;
     const sources = await this.contentSourceRepository.getNextSourcesToProcess(
       Math.max(2, this.magnetService.getAvailableConcurrency())
     );
@@ -1058,6 +1080,8 @@ export class SourceService {
   }
 
   public async seedSourceStatsJobs(limit = 25): Promise<void> {
+    // Tracker scrapes are torrent traffic: http-only seeds none.
+    if (this.effectiveTransport() === 'http') return;
     const sources = await this.contentSourceRepository.findSourceThatNeedsStatsUpdate(limit);
     await this.backgroundJobs.enqueueBulk(
       sources.map(source => ({
@@ -1071,8 +1095,9 @@ export class SourceService {
 
   public async processSourceMetadata(sourceId: number): Promise<void> {
     const source = await this.contentSourceRepository.findById(sourceId);
-    // An http source has no .torrent to fetch, whatever it knows.
-    if (!source || isHttpSource(source) || knowsFiles(source)) return;
+    // An http source has no .torrent to fetch, whatever it knows; a torrent source the server's
+    // setting excludes is never fetched either (http-only means no torrent traffic).
+    if (!source || isHttpSource(source) || knowsFiles(source) || !this.offers(source)) return;
     await this.downloadSourceFileForSource(source as unknown as SourceProcessingResult);
     const updated = await this.contentSourceRepository.findById(sourceId);
     if (!updated?.file) throw new Error('Source metadata could not be resolved');
@@ -1081,7 +1106,9 @@ export class SourceService {
   public async processSourceStats(sourceId: number): Promise<Date> {
     const source = await this.contentSourceRepository.findById(sourceId);
     // An http source has no swarm; its next check never comes (see `providerSourceToEntity`).
-    if (!source || isHttpSource(source)) return new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    // A torrent source the server's setting excludes is not scraped either.
+    if (!source || isHttpSource(source) || !this.offers(source))
+      return new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
     const { broadcasters, watchers } = await this.magnetService.getStats(source.hash);
     const nextCheckTime = scheduleNextCheck(
       source.lastStatsCheck && source.nextStatsCheckAt
@@ -1118,14 +1145,35 @@ export class SourceService {
           timer = setTimeout(resolve, timeoutMs);
         }),
       ]);
-      return await this.getSourcesForMovie(movieId);
+      return this.offeredTo(await this.getSourcesForMovie(movieId));
     } finally {
       clearTimeout(timer);
     }
   }
 
   public async getSourcesForMovie(movieId: number): Promise<ContentSource[]> {
-    return this.contentSourceRepository.findByMovieId(movieId);
+    return this.offeredTo(await this.contentSourceRepository.findByMovieId(movieId));
+  }
+
+  /**
+   * The one transport the server allows (`SOURCE_ALLOWED_TRANSPORTS`): `http-only` admits
+   * http, `torrent-only` admits torrent, and unset/`all`/unknown admits both (`undefined`).
+   * Transport is a server decision, never a per-user one, so every search and offer — on-demand
+   * and background alike — is scoped by this alone. Public so the audio hunts
+   * (playback-session, next-episode prefetch) scope their sources to the same transport.
+   */
+  public effectiveTransport(): SourceTransport | undefined {
+    return effectiveTransportOf(this.config.get('SOURCE_ALLOWED_TRANSPORTS'));
+  }
+
+  /** Whether a source may be offered under the server's transport setting. */
+  private offers(source: Pick<ContentSource, 'transport'> | null | undefined): boolean {
+    return !source || sourceAllowed(source, this.effectiveTransport());
+  }
+
+  /** The stored sources the server's transport setting allows to be offered. */
+  private offeredTo(sources: ContentSource[]): ContentSource[] {
+    return sources.filter(source => this.offers(source));
   }
 
   /**
@@ -1146,8 +1194,8 @@ export class SourceService {
     /** The audio language the viewer wants: the providers bringing it for movies go first. */
     audioLanguage?: string
   ): Promise<ContentSource[]> {
-    // First check if we already have sources
-    const existingSources = await this.getSourcesForMovie(movie.id);
+    // First check if we already have sources that may be offered
+    const existingSources = this.offeredTo(await this.getSourcesForMovie(movie.id));
     if (existingSources.length > 0) {
       return existingSources;
     }
@@ -1181,7 +1229,7 @@ export class SourceService {
         }),
       ]);
       // The stream continues to drain after the caller's deadline; each batch remains usable.
-      return await this.getSourcesForMovie(movie.id);
+      return this.offeredTo(await this.getSourcesForMovie(movie.id));
     } finally {
       clearTimeout(timer);
     }
@@ -1189,12 +1237,12 @@ export class SourceService {
 
   /** Queue background checks of whether unverified sources hold real video. */
   public requestSourceVerification(
-    sources: ReadonlyArray<Pick<ContentSource, 'hasVideo' | 'id'> | undefined>,
+    sources: ReadonlyArray<Pick<ContentSource, 'hasVideo' | 'id' | 'transport'> | undefined>,
     priority = 30
   ): void {
     const unverified = sources.filter(
-      (source): source is Pick<ContentSource, 'hasVideo' | 'id'> =>
-        !!source && source.hasVideo === null
+      (source): source is Pick<ContentSource, 'hasVideo' | 'id' | 'transport'> =>
+        !!source && source.hasVideo === null && this.offers(source)
     );
     if (!unverified.length) return;
     this.backgroundJobs.bulkBestEffort(
@@ -1226,6 +1274,9 @@ export class SourceService {
     const source = await this.contentSourceRepository.findById(sourceId);
     if (!source) return null;
     if (source.hasVideo !== null) return source.hasVideo;
+    // A source the server's setting excludes is not verified: fetching a torrent's file list
+    // is peer traffic http-only forbids. Http verification (its file name) is local and kept.
+    if (!this.offers(source)) return null;
     // An http source is its one file: its name says whether it is video (an HLS stream's `.ts`).
     if (isHttpSource(source))
       return source.filename && source.url
@@ -1254,11 +1305,14 @@ export class SourceService {
   public async verifyMovieSources(movieId: number, maxChecks = 6): Promise<void> {
     for (let check = 0; check < maxChecks; check++) {
       const sources = await this.contentSourceRepository.findByMovieId(movieId);
-      if (sources.some(source => source.hasVideo === true)) return;
+      if (sources.some(source => source.hasVideo === true && this.offers(source))) return;
       const now = Date.now();
       const next = sources
         .filter(
-          source => source.hasVideo === null && (this.unresolvedUntil.get(source.id) ?? 0) <= now
+          source =>
+            source.hasVideo === null &&
+            this.offers(source) &&
+            (this.unresolvedUntil.get(source.id) ?? 0) <= now
         )
         .sort((left, right) => (right.streamingScore ?? 0) - (left.streamingScore ?? 0))[0];
       if (!next) return;
@@ -1280,12 +1334,13 @@ export class SourceService {
    */
   @traced('SourceService')
   public async getSourcesWithFilesForMovie(movieId: number): Promise<ContentSource[]> {
-    const sources = await this.contentSourceRepository.findByMovieId(movieId);
-    return sources.filter(knowsFiles);
+    return (await this.getSourcesForMovie(movieId)).filter(knowsFiles);
   }
 
   @traced('SourceService')
   public async syncStatsForSources(): Promise<void> {
+    // Tracker scrapes are torrent traffic: http-only syncs none.
+    if (this.effectiveTransport() === 'http') return;
     if (!(await this.canRunPeerJobs())) {
       logger.warn('SourceService', `media-load is not behind a VPN, skipping stats sync`);
       await sleep(5000);
