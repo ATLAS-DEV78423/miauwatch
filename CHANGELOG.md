@@ -2,6 +2,16 @@
 
 Release notes for viewers and self-hosters. See the [detailed changelog](DETAILED_CHANGELOG.md) for implementation and upgrade notes.
 
+## Unreleased
+
+### Home
+
+- Moving between Home's rows is lighter on Samsung TVs: the rows already on screen no longer redraw with each move.
+
+### Fixes
+
+- Choosing a profile on Who's watching no longer leaves Home stuck behind the pulsing logo, as it could on Samsung TVs after picking an admin profile.
+
 ## 2026-12-13 v0.5.0 Smarter Playback and a more personalized home
 
 ### Playback

@@ -2,6 +2,17 @@
 
 Implementation and upgrade notes. For a shorter overview, see the [release notes](CHANGELOG.md).
 
+## Unreleased
+
+### Home
+
+- A move between Home's rows no longer rebuilds the browse layout. A TU8072 profile of three Down presses on `main` found HomePage re-rendering 6–8 times per press, and about half of all component renders (460–560 of 890–1,150) were its children re-rendering with it: HomeBrowse, the focus group, the GL surface, its layers, scroller and focus anchor. The mounted rows, the focused row, the rows' load state and the row focused on arrival now reach the rows list (`HomeRows`) and HomeBrowse through `RowsWindowContext`, as the hero already does through `HeroContext`; `browseLayout` is rebuilt only when the page's size, categories or row data change. Unchanged rows stay as they were (`HomeRow` is memoized). Measured the same way (three cold runs each), component renders fell from 890–1,146 to 575–718 and commits of 30 or more renders from 15–19 to 4–5; React render time fell by about 75 ms per three presses (component bodies by about 85 ms, the reconciler unchanged: mounting rows and cards dominates it). Frame timing stayed within run-to-run noise.
+- `progressByMedia` builds one lookup per progress array (a `WeakMap`) and every row shares it. Each mounted `CategoryRow` used to build its own from the whole progress list, so rows mounting on a move rebuilt it: 27–44 ms per three Down presses on the TU8072.
+
+### Fixes
+
+- Home's intro no longer waits forever after an admin picks a profile on Who's watching. The pick loads the configuration first (`appState` `loading`), and the shared logo moves to the centre meanwhile. When that took longer than the logo's 0.4 s move, as on a Samsung TV, its `top` transition ended before Home was eligible and `useIntroController` dropped it, so `logoCentered` (and with it `introReady`) never came: the logo kept pulsing and Home never became interactive. `AppShell` now records that the logo is already centred (it reached the centre, or was hidden and reappears there), replacing `logoWasHiddenRef`, and the controller counts it as centred when Home becomes eligible. A reload never hit this, as the first screen the app shows is always centred
+
 ## 2026-12-13 v0.5.0 Smarter Playback and a more personalized home
 
 ### Playback

@@ -87,7 +87,12 @@ export function AppShell() {
     route.type === 'home' &&
     !configurationWizardActive &&
     !sourcesSetupActive;
-  const logoWasHiddenRef = useRef(false);
+  /**
+   * The shared logo is already centred: it was hidden (it reappears there without moving), or it
+   * finished moving there. Picking an admin's profile loads the configuration first, and the logo
+   * can reach the centre during that load, before Home's intro waits for it.
+   */
+  const logoCentredRef = useRef(false);
   const {
     introPhase,
     introHasStarted,
@@ -102,7 +107,7 @@ export function AppShell() {
     handleLogoSettled,
     handleIntroStart,
     handleHomeHydrated,
-  } = useIntroController(appState, homeEligible, logoWasHiddenRef);
+  } = useIntroController(appState, homeEligible, logoCentredRef);
   // Home's logo lines up with its cards: their margin follows from the window size alone
   const { margin: homeLeft } = useAppSelector(selectMediaBoxSizes);
 
@@ -170,8 +175,13 @@ export function AppShell() {
               ? 'home'
               : 'inner';
   useEffect(() => {
-    logoWasHiddenRef.current = logoPosition === 'none';
+    if (logoPosition === 'none') logoCentredRef.current = true;
+    else if (logoPosition !== 'intro') logoCentredRef.current = false;
   }, [logoPosition]);
+  const handleLogoMoved = () => {
+    if (logoPosition === 'intro') logoCentredRef.current = true;
+    handleLogoCentered();
+  };
   // The loading logo is an element of its own: when the app opens on a page, that page's logo
   // takes its place rather than sliding there from the centre. From then on one logo moves between
   // pages, and to the centre for Home's intro (after choosing a profile, say).
@@ -301,7 +311,7 @@ export function AppShell() {
         aboveIntro={homeEligible && (introPhase === 'pending' || introPhase === 'centering')}
         pulsing={logoPulsing}
         onPulseSettled={handleLogoSettled}
-        onPositionTransitionEnd={handleLogoCentered}
+        onPositionTransitionEnd={handleLogoMoved}
       />
       <MotionConfig transition={{ duration: 0.5 }}>
         <AnimatePresence initial={false} mode="wait">

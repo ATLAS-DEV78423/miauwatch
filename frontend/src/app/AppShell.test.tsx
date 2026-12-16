@@ -127,6 +127,9 @@ vi.mock('@pages/home/HomePage', () => ({
 }));
 vi.mock('@pages/search/SearchPage', () => ({ default: () => <main data-testid="search-page" /> }));
 vi.mock('@pages/login/LoginPage', () => ({ default: () => <main data-testid="login-page" /> }));
+vi.mock('@pages/profiles/WhosWatchingPage', () => ({
+  default: () => <main data-testid="whos-watching-page" />,
+}));
 vi.mock('@pages/setup/SetupPage', () => ({ default: () => <main data-testid="setup-page" /> }));
 vi.mock('@pages/config/ConfigWizardPage', () => ({
   default: () => <main data-testid="config-page" />,
@@ -447,5 +450,30 @@ describe('AppShell intro sequence', () => {
     expect(screen.getByTestId('intro-animation')).toBeInTheDocument();
     act(() => introControls.complete?.());
     expect(window._miauwatchAnimationComplete).toBe(true);
+  });
+
+  it('reveals Home after a profile pick whose loading let the logo reach the centre first', async () => {
+    appPage.value = 'profiles';
+    const view = renderAppShell();
+    await finishBoot();
+    expect(screen.getByTestId('whos-watching-page')).toBeInTheDocument();
+    expect(screen.getByTestId('logo')).toHaveAttribute('data-position', 'inner');
+
+    // An admin's pick loads the configuration first: the logo moves to the centre meanwhile
+    appPage.value = 'loading';
+    act(() => view.rerender(<AppShell />));
+    expect(screen.getByTestId('logo')).toHaveAttribute('data-position', 'intro');
+    act(() => logoControls.centered?.());
+
+    // Home then opens with the logo already centred: no transition is left to report it
+    appPage.value = 'home';
+    act(() => view.rerender(<AppShell />));
+    expect(screen.getByTestId('intro-animation')).toBeInTheDocument();
+    act(() => homeControls.hydrated?.());
+    expect(screen.getByTestId('logo')).toHaveAttribute('data-pulsing', 'false');
+    act(() => idleControls.callback?.());
+    expect(introControls.started).toBe(true);
+    act(() => introControls.complete?.());
+    expect(screen.getByTestId('home-page')).toHaveAttribute('data-interactive', 'true');
   });
 });
