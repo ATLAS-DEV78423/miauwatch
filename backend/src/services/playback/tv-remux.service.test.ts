@@ -601,7 +601,16 @@ describe('TvRemuxService', () => {
     const answered = new Promise<void>(resolve => (answer = resolve));
     mediaLoad.requestRemux.mockImplementationOnce(async (_target, plan, priority) => {
       await answered;
-      return { state: 'queued', priority, durationSeconds: plan.durationSeconds };
+      return {
+        sourceId: 4,
+        filePath: 'S01E02.mkv',
+        state: 'queued',
+        priority,
+        readySeconds: 0,
+        durationSeconds: plan.durationSeconds,
+        bytes: 0,
+        subtitles: [],
+      };
     });
     let joinedDone = false;
     const first = service.requestAhead(target);
