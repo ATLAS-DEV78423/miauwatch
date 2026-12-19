@@ -57,4 +57,16 @@ describe('WebVTT conversion of untrusted bodies', () => {
     expect(vtt).toContain('<i>hi</i>');
     expect(vtt).toContain('<&lt;script&gt;');
   });
+
+  it('drops WebVTT voice, class, language and timestamp spans instead of showing them', () => {
+    const vtt = toWebVtt(
+      'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n' +
+        '<v Bob>Hello</v> <c.yellow>there</c> <lang en-GB>mate</lang> ' +
+        '<i.loud>now</i> a<00:00:01.500>b <font color="red">x</font>'
+    );
+    expect(vtt).toContain('Hello there mate <i>now</i> ab');
+    expect(vtt).not.toContain('Bob');
+    expect(vtt).not.toContain('yellow');
+    expect(vtt).toContain('&lt;font color="red"&gt;');
+  });
 });

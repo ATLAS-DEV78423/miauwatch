@@ -27,6 +27,8 @@ export interface RepositoryRow {
   last_error: string | null;
 }
 export class BudgetExceeded extends Error {}
+/** A provider asked outside a search while its failure cooldown runs. */
+export class ProviderCoolingDown extends Error {}
 const ANIME_CACHE = 'anime:mappings';
 export class Store {
   constructor(

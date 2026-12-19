@@ -10,7 +10,7 @@ import { AnimeResolver } from './anime/resolver';
 import { SourcesConfigService } from './config/config.service';
 import { openDatabase } from './db/database';
 import { TORRENTIO_ID, TORRENTIO_MANIFEST } from './db/migrations';
-import { BudgetExceeded, Store } from './db/store';
+import { BudgetExceeded, ProviderCoolingDown, Store } from './db/store';
 import type { ResolveHost } from './http/destination';
 import { type Fetch, HttpClient, RateLimitError } from './http/http-client';
 import { httpLink } from './normalize/http-link';
@@ -398,19 +398,28 @@ export function createSourcesService(options: SourcesServiceOptions): {
           results = await planner.renew(provider, sealed.renew.query as ProviderQuery, signal);
         } catch (error) {
           if (signal.aborted) throw error;
-          // Out of budget or rate-limited is not the provider failing (as in a search).
-          if (!(error instanceof BudgetExceeded || error instanceof RateLimitError))
+          // Out of budget, rate-limited or cooling down is not the provider failing (as in a search).
+          if (
+            !(
+              error instanceof BudgetExceeded ||
+              error instanceof RateLimitError ||
+              error instanceof ProviderCoolingDown
+            )
+          )
             store.failure(provider.id, error);
           return ctx.fail('not_found', 'The http source can not be renewed');
         }
         const { file, size } = sealed.renew;
         const path = linkPath(sealed.url);
         const withLink = results.filter((r): r is RawResult & { link: HttpLink } => !!r.link);
-        const match =
-          withLink.find(r => path !== null && linkPath(r.link.url) === path) ??
-          withLink.find(
-            r => (r.files?.[0] ?? r.title) === file && Math.max(0, Number(r.size) || 0) === size
-          );
+        const sameFile = (r: RawResult) =>
+          (r.files?.[0] ?? r.title) === file && Math.max(0, Number(r.size) || 0) === size;
+        // The same location, told apart by name and size when several share it (a generic
+        // `/stream?file=…` path); else a moved file, by name and size. Ambiguous is not found.
+        const atPath = path === null ? [] : withLink.filter(r => linkPath(r.link.url) === path);
+        const candidates = atPath.length === 1 ? atPath : atPath.filter(sameFile);
+        const fallback = candidates.length ? candidates : withLink.filter(sameFile);
+        const match = fallback.length === 1 ? fallback[0] : undefined;
         const link = match ? httpLink(match.link.url, match.link.headers, match.link) : null;
         if (!link) return ctx.fail('not_found', 'The http source is no longer available');
         return link;

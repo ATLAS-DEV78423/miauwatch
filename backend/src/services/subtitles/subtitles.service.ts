@@ -949,8 +949,8 @@ export class SubtitlesService {
   /**
    * Provider tracks of an http source, resolved at playback time. The fileId is a sha1 of the
    * source hash and the track's identity — provider id, language, label and URL pathname, each
-   * delimited (ingestion dedupes on language+label+pathname, so two tracks sharing an id stay
-   * apart) — never the query, so re-signed URLs of one track keep one fileId.
+   * delimited (ingestion dedupes on the same id+language+label+pathname, so each kept track has
+   * its own fileId) — never the query, so re-signed URLs of one track keep one fileId.
    */
   private httpSubtitleCandidate(
     source: Pick<ContentSource, 'hash' | 'id'>,
@@ -1081,7 +1081,8 @@ export class SubtitlesService {
   /**
    * The track from a renewed link (its provider asked again: the sealed link only holds the
    * expired URL), matched by its stable fileId; else, when the provider moved the file, by the
-   * one track with the same id, language and label.
+   * one track with the same id, language and label that wasn't already another track of the
+   * sealed link (a sibling surviving the selection's removal is not the selection moved).
    */
   private async freshExternalTrack(
     source: Pick<ContentSource, 'hash' | 'id' | 'transport' | 'url'>,
@@ -1103,8 +1104,24 @@ export class SubtitlesService {
     const old = record.external;
     // Language alone names no track: only an id or a label tells two tracks apart.
     if (!old || (old.id === undefined && old.label === undefined)) return undefined;
+    let known: Set<string>;
+    try {
+      const sealed = await this.sourcesClient.resolveHttp(source.url);
+      known = new Set(
+        (sealed.subtitles ?? []).flatMap(track => {
+          const fileId = this.httpSubtitleCandidate(source, track, record.playableKey)?.fileId;
+          return fileId ? [String(fileId)] : [];
+        })
+      );
+    } catch {
+      return undefined;
+    }
     const same = tracks.filter(
-      track => track.id === old.id && track.language === old.language && track.label === old.label
+      track =>
+        track.id === old.id &&
+        track.language === old.language &&
+        track.label === old.label &&
+        !known.has(String(this.httpSubtitleCandidate(source, track, record.playableKey)?.fileId))
     );
     return same.length === 1 ? same[0] : undefined;
   }

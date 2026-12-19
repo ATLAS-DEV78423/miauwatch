@@ -359,6 +359,121 @@ it('renews an expired http link by asking its provider again, past the cached an
   // Each ask honors the addon's 2 s request spacing.
 }, 20_000);
 
+it('renews in step with the provider: health, an emptied answer, cooldown and shared paths', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'sources-http-'));
+  dirs.push(dataDir);
+  let asked = 0;
+  let answer: 'both' | 'fail' | 'empty' = 'both';
+  // Two files behind one generic path, told apart only by the query string.
+  const stream = (file: string) => ({
+    name: 'Example [HTTP]',
+    title: `Example.Movie.2020.1080p.WEB-DL ${file}`,
+    url: `https://files.example/stream?file=${file}&token=t${asked}`,
+    behaviorHints: { filename: `${file}.mkv`, videoSize: 1_000_000_000 },
+  });
+  const created = createSourcesService({
+    animeListsUrl: '',
+    dataDir,
+    resolveHost: fixtureResolver,
+    keyFile: join(dataDir, '.key'),
+    encryptionKey: 'test',
+    fetch: fixtureFetch(url => {
+      if (url.pathname.endsWith('/manifest.json')) return json(ADDON);
+      asked += 1;
+      if (answer === 'fail') return new Response('down', { status: 500 });
+      return json({ streams: answer === 'empty' ? [] : [stream('A'), stream('B')] });
+    }),
+  });
+  stops.push(created.stop);
+  const transport = localTransport(created.service);
+  const client = createClient(sources, transport);
+  await createClient(management, transport).applyConfig({
+    values: { SOURCES_DISABLE_VPN_CHECK: 'true', SOURCES_HEDGE_MS: '10' },
+  });
+  const view = await client.addStremioProvider({ url: 'https://files.example/manifest.json' });
+  await client.updateProvider({ id: view.id, enabled: true });
+  const search = async () => {
+    const found: SourceCandidate[] = [];
+    for await (const item of client.search({ ...movie, acceptHttp: true }))
+      if (item.type === 'candidate' && item.candidate.transport === 'http')
+        found.push(item.candidate);
+    return found;
+  };
+  const found = await search();
+  const refB = found.find(c => c.filename === 'B.mkv')!.httpRef!;
+  const health = async () => (await client.providers()).find(p => p.id === view.id)!.health;
+  const renewFails = async () =>
+    isContractError(
+      await client.renewHttp({ ref: refB }).catch((error: unknown) => error),
+      'not_found'
+    );
+
+  // A failed renewal is the provider failing; the next answer clears it.
+  answer = 'fail';
+  expect(await renewFails()).toBe(true);
+  expect((await health()).lastError).not.toBeNull();
+  answer = 'both';
+  // B is picked by its name and size, not the first file at the shared path.
+  expect((await client.renewHttp({ ref: refB })).url).toContain('file=B');
+  expect((await health()).lastError).toBeNull();
+
+  // An emptied answer is not served from the earlier cached page.
+  answer = 'empty';
+  expect(await renewFails()).toBe(true);
+  const before = asked;
+  expect(await search()).toEqual([]);
+  expect(asked).toBe(before + 1);
+
+  // Three failed renewals start the cooldown; a renewal in it doesn't ask the provider.
+  answer = 'fail';
+  for (let i = 0; i < 3; i++) expect(await renewFails()).toBe(true);
+  expect((await health()).state).toBe('cooldown');
+  const cooling = asked;
+  answer = 'both';
+  expect(await renewFails()).toBe(true);
+  expect(asked).toBe(cooling);
+}, 30_000);
+
+it('keeps provider subtitle tracks with their own ids apart at one path', () => {
+  const raw = streamToResult(
+    {
+      ...URL_STREAM,
+      behaviorHints: {
+        ...URL_STREAM.behaviorHints,
+        miauwatch: {
+          subtitles: [
+            {
+              id: 'one',
+              language: 'en',
+              label: 'English',
+              format: 'vtt',
+              url: 'https://subs.example/sub?id=1',
+            },
+            {
+              id: 'two',
+              language: 'en',
+              label: 'English',
+              format: 'vtt',
+              url: 'https://subs.example/sub?id=2',
+            },
+            // The same track re-signed: one identity, as the backend's stable fileId sees it.
+            {
+              id: 'two',
+              language: 'en',
+              label: 'English',
+              format: 'vtt',
+              url: 'https://subs.example/sub?id=2&t=x',
+            },
+          ],
+        },
+      },
+    },
+    'tt0000001',
+    'movie'
+  )!;
+  expect(raw.link!.subtitles!.map(s => s.id)).toEqual(['one', 'two']);
+});
+
 it('marks HLS links and keeps their mirrors and prefix option', () => {
   expect(httpLink('https://cdn.example/v/index.m3u8?t=1')).toEqual({
     url: 'https://cdn.example/v/index.m3u8?t=1',
@@ -482,7 +597,7 @@ it('drops bad subtitle tracks individually and never the link', () => {
   });
 });
 
-it('caps subtitle tracks at 10 and dedupes by language/label/pathname, with no cumulative URL budget', () => {
+it('caps subtitle tracks at 10 and dedupes by id/language/label/pathname, with no cumulative URL budget', () => {
   const many = Array.from({ length: 12 }, (_, i) => ({
     language: 'en',
     label: `Track ${i}`,

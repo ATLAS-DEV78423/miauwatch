@@ -920,6 +920,33 @@ describe('subtitle ranking and durable downloads', () => {
     expect(setup.externalSubtitleFetch.mock.calls[1][0].url).toBe(moved.url);
   });
 
+  it('does not take a sibling track for the selection when the selection is gone', async () => {
+    const setup = setupTest(directory);
+    // Two tracks sharing id, language and label at different paths: the sealed link has both.
+    const selected = { ...httpTrack('AAA'), url: 'https://subs.example/a/en.srt?token=AAA' };
+    const sibling = { ...httpTrack('AAA'), url: 'https://subs.example/b/en.srt?token=AAA' };
+    setup.config.get.mockReturnValue(undefined);
+    httpSource(setup.source as never);
+    setup.sourcesClient.resolveHttp.mockResolvedValue({
+      url: 'https://media.example/m.mkv',
+      headers: {},
+      subtitles: [selected, sibling],
+    });
+    const { candidates } = await setup.service.search('streaming-key', 'user', 'en', false, true);
+    const candidate = candidates.find(c => c.fileId === httpSha1(selected))!;
+    setup.externalSubtitleFetch.mockRejectedValueOnce(new ExternalSubtitleRefusedError(403));
+    // Renewed: the selection is gone, the sibling remains.
+    setup.sourcesClient.renewHttp.mockResolvedValueOnce({
+      url: 'https://media.example/m.mkv',
+      headers: {},
+      subtitles: [{ ...sibling, url: 'https://subs.example/b/en.srt?token=BBB' }],
+    });
+    await expect(setup.service.getTrack(candidate.id, 'streaming-key')).rejects.toThrow(
+      'Subtitle is unavailable'
+    );
+    expect(setup.externalSubtitleFetch).toHaveBeenCalledTimes(1);
+  });
+
   // CP4.1 composed flow: a single fake resolveHttp (subtitles + skip on one HttpLink)
   // drives SubtitlesService search/getTrack and PlaybackSessionService delivery. The
   // playback half reuses the probe/deliveryFromProbe pattern already pinned in

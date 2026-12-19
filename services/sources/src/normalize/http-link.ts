@@ -120,7 +120,7 @@ function cleanLanguage(value: unknown): string | undefined {
 /**
  * Provider subtitle tracks, sanitized fail-soft per track: http(s) URL without credentials,
  * a WebVTT/SRT format (declared, else from the pathname extension), capped and deduped by
- * (language, label, pathname). No cumulative URL budget: the seal site (candidate.ts) trims
+ * (id, language, label, pathname). No cumulative URL budget: the seal site (candidate.ts) trims
  * trailing tracks to the sealed ref's measured fit. Bad entries drop alone.
  */
 function cleanSubtitles(value: unknown): HttpSubtitle[] | undefined {
@@ -137,10 +137,12 @@ function cleanSubtitles(value: unknown): HttpSubtitle[] | undefined {
     if (!format) continue;
     const language = cleanLanguage(track.language);
     const label = cleanText(track.label);
-    const key = `${language ?? ''}\0${label ?? ''}\0${url.pathname}`;
+    const id = cleanText(track.id);
+    // The query is left out (a re-signed URL is the same track), as in the backend's stable
+    // fileId; the track's own id keeps tracks served from one generic path apart.
+    const key = `${id ?? ''}\0${language ?? ''}\0${label ?? ''}\0${url.pathname}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    const id = cleanText(track.id);
     const headers = cleanHeaders(track.headers);
     out.push({
       ...(id ? { id } : {}),
