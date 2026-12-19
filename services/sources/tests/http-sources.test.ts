@@ -191,6 +191,12 @@ it('offers http candidates keyed by their file, only to callers that accept them
     kind: 'http',
     provider: 'stremio-files',
     ...raw.link,
+    // What renewal asks the provider again, and the file it picks from the answer.
+    renew: {
+      query: { kind: 'movie' },
+      file: 'Example.Movie.2020.1080p.WEB-DL.mkv',
+      size: 1_500_000_000,
+    },
   });
   // A refreshed link (another token) is the same source.
   const again = toCandidate(
@@ -282,6 +288,76 @@ it('resolves an http source to its link while its provider is configured', async
   await client.removeProvider({ id: view.id });
   expect(await notFound(candidate!.httpRef!)).toBe(true);
 });
+
+it('renews an expired http link by asking its provider again, past the cached answer', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'sources-http-'));
+  dirs.push(dataDir);
+  let asked = 0;
+  // Each ask re-signs the link; the third moves the file to another path, the fourth drops it.
+  const streams = () => {
+    asked += 1;
+    if (asked >= 4) return [];
+    const path = asked === 3 ? 'w/moved' : 'v';
+    return [
+      {
+        ...URL_STREAM,
+        url: `https://files.example/${path}/Example.Movie.2020.1080p.WEB-DL.mkv?token=t${asked}`,
+      },
+    ];
+  };
+  const created = createSourcesService({
+    animeListsUrl: '',
+    dataDir,
+    resolveHost: fixtureResolver,
+    keyFile: join(dataDir, '.key'),
+    encryptionKey: 'test',
+    fetch: fixtureFetch(url =>
+      url.pathname.endsWith('/manifest.json') ? json(ADDON) : json({ streams: streams() })
+    ),
+  });
+  stops.push(created.stop);
+  const transport = localTransport(created.service);
+  const client = createClient(sources, transport);
+  await createClient(management, transport).applyConfig({
+    values: { SOURCES_DISABLE_VPN_CHECK: 'true', SOURCES_HEDGE_MS: '10' },
+  });
+  const view = await client.addStremioProvider({ url: 'https://files.example/manifest.json' });
+  await client.updateProvider({ id: view.id, enabled: true });
+  let candidate: SourceCandidate | undefined;
+  for await (const item of client.search({ ...movie, acceptHttp: true }))
+    if (item.type === 'candidate' && item.candidate.transport === 'http')
+      candidate = item.candidate;
+  const ref = candidate!.httpRef!;
+  expect(asked).toBe(1);
+
+  // The sealed link alone is the expired one; renewal asks the addon again (not its cache).
+  expect((await client.resolveHttp({ ref })).url).toContain('token=t1');
+  const renewed = await client.renewHttp({ ref });
+  expect(asked).toBe(2);
+  expect(renewed).toEqual({
+    url: 'https://files.example/v/Example.Movie.2020.1080p.WEB-DL.mkv?token=t2',
+    headers: { referer: 'https://site.example/' },
+  });
+  // A file moved to another path is still found by its name and size.
+  expect((await client.renewHttp({ ref })).url).toBe(
+    'https://files.example/w/moved/Example.Movie.2020.1080p.WEB-DL.mkv?token=t3'
+  );
+  const notFound = async (value: string) =>
+    isContractError(
+      await client.renewHttp({ ref: value }).catch((error: unknown) => error),
+      'not_found'
+    );
+  // The addon no longer lists the file.
+  expect(await notFound(ref)).toBe(true);
+  // A ref sealed before renewal existed carries no query to ask again.
+  const { seal: serviceSeal } = createSeal(join(dataDir, '.key'), 'test');
+  const legacy = serviceSeal(
+    JSON.stringify({ kind: 'http', provider: view.id, url: URL_STREAM.url, headers: {} })
+  );
+  expect(await notFound(legacy)).toBe(true);
+  expect(await notFound('garbage')).toBe(true);
+  // Each ask honors the addon's 2 s request spacing.
+}, 20_000);
 
 it('marks HLS links and keeps their mirrors and prefix option', () => {
   expect(httpLink('https://cdn.example/v/index.m3u8?t=1')).toEqual({
@@ -720,6 +796,7 @@ it('seals subtitle tracks and skip into the httpRef, unreadable and within the c
     kind: 'http',
     provider: 'stremio-files',
     ...SUBTITLED_LINK,
+    renew: { query: { kind: 'movie' }, file: 'subtitled.mkv', size: 1_500_000_000 },
   });
 });
 

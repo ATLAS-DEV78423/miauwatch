@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 
 import { defineService, type Service } from '@miauwatch/contract';
-import { sources } from '@miauwatch/service-contracts';
+import { type HttpLink, sources } from '@miauwatch/service-contracts';
 import { VpnGuard, vpnSettingsFrom } from '@miauwatch/vpn-guard';
 import { z } from 'zod';
 
@@ -10,9 +10,9 @@ import { AnimeResolver } from './anime/resolver';
 import { SourcesConfigService } from './config/config.service';
 import { openDatabase } from './db/database';
 import { TORRENTIO_ID, TORRENTIO_MANIFEST } from './db/migrations';
-import { Store } from './db/store';
+import { BudgetExceeded, Store } from './db/store';
 import type { ResolveHost } from './http/destination';
-import { type Fetch, HttpClient } from './http/http-client';
+import { type Fetch, HttpClient, RateLimitError } from './http/http-client';
 import { httpLink } from './normalize/http-link';
 import { Planner } from './planner/planner';
 import { AdminError, ProviderAdmin } from './providers/admin';
@@ -21,6 +21,7 @@ import { DefinitionStore } from './providers/cardigann/definition-store';
 import { parseSources } from './providers/cardigann/sources';
 import { disableProviders, preloadProviders } from './providers/preload';
 import { Registry } from './providers/registry';
+import type { ProviderQuery, RawResult } from './providers/types';
 import { RepositoryService } from './repositories/repository.service';
 import { TorrentFileService } from './torrent-file/torrent-file.service';
 import { createSeal } from './util/seal';
@@ -81,7 +82,25 @@ const sealedLinkSchema = z.object({
   // Carried through opaquely like the fields above; `httpLink` re-validates them on resolve.
   subtitles: z.unknown().optional(),
   skip: z.unknown().optional(),
+  // What `renewHttp` asks the provider again; absent on refs sealed before renewal existed.
+  renew: z
+    .object({
+      query: z.object({ kind: z.enum(['movie', 'tv', 'anime']) }).passthrough(),
+      file: z.string(),
+      size: z.number(),
+    })
+    .optional(),
 });
+
+/** An http link's file location, stable across re-signing (only the query changes). */
+const linkPath = (url: string): string | null => {
+  try {
+    const parsed = new URL(url);
+    return parsed.origin + parsed.pathname;
+  } catch {
+    return null;
+  }
+};
 const fileSchema = z.object({
   hash: z.string().regex(/^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$/),
   fileRef: z.string().max(16000).optional(),
@@ -352,6 +371,47 @@ export function createSourcesService(options: SourcesServiceOptions): {
         }
         const provider = (await registry.providers()).find(p => p.id === sealed.provider);
         const link = provider ? httpLink(sealed.url, sealed.headers, sealed) : null;
+        if (!link) return ctx.fail('not_found', 'The http source is no longer available');
+        return link;
+      });
+    },
+    // The link renewed: the provider that found it is asked again, live, for the same query, and
+    // the same file is picked from its answer (same location, else same name and size).
+    renewHttp: async (input, ctx) => {
+      const parsed = httpRefSchema.safeParse(input);
+      if (!parsed.success) return ctx.fail('not_found', 'Invalid http source reference');
+      return track(async () => {
+        const signal = AbortSignal.any([ctx.signal, stopping.signal]);
+        if (!(await vpn.isProtected(signal)))
+          return ctx.fail('vpn_required', 'Sources require a protected connection');
+        let sealed: z.infer<typeof sealedLinkSchema>;
+        try {
+          sealed = sealedLinkSchema.parse(JSON.parse(codec.open(parsed.data.ref)));
+        } catch {
+          return ctx.fail('not_found', 'Invalid http source reference');
+        }
+        const provider = (await registry.providers()).find(p => p.id === sealed.provider);
+        if (!provider || !sealed.renew)
+          return ctx.fail('not_found', 'The http source can not be renewed');
+        let results: RawResult[];
+        try {
+          results = await planner.renew(provider, sealed.renew.query as ProviderQuery, signal);
+        } catch (error) {
+          if (signal.aborted) throw error;
+          // Out of budget or rate-limited is not the provider failing (as in a search).
+          if (!(error instanceof BudgetExceeded || error instanceof RateLimitError))
+            store.failure(provider.id, error);
+          return ctx.fail('not_found', 'The http source can not be renewed');
+        }
+        const { file, size } = sealed.renew;
+        const path = linkPath(sealed.url);
+        const withLink = results.filter((r): r is RawResult & { link: HttpLink } => !!r.link);
+        const match =
+          withLink.find(r => path !== null && linkPath(r.link.url) === path) ??
+          withLink.find(
+            r => (r.files?.[0] ?? r.title) === file && Math.max(0, Number(r.size) || 0) === size
+          );
+        const link = match ? httpLink(match.link.url, match.link.headers, match.link) : null;
         if (!link) return ctx.fail('not_found', 'The http source is no longer available');
         return link;
       });

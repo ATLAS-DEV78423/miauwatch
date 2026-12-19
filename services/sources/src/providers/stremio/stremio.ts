@@ -2,7 +2,7 @@ import type { ProviderSetting } from '@miauwatch/service-contracts';
 import { z } from 'zod';
 
 import type { HttpClient } from '../../http/http-client';
-import { httpFilename, httpLink } from '../../normalize/http-link';
+import { httpFilename, httpLink, isUsableSubtitle } from '../../normalize/http-link';
 import { magnetFromParams, normalizeHash } from '../../normalize/magnet';
 import { parseSize } from '../cardigann/filters';
 import type {
@@ -305,40 +305,21 @@ function urlKey(url: string): string {
 }
 
 /**
- * A declared format `httpLink` drops outright (anything but vtt/webvtt/srt). Such an extension
- * track must not shadow a standard one at the same URL, so the merge skips it.
- */
-function unsupportedFormat(track: unknown): boolean {
-  if (!track || typeof track !== 'object') return false;
-  const format = (track as { format?: unknown }).format;
-  return (
-    typeof format === 'string' &&
-    format.trim() !== '' &&
-    !['vtt', 'webvtt', 'srt'].includes(format.trim().toLowerCase())
-  );
-}
-
-/**
  * Extension tracks first, then standard ones, deduped by normalized URL (first wins, so the
- * extension wins a shared URL). Entries without a string URL pass through untouched;
- * `httpLink` drops them.
+ * extension wins a shared URL). Only tracks `httpLink` would keep (http(s) URL, vtt/srt format)
+ * reserve a URL, so an unusable entry never shadows a usable one at the same URL.
  */
 function mergeSubtitles(standard: unknown, extension: unknown): unknown[] {
   const merged: unknown[] = [];
   const seen = new Set<string>();
   const add = (track: unknown) => {
-    const url = track && typeof track === 'object' ? (track as { url?: unknown }).url : undefined;
-    if (typeof url !== 'string') {
-      merged.push(track);
-      return;
-    }
-    const key = urlKey(url);
+    if (!isUsableSubtitle(track)) return;
+    const key = urlKey((track as { url: string }).url);
     if (seen.has(key)) return;
     seen.add(key);
     merged.push(track);
   };
-  if (Array.isArray(extension))
-    for (const track of extension) if (!unsupportedFormat(track)) add(track);
+  if (Array.isArray(extension)) for (const track of extension) add(track);
   if (Array.isArray(standard))
     for (const track of standard) {
       const mapped = standardSubtitle(track);

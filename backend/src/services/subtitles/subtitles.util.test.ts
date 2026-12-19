@@ -1,4 +1,4 @@
-import { assWindow, toAss } from './subtitles.util';
+import { assWindow, toAss, toWebVtt } from './subtitles.util';
 
 const header = [
   '[Script Info]',
@@ -40,5 +40,21 @@ describe('ASS delivery', () => {
     expect(body).not.toContain('fontname');
     expect(body).toContain('Dialogue: 0:00:01.00,0:00:02.00,Hi');
     expect(() => toAss('WEBVTT\n\n00:00.000 --> 00:01.000\nHi\n')).toThrow('Invalid ASS header');
+  });
+});
+
+describe('WebVTT conversion of untrusted bodies', () => {
+  it('escapes a long run of unmatched "<" in linear time', () => {
+    const body = `WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n${'<'.repeat(64_000)}`;
+    const started = performance.now();
+    const vtt = toWebVtt(body);
+    expect(performance.now() - started).toBeLessThan(200);
+    expect(vtt).toContain('WEBVTT');
+  });
+
+  it('still keeps safe tags and escapes unsafe ones', () => {
+    const vtt = toWebVtt('WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n<i>hi</i> <<script>');
+    expect(vtt).toContain('<i>hi</i>');
+    expect(vtt).toContain('<&lt;script&gt;');
   });
 });

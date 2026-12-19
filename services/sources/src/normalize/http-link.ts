@@ -96,8 +96,9 @@ function cleanHeaders(headers: unknown): Record<string, string> {
       // Charged as sealed: JSON escaping inflates quotes, backslashes and C0 controls.
       const nameCost = Buffer.byteLength(JSON.stringify(name));
       const cost = nameCost + Buffer.byteLength(JSON.stringify(value));
-      const replaced =
-        clean[name] === undefined ? 0 : nameCost + Buffer.byteLength(JSON.stringify(clean[name]));
+      const replaced = !Object.hasOwn(clean, name)
+        ? 0
+        : nameCost + Buffer.byteLength(JSON.stringify(clean[name]));
       if (headerBytes - replaced + cost > MAX_HEADER_BYTES) continue;
       headerBytes += cost - replaced;
       clean[name] = value;
@@ -151,6 +152,14 @@ function cleanSubtitles(value: unknown): HttpSubtitle[] | undefined {
     });
   }
   return out.length ? out : undefined;
+}
+
+/** A subtitle track `cleanSubtitles` would keep on its URL and format alone. */
+export function isUsableSubtitle(track: unknown): boolean {
+  if (!track || typeof track !== 'object' || Array.isArray(track)) return false;
+  const { url, format } = track as Record<string, unknown>;
+  const parsed = httpUrl(url);
+  return !!parsed && subtitleFormat(format, parsed) !== null;
 }
 
 function subtitleFormat(declared: unknown, url: URL): 'vtt' | 'srt' | null {

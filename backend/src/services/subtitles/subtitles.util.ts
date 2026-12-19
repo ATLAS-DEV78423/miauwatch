@@ -75,7 +75,7 @@ function sanitizeWebVtt(input: string): string {
 function sanitizeCueText(text: string): string {
   return text
     .replace(/&(?!amp;|lt;|gt;|nbsp;|lrm;|rlm;)/gi, '&amp;')
-    .replace(/<([^>]+)>/g, (match, content: string) => {
+    .replace(/<([^<>]+)>/g, (match, content: string) => {
       const tag = content.trim().toLowerCase();
       if (safeTags.has(tag.replace(/^\//, ''))) return `<${tag}>`;
       return `&lt;${content}&gt;`;

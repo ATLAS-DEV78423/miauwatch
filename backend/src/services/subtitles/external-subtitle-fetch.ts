@@ -6,16 +6,19 @@ import type { HttpSubtitle } from '@miauwatch/service-contracts';
 
 /**
  * The guarded fetch for a provider subtitle URL: plain http(s), no credentials in the URL,
- * every resolved address public, redirects re-validated per hop, credentials stripped
- * cross-origin, time and size capped. Mirrors the media-load/vpn-guard semantics locally
+ * every resolved address public, redirects re-validated per hop, provider headers stripped
+ * cross-origin (all but a non-sensitive allowlist), never sent over plain http, time and size capped. Mirrors the media-load/vpn-guard semantics locally
  * (the backend has no SSRF guard and `RequestService` has none either — never use it here).
  */
 
 const MAX_REDIRECTS = 3;
 const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_BYTES = 2 * 1024 * 1024;
-/** Headers a host other than the track's own never gets on a redirect: the provider's credentials. */
-const CREDENTIALS = ['cookie', 'authorization', 'referer', 'origin'];
+/**
+ * The only provider headers a host other than the track's own gets on a redirect, and the only
+ * ones sent over plain http: any other provider header may be a credential (x-api-key, a token).
+ */
+const NON_SENSITIVE = new Set(['user-agent', 'accept', 'accept-language']);
 const REDIRECTS = [301, 302, 303, 307, 308];
 const REFUSED = [401, 403, 410];
 /** Headers an engine owns, never provider-controlled (mirrors the sources header cleaner). */
@@ -74,7 +77,7 @@ export interface ExternalSubtitleFetchOptions {
 }
 
 export type ExternalSubtitleFetcher = (
-  track: Pick<HttpSubtitle, 'url' | 'headers'>
+  track: Pick<HttpSubtitle, 'headers' | 'url'>
 ) => Promise<string>;
 
 /** The host refused the link (401, 403, 410): expired or never valid; the caller may re-resolve once. */
@@ -106,6 +109,22 @@ function parseTrackUrl(raw: string): URL {
 function assertPlainHttpUrl(url: URL): void {
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || !url.hostname)
     throw new Error('External subtitle URL is not a plain http(s) URL');
+}
+
+/** Provider credentials never travel in cleartext: plain http only carries non-sensitive headers. */
+function assertNoCleartextCredentials(url: URL, headers: Headers): void {
+  if (url.protocol !== 'http:') return;
+  for (const name of headers.keys())
+    if (name !== 'accept-encoding' && !NON_SENSITIVE.has(name))
+      throw new Error('External subtitle URL would send credentials over plain http');
+}
+
+/** The headers kept when a redirect leaves the track's origin. */
+function crossOriginHeaders(headers: Headers): Headers {
+  const result = new Headers();
+  for (const [name, value] of headers)
+    if (name === 'accept-encoding' || NON_SENSITIVE.has(name)) result.set(name, value);
+  return result;
 }
 
 function hostnameOf(url: URL): string {
@@ -198,7 +217,7 @@ async function readBodyCapped(response: Response, maxBytes: number): Promise<str
 
 /** Fetches one provider subtitle track's text, following at most 3 validated redirects. */
 export async function fetchExternalSubtitle(
-  track: Pick<HttpSubtitle, 'url' | 'headers'>,
+  track: Pick<HttpSubtitle, 'headers' | 'url'>,
   options: ExternalSubtitleFetchOptions = {}
 ): Promise<string> {
   const fetchFn = options.fetch ?? fetch;
@@ -214,11 +233,12 @@ export async function fetchExternalSubtitle(
   }, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   try {
     let url = parseTrackUrl(track.url);
-    const headers = trackHeaders(track.headers);
+    let headers = trackHeaders(track.headers);
     headers.set('accept-encoding', 'identity');
     let redirects = 0;
     for (;;) {
       assertPlainHttpUrl(url);
+      assertNoCleartextCredentials(url, headers);
       await assertPublicHost(url, resolve, controller.signal);
       let response: Response;
       try {
@@ -239,7 +259,7 @@ export async function fetchExternalSubtitle(
         } catch {
           throw new Error('External subtitle redirect without a location');
         }
-        if (next.origin !== url.origin) for (const name of CREDENTIALS) headers.delete(name);
+        if (next.origin !== url.origin) headers = crossOriginHeaders(headers);
         url = next;
         continue;
       }

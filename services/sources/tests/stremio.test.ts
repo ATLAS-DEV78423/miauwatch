@@ -337,6 +337,44 @@ it('merges miauwatch subtitles over standard ones sharing a URL', () => {
   expect(result?.link?.skip).toEqual({ intro: { start: 5, end: 65 } });
 });
 
+it('never lets an unusable subtitle shadow a usable one at the same URL', () => {
+  const result = streamToResult(
+    {
+      title: 'Example.Movie.2020.1080p',
+      url: 'https://debrid.example/movie.mkv',
+      subtitles: [{ id: 'en', url: 'https://subs.example/download', format: 'srt' }],
+      behaviorHints: {
+        // No format and no extension: httpLink can't infer one, so it must not reserve the URL.
+        miauwatch: { subtitles: [{ language: 'en', url: 'https://subs.example/download' }] },
+      },
+    },
+    'tt0000001',
+    'movie'
+  );
+  expect(result?.link?.subtitles).toEqual([
+    expect.objectContaining({ id: 'en', format: 'srt', url: 'https://subs.example/download' }),
+  ]);
+});
+
+it('keeps a subtitle whose headers include an inherited object key name', () => {
+  const result = streamToResult(
+    {
+      title: 'Example.Movie.2020.1080p',
+      url: 'https://debrid.example/movie.mkv',
+      behaviorHints: {
+        miauwatch: {
+          subtitles: [
+            { url: 'https://subs.example/en.srt', headers: { constructor: 'x', toString: 'y' } },
+          ],
+        },
+      },
+    },
+    'tt0000001',
+    'movie'
+  );
+  expect(result?.link?.subtitles?.[0]?.headers).toEqual({ constructor: 'x', tostring: 'y' });
+});
+
 it('never lets malformed subtitles kill the media stream', () => {
   const malformed: Array<{ subtitles: unknown }> = [
     { subtitles: [{ id: 42, url: 'https://subs.example/en.srt' }] },

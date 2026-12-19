@@ -10,7 +10,7 @@ import { BudgetExceeded, type Store } from '../db/store';
 import { HttpClient, RateLimitError } from '../http/http-client';
 import { mergeCandidate, toCandidate } from '../normalize/candidate';
 import type { Registry } from '../providers/registry';
-import type { Provider } from '../providers/types';
+import type { Provider, ProviderQuery, RawResult } from '../providers/types';
 import { SingleFlight } from '../util/single-flight';
 import { builtForAnime, variantsFor } from './query-variants';
 import { isSufficient } from './sufficiency';
@@ -24,6 +24,39 @@ export class Planner {
     private now = Date.now,
     private anime?: AnimeResolver
   ) {}
+  /**
+   * One provider asked again, live, for the query that found an http source: the cached answer
+   * holds the same expired links. Rate-limited and budgeted like an interactive search; the fresh
+   * answer replaces the cached one. Concurrent renewals of one query share a single ask.
+   */
+  async renew(provider: Provider, query: ProviderQuery, signal: AbortSignal): Promise<RawResult[]> {
+    const key = JSON.stringify(query);
+    const result = await this.flights.runCancelable(
+      `${provider.id}:renew:${key}`,
+      signal,
+      async sharedSignal => {
+        const beforeRequest = () => {
+          sharedSignal.throwIfAborted();
+          this.store.reserve(provider.id, provider.rate.dailyBudget, 'interactive');
+        };
+        const scoped = Object.create(this.http) as HttpClient;
+        scoped.request = (url, options = {}) =>
+          this.http.request(url, {
+            ...options,
+            ...provider.rate,
+            signal: sharedSignal,
+            beforeRequest,
+            maxRateWaitMs: 1000,
+          });
+        const page = await provider.search(query, { signal: sharedSignal, http: scoped });
+        // The shortest search TTL: a renewed link is the kind that expires.
+        if (page.results.length) this.store.putCache(provider.id, key, page, 1800_000);
+        return page;
+      }
+    );
+    return result.results;
+  }
+
   async *search(
     request: SourceSearchRequest,
     signal: AbortSignal

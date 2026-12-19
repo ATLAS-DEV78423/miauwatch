@@ -41,6 +41,11 @@ export class SourcesClientService extends RemoteService<typeof sources> {
     return this.client.resolveHttp({ ref });
   }
 
+  /** A fresh link for an http source whose link expired: its provider is asked again. */
+  renewHttp(ref: string): Promise<HttpLink> {
+    return this.client.renewHttp({ ref });
+  }
+
   async torrentFile(hash: string, fileRef?: string): Promise<Buffer | null> {
     const result = await this.client.torrentFile({ hash, fileRef });
     return result === null ? null : Buffer.from(result, 'base64');

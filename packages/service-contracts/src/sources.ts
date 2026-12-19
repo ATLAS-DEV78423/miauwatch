@@ -386,5 +386,11 @@ export const sources = contract('sources', '1.9', {
    * reference can't be opened, or its provider is gone or no longer has the file.
    */
   resolveHttp: call<{ ref: string }, HttpLink, 'not_found' | 'vpn_required'>({ since: 7 }),
+  /**
+   * A fresh link for an http source whose link expired (since 1.9): the provider that found it
+   * is asked again for the same file. `not_found`: the reference predates renewal, the provider
+   * is gone, can't be asked now, or no longer lists the file.
+   */
+  renewHttp: call<{ ref: string }, HttpLink, 'not_found' | 'vpn_required'>({ since: 9 }),
 });
 export type Sources = typeof sources;
