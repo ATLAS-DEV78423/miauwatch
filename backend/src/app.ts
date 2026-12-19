@@ -103,8 +103,16 @@ try {
   const sourcesClientService = new SourcesClientService(configurationService);
   await sourcesClientService.initialize();
   const mediaLoadClient = new MediaLoadClientService(configurationService);
-  // Http sources are fetched from links only the sources service can open, and they expire.
-  mediaLoadClient.setLinkResolver(source => sourcesClientService.resolveHttp(source.url ?? ''));
+  // Http sources are fetched from links only the sources service can open, and they expire: a
+  // link handed over before was lost or refused, so its provider is asked for a fresh one (the
+  // stored link when it can't be renewed, as before).
+  mediaLoadClient.setLinkResolver((source, renew) =>
+    renew
+      ? sourcesClientService
+          .renewHttp(source.url ?? '')
+          .catch(() => sourcesClientService.resolveHttp(source.url ?? ''))
+      : sourcesClientService.resolveHttp(source.url ?? '')
+  );
   await mediaLoadClient.initialize();
 
   // Initialize DB

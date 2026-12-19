@@ -369,7 +369,7 @@ function urlStreamToResult(
     category: kind === 'movie' ? 'Movies' : 'TV',
     files,
     // One file, the episode asked for, unless its name says otherwise.
-    ...(kind === 'tv' && asked ? numbering(title, undefined, asked) : {}),
+    ...(kind === 'tv' && asked ? numbering(title, undefined, asked, hints.filename) : {}),
   };
 }
 
@@ -385,8 +385,12 @@ function lastSegment(url: string): string {
 function numbering(
   title: string,
   files: string[] | undefined,
-  asked: StreamEpisode
+  asked: StreamEpisode,
+  filename?: string
 ): Pick<RawResult, 'season' | 'episode' | 'batch'> {
+  // A file the addon names for an episode is that episode, whatever the release title says.
+  const named = filename?.match(/s(\d{1,2})[ ._-]*e(\d{1,3})/i);
+  if (named) return { season: Number(named[1]), episode: Number(named[2]) };
   // Named for an episode: its own numbering decides, so a mismatch is still caught.
   if (EPISODE_IN_NAME.test(title)) return {};
   // A release holding a differently named file is a pack; the backend matches the episode to

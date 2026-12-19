@@ -129,10 +129,14 @@ it('keeps a provider link to http(s) and to headers the engine may send', () => 
       'X-Bad': 'a\r\nInjected: 1',
       'Bad Name': 'x',
       'X-Number': 5,
+      // Not a ByteString: fetch's Headers would throw on it.
+      'X-Wide': 'Ā',
+      'X-Bell': 'a\x07b',
+      'X-Latin': 'caf\xe9',
     })
   ).toEqual({
     url: 'https://files.example/a%20b',
-    headers: { referer: 'https://site.example/', cookie: 'c=1' },
+    headers: { referer: 'https://site.example/', cookie: 'c=1', 'x-latin': 'caf\xe9' },
   });
 });
 
@@ -363,7 +367,7 @@ it('renews in step with the provider: health, an emptied answer, cooldown and sh
   const dataDir = mkdtempSync(join(tmpdir(), 'sources-http-'));
   dirs.push(dataDir);
   let asked = 0;
-  let answer: 'both' | 'fail' | 'empty' = 'both';
+  let answer: 'both' | 'onlyA' | 'fail' | 'empty' = 'both';
   // Two files behind one generic path, told apart only by the query string.
   const stream = (file: string) => ({
     name: 'Example [HTTP]',
@@ -381,7 +385,8 @@ it('renews in step with the provider: health, an emptied answer, cooldown and sh
       if (url.pathname.endsWith('/manifest.json')) return json(ADDON);
       asked += 1;
       if (answer === 'fail') return new Response('down', { status: 500 });
-      return json({ streams: answer === 'empty' ? [] : [stream('A'), stream('B')] });
+      const streams = { both: [stream('A'), stream('B')], onlyA: [stream('A')], empty: [] };
+      return json({ streams: streams[answer] });
     }),
   });
   stops.push(created.stop);
@@ -415,6 +420,10 @@ it('renews in step with the provider: health, an emptied answer, cooldown and sh
   answer = 'both';
   // B is picked by its name and size, not the first file at the shared path.
   expect((await client.renewHttp({ ref: refB })).url).toContain('file=B');
+  // Alone at the shared path, another file is still not B.
+  answer = 'onlyA';
+  expect(await renewFails()).toBe(true);
+  answer = 'both';
   expect((await health()).lastError).toBeNull();
 
   // An emptied answer is not served from the earlier cached page.
@@ -433,6 +442,25 @@ it('renews in step with the provider: health, an emptied answer, cooldown and sh
   expect(await renewFails()).toBe(true);
   expect(asked).toBe(cooling);
 }, 30_000);
+
+it('takes an http stream for the episode its file is named for, not the one asked', () => {
+  const asked = { season: 1, ep: 2 };
+  const stream = (filename: string, title = 'Example Show 1080p') =>
+    streamToResult(
+      { title, url: 'https://files.example/stream?id=1', behaviorHints: { filename } },
+      'tt0000002',
+      'tv',
+      asked
+    );
+  expect(stream('Example.Show.S01E03.mkv')).toMatchObject({ season: 1, episode: 3 });
+  // Even when the release title names the episode asked for.
+  expect(stream('Example.Show.S01E03.mkv', 'Example Show S01E02')).toMatchObject({
+    season: 1,
+    episode: 3,
+  });
+  // A file named for no episode is the one asked for.
+  expect(stream('Example Show.mkv')).toMatchObject({ season: 1, episode: 2 });
+});
 
 it('keeps provider subtitle tracks with their own ids apart at one path', () => {
   const raw = streamToResult(
@@ -506,7 +534,12 @@ it('marks HLS links and keeps their mirrors and prefix option', () => {
   // A file says so even at a .m3u8 URL; extras of a file are dropped.
   expect(
     httpLink('https://cdn.example/a.m3u8', {}, { format: 'file', mirrors: ['https://m.example'] })
-  ).toEqual({ url: 'https://cdn.example/a.m3u8', headers: {} });
+  ).toEqual({ url: 'https://cdn.example/a.m3u8', headers: {}, format: 'file' });
+  // The override is sealed with the link, so resolving it again doesn't infer HLS.
+  const sealedFile = httpLink('https://cdn.example/a.m3u8', {}, { format: 'file' })!;
+  expect(httpLink(sealedFile.url, sealedFile.headers, sealedFile)!.format).toBe('file');
+  // A file at another extension needs no format.
+  expect(httpLink('https://cdn.example/a.mkv', {}, { format: 'file' })!.format).toBeUndefined();
 });
 
 it('keeps valid subtitle tracks and skip on file links (not lost to the format early return)', () => {

@@ -271,10 +271,14 @@ describe('MediaLoadClientService', () => {
 
   it('describes an http source and sends it a fresh link when it has none or it was refused', async () => {
     let resolved = 0;
-    const { client, calls, refuseLinks } = await setupTest(undefined, async source => ({
-      url: `https://cdn.invalid/${source.url}/${++resolved}`,
-      headers: { referer: 'https://site.invalid/' },
-    }));
+    const renewals: boolean[] = [];
+    const { client, calls, refuseLinks } = await setupTest(undefined, async (source, renew) => {
+      renewals.push(renew);
+      return {
+        url: `https://cdn.invalid/${source.url}/${++resolved}`,
+        headers: { referer: 'https://site.invalid/' },
+      };
+    });
     const http = source({
       id: 7,
       hash: 'b'.repeat(40),
@@ -297,6 +301,8 @@ describe('MediaLoadClientService', () => {
       'link:7:https://cdn.invalid/sealed/2',
       'predownload:7',
     ]);
+    // The stored link first; once refused, a renewed one (the stored link is the refused one).
+    expect(renewals).toEqual([false, true]);
   });
 
   it('describes an http source again when the service forgets it while its link resolves', async () => {

@@ -414,12 +414,12 @@ export function createSourcesService(options: SourcesServiceOptions): {
         const withLink = results.filter((r): r is RawResult & { link: HttpLink } => !!r.link);
         const sameFile = (r: RawResult) =>
           (r.files?.[0] ?? r.title) === file && Math.max(0, Number(r.size) || 0) === size;
-        // The same location, told apart by name and size when several share it (a generic
-        // `/stream?file=…` path); else a moved file, by name and size. Ambiguous is not found.
-        const atPath = path === null ? [] : withLink.filter(r => linkPath(r.link.url) === path);
-        const candidates = atPath.length === 1 ? atPath : atPath.filter(sameFile);
-        const fallback = candidates.length ? candidates : withLink.filter(sameFile);
-        const match = fallback.length === 1 ? fallback[0] : undefined;
+        // The same file (name and size): at the same location first, else moved. A generic
+        // `/stream?file=…` path names no file on its own. Ambiguous is not found.
+        const same = withLink.filter(sameFile);
+        const atPath = path === null ? [] : same.filter(r => linkPath(r.link.url) === path);
+        const pool = atPath.length ? atPath : same;
+        const match = pool.length === 1 ? pool[0] : undefined;
         const link = match ? httpLink(match.link.url, match.link.headers, match.link) : null;
         if (!link) return ctx.fail('not_found', 'The http source is no longer available');
         return link;

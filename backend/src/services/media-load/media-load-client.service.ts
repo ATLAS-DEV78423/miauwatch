@@ -75,7 +75,13 @@ const isExpiredLink = (error: unknown) =>
   error instanceof ContractError && error.code === 'source_link_expired';
 
 /** Fetches an http source's current link (from the sources service). */
-export type LinkResolver = (source: ContentSource) => Promise<HttpLink>;
+/**
+ * An http source's link: `renew` when one was already handed over, so the service lost or was
+ * refused it, and the stored link (the one it had) would be refused again.
+ */
+export type LinkResolver = (source: ContentSource, renew: boolean) => Promise<HttpLink>;
+/** Sources a link was handed over for, remembered for this many sources. */
+const MAX_LINKED_SOURCES = 1000;
 
 /** Hands the backend's recorded storage to the service; see `setStorageHandoff`. */
 export type StorageHandoff = (client: MediaLoadClientService) => Promise<void>;
@@ -134,6 +140,8 @@ export class MediaLoadClientService extends RemoteService<typeof mediaLoad> {
   }
 
   private linkResolver: LinkResolver | null = null;
+  /** Sources a link was handed to the service for (oldest first). */
+  private linked = new Set<number>();
 
   /** How an http source's link is fetched when the service has none or its host refused it. */
   setLinkResolver(resolver: LinkResolver): void {
@@ -144,9 +152,13 @@ export class MediaLoadClientService extends RemoteService<typeof mediaLoad> {
   private async sendLink(source: ContentSource): Promise<void> {
     if (!this.linkResolver)
       throw new ErrorWithStatus('No link resolver for http sources', 'source_link_expired');
-    const link = await this.linkResolver(source);
+    const link = await this.linkResolver(source, this.linked.has(source.id));
     // The service may forget the source while the link is resolved: describe it again then.
     await this.withDescribed(source, () => this.client.putLink({ sourceId: source.id, link }));
+    this.linked.delete(source.id);
+    this.linked.add(source.id);
+    if (this.linked.size > MAX_LINKED_SOURCES)
+      this.linked.delete(this.linked.values().next().value!);
   }
 
   private handoff: StorageHandoff | null = null;

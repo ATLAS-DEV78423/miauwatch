@@ -55,7 +55,7 @@ describe('WebVTT conversion of untrusted bodies', () => {
   it('still keeps safe tags and escapes unsafe ones', () => {
     const vtt = toWebVtt('WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n<i>hi</i> <<script>');
     expect(vtt).toContain('<i>hi</i>');
-    expect(vtt).toContain('<&lt;script&gt;');
+    expect(vtt).toContain('&lt;&lt;script&gt;');
   });
 
   it('drops WebVTT voice, class, language and timestamp spans instead of showing them', () => {
@@ -68,5 +68,11 @@ describe('WebVTT conversion of untrusted bodies', () => {
     expect(vtt).not.toContain('Bob');
     expect(vtt).not.toContain('yellow');
     expect(vtt).toContain('&lt;font color="red"&gt;');
+  });
+
+  it('escapes a lone "<" and stays the same when sanitized again (the disk cache)', () => {
+    const first = toWebVtt('1\n00:00:01,000 --> 00:00:02,000\nA & B < C <i>x</i>\n');
+    expect(first).toContain('A &amp; B &lt; C <i>x</i>');
+    expect(toWebVtt(first.trimEnd())).toBe(first);
   });
 });

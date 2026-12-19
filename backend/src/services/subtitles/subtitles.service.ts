@@ -228,8 +228,14 @@ export class SubtitlesService {
     if (!resolved) throw new SubtitleAccessError('Playback source is unavailable');
     const { source } = resolved.target;
     const local: SubtitleCandidate[] = [];
+    // Both at once: a slow probe of the file doesn't hold back the provider's tracks.
+    const discovering = this.sourceSubtitles.discover(resolved.target);
+    const providing = this.httpCandidates(source, grant.playableKey);
+    // Each is awaited (and its failure reported) below; neither rejects unhandled meanwhile.
+    discovering.catch(() => {});
+    providing.catch(() => {});
     try {
-      for (const track of await this.sourceSubtitles.discover(resolved.target)) {
+      for (const track of await discovering) {
         const candidate: SubtitleCandidate = {
           id: makeCandidateId(track.provider, source.id, track.fileId, grant.playableKey),
           provider: track.provider,
@@ -265,7 +271,7 @@ export class SubtitlesService {
       );
     }
     try {
-      for (const { candidate, track } of await this.httpCandidates(source, grant.playableKey)) {
+      for (const { candidate, track } of await providing) {
         this.candidates.set(candidate.id, {
           candidate,
           fileId: candidate.fileId,

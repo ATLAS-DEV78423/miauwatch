@@ -60,7 +60,11 @@ export function httpLink(url: unknown, headers?: unknown, extras?: unknown): Htt
     ...(subtitles ? { subtitles } : {}),
     ...(skip ? { skip } : {}),
   };
-  if (format !== 'hls') return { url: parsed.href, headers: clean, ...extra };
+  if (format !== 'hls') {
+    // Kept when it overrides the extension, or resolving the sealed link again would infer HLS.
+    const explicit = /\.m3u8$/i.test(parsed.pathname) ? { format: 'file' as const } : {};
+    return { url: parsed.href, headers: clean, ...explicit, ...extra };
+  }
   const mirrors: string[] = [];
   let mirrorBytes = 0;
   for (const mirror of (Array.isArray(given.mirrors) ? given.mirrors : []).map(httpUrl)) {
@@ -92,7 +96,8 @@ function cleanHeaders(headers: unknown): Record<string, string> {
       const name = rawName.toLowerCase();
       if (Object.keys(clean).length >= MAX_HEADERS) break;
       if (!HEADER_NAME.test(name) || RESERVED.has(name) || typeof value !== 'string') continue;
-      if (value.length > MAX_HEADER_VALUE || /[\r\n\0]/.test(value)) continue;
+      // A fetch header value is a ByteString: tab, printable Latin-1, no other controls.
+      if (value.length > MAX_HEADER_VALUE || /[^\t\x20-\x7e\x80-\xff]/.test(value)) continue;
       // Charged as sealed: JSON escaping inflates quotes, backslashes and C0 controls.
       const nameCost = Buffer.byteLength(JSON.stringify(name));
       const cost = nameCost + Buffer.byteLength(JSON.stringify(value));
