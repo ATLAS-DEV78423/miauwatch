@@ -60,7 +60,11 @@ export function httpLink(url: unknown, headers?: unknown, extras?: unknown): Htt
     ...(subtitles ? { subtitles } : {}),
     ...(skip ? { skip } : {}),
   };
-  if (format !== 'hls') return { url: parsed.href, headers: clean, ...extra };
+  if (format !== 'hls') {
+    // Kept when it overrides the extension, or resolving the sealed link again would infer HLS.
+    const explicit = /\.m3u8$/i.test(parsed.pathname) ? { format: 'file' as const } : {};
+    return { url: parsed.href, headers: clean, ...explicit, ...extra };
+  }
   const mirrors: string[] = [];
   let mirrorBytes = 0;
   for (const mirror of (Array.isArray(given.mirrors) ? given.mirrors : []).map(httpUrl)) {
@@ -92,12 +96,14 @@ function cleanHeaders(headers: unknown): Record<string, string> {
       const name = rawName.toLowerCase();
       if (Object.keys(clean).length >= MAX_HEADERS) break;
       if (!HEADER_NAME.test(name) || RESERVED.has(name) || typeof value !== 'string') continue;
-      if (value.length > MAX_HEADER_VALUE || /[\r\n\0]/.test(value)) continue;
+      // A fetch header value is a ByteString: tab, printable Latin-1, no other controls.
+      if (value.length > MAX_HEADER_VALUE || /[^\t\x20-\x7e\x80-\xff]/.test(value)) continue;
       // Charged as sealed: JSON escaping inflates quotes, backslashes and C0 controls.
       const nameCost = Buffer.byteLength(JSON.stringify(name));
       const cost = nameCost + Buffer.byteLength(JSON.stringify(value));
-      const replaced =
-        clean[name] === undefined ? 0 : nameCost + Buffer.byteLength(JSON.stringify(clean[name]));
+      const replaced = !Object.hasOwn(clean, name)
+        ? 0
+        : nameCost + Buffer.byteLength(JSON.stringify(clean[name]));
       if (headerBytes - replaced + cost > MAX_HEADER_BYTES) continue;
       headerBytes += cost - replaced;
       clean[name] = value;
@@ -119,7 +125,7 @@ function cleanLanguage(value: unknown): string | undefined {
 /**
  * Provider subtitle tracks, sanitized fail-soft per track: http(s) URL without credentials,
  * a WebVTT/SRT format (declared, else from the pathname extension), capped and deduped by
- * (language, label, pathname). No cumulative URL budget: the seal site (candidate.ts) trims
+ * (id, language, label, pathname). No cumulative URL budget: the seal site (candidate.ts) trims
  * trailing tracks to the sealed ref's measured fit. Bad entries drop alone.
  */
 function cleanSubtitles(value: unknown): HttpSubtitle[] | undefined {
@@ -136,10 +142,12 @@ function cleanSubtitles(value: unknown): HttpSubtitle[] | undefined {
     if (!format) continue;
     const language = cleanLanguage(track.language);
     const label = cleanText(track.label);
-    const key = `${language ?? ''}\0${label ?? ''}\0${url.pathname}`;
+    const id = cleanText(track.id);
+    // The query is left out (a re-signed URL is the same track), as in the backend's stable
+    // fileId; the track's own id keeps tracks served from one generic path apart.
+    const key = `${id ?? ''}\0${language ?? ''}\0${label ?? ''}\0${url.pathname}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    const id = cleanText(track.id);
     const headers = cleanHeaders(track.headers);
     out.push({
       ...(id ? { id } : {}),
@@ -151,6 +159,14 @@ function cleanSubtitles(value: unknown): HttpSubtitle[] | undefined {
     });
   }
   return out.length ? out : undefined;
+}
+
+/** A subtitle track `cleanSubtitles` would keep on its URL and format alone. */
+export function isUsableSubtitle(track: unknown): boolean {
+  if (!track || typeof track !== 'object' || Array.isArray(track)) return false;
+  const { url, format } = track as Record<string, unknown>;
+  const parsed = httpUrl(url);
+  return !!parsed && subtitleFormat(format, parsed) !== null;
 }
 
 function subtitleFormat(declared: unknown, url: URL): 'vtt' | 'srt' | null {

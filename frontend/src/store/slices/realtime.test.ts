@@ -13,6 +13,23 @@ import {
 } from './realtime';
 
 describe('realtime state', () => {
+  it('replaces connected peer counts and clears missing or invalid samples', () => {
+    const transfer = { peers: 4, downloadSpeed: 10, uploadSpeed: 0, seeders: 3, leechers: 1 };
+    const receive = (sample?: typeof transfer) =>
+      realtimeActions.playbackPiecesReceived({
+        type: 'playback-pieces',
+        playbackId: 'p',
+        ranges: [],
+        transfer: sample,
+      });
+    const state = realtimeSlice.reducer(undefined, receive(transfer));
+    expect(state.playbackTransfers.p).toEqual(transfer);
+    expect(
+      realtimeSlice.reducer(state, receive({ ...transfer, seeders: -1 })).playbackTransfers.p
+    ).toBeUndefined();
+    expect(realtimeSlice.reducer(state, receive()).playbackTransfers.p).toBeUndefined();
+  });
+
   it('stores socket preparation updates for subscribed views', () => {
     let state = realtimeSlice.reducer(undefined, { type: '@@test/init' });
     state = realtimeSlice.reducer(state, realtimeActions.connectionChanged(true));
@@ -60,6 +77,7 @@ describe('realtime state', () => {
       playbackDelivered: {},
       playbackAudioFound: {},
       playbackPieces: {},
+      playbackTransfers: {},
       playbackStages: {},
       availabilityByPlayable: {},
       sourceAttempts: {},

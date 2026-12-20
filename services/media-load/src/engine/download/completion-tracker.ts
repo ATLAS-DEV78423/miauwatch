@@ -1,5 +1,3 @@
-import type { Torrent } from 'webtorrent';
-
 import { logger } from '../../lib/logger';
 import type { StorageService } from '../../storage/storage.service';
 import type { EncryptedStorageLayout } from '../../storage/types';
@@ -7,6 +5,7 @@ import { isFileCompleteInBitfield } from '../download.utils';
 import { getTorrentPieceCount } from './layout';
 import type { PlaybackBandwidth } from './playback-bandwidth';
 import type { SeedScheduler } from './seed-scheduler';
+import type { Download } from './types';
 
 /** Allocation is reconciled at most this often per source while pieces verify. */
 const ALLOCATION_RECONCILE_INTERVAL_MS = 1_000;
@@ -18,7 +17,7 @@ const ALLOCATION_RECONCILE_INTERVAL_MS = 1_000;
  */
 export class CompletionTracker {
   /** Sources tracked on each torrent; sources sharing a hash share the torrent. */
-  private readonly bitfieldTrackedTorrents = new WeakMap<Torrent, Set<number>>();
+  private readonly bitfieldTrackedTorrents = new WeakMap<Download, Set<number>>();
   /** When each source's allocation was last reconciled. */
   private readonly allocationReconcileAt = new Map<number, number>();
   private readonly allocationReconcileInFlight = new Map<number, Promise<void>>();
@@ -30,12 +29,12 @@ export class CompletionTracker {
   ) {}
 
   /** Sources tracked on a torrent. */
-  sourcesOf(torrent: Torrent): ReadonlySet<number> | undefined {
+  sourcesOf(torrent: Download): ReadonlySet<number> | undefined {
     return this.bitfieldTrackedTorrents.get(torrent);
   }
 
   /** Follow a torrent's progress for a source; tracking the same pair twice does nothing. */
-  trackTorrent(torrent: Torrent, sourceId: number, layout: EncryptedStorageLayout): void {
+  trackTorrent(torrent: Download, sourceId: number, layout: EncryptedStorageLayout): void {
     const trackedSourceIds = this.bitfieldTrackedTorrents.get(torrent) ?? new Set<number>();
     if (trackedSourceIds.has(sourceId)) return;
     trackedSourceIds.add(sourceId);
@@ -49,7 +48,7 @@ export class CompletionTracker {
    * which starts its seeding window.
    */
   async recordCompletion(
-    torrent: Torrent,
+    torrent: Download,
     sourceId: number,
     layout: EncryptedStorageLayout
   ): Promise<void> {
@@ -81,7 +80,7 @@ export class CompletionTracker {
    * Set up bitfield tracking for storage service integration
    */
   private setupBitfieldTracking(
-    torrent: Torrent,
+    torrent: Download,
     sourceId: number,
     layout: EncryptedStorageLayout
   ): void {

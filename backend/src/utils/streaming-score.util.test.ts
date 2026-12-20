@@ -102,6 +102,19 @@ describe('calculateStreamingScore', () => {
     expect(seeded1080p).toBeGreaterThan(weak4k);
   });
 
+  it('counts a direct link as fairly available: below a well-seeded release, above a weak one', () => {
+    const at = (overrides: Partial<StreamingScoreInput>) =>
+      calculateStreamingScore(
+        source({ quality: Quality.FHD, videoCodec: VideoCodec.X264, ...overrides }),
+        NOW
+      );
+    const direct = at({ transport: 'http' });
+    expect(direct).toBeGreaterThan(at({ broadcasters: 10, watchers: 4 }));
+    expect(direct).toBeLessThan(at({ broadcasters: 200, watchers: 40 }));
+    // Its reported seeders (none) are not what it is judged by
+    expect(at({ transport: 'http', broadcasters: 0 })).toBe(direct);
+  });
+
   it('caps every component, so the maximum is 10,000', () => {
     const best = calculateStreamingScore(
       source({
@@ -197,6 +210,18 @@ describe('provenPlayBoost', () => {
     ).toBeLessThan(
       playbackRank({ streamingScore: twoK, broadcasters: 1, lastPlayedOn: null }, NOW)
     );
+  });
+
+  it('gives a direct link that played well the boost an unseeded torrent never gets', () => {
+    expect(
+      playbackRank(
+        { streamingScore: 5000, broadcasters: 0, transport: 'http', lastPlayedOn: daysAgo(0) },
+        NOW
+      )
+    ).toBe(5000 + provenPlayBoost(daysAgo(0), NOW));
+    expect(
+      playbackRank({ streamingScore: 50, broadcasters: 0, lastPlayedOn: daysAgo(0) }, NOW)
+    ).toBe(50);
   });
 
   it('keeps an unseeded source below every seeded one, even when it played well today', () => {

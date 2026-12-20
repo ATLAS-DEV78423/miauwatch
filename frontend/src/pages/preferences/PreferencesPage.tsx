@@ -1,5 +1,6 @@
 import {
   useUpdateLanguagePreferencesMutation,
+  useUpdateShowSourceStatsMutation,
   useUpdateWatchOnceMutation,
 } from '@features/profiles/api/profiles.api';
 import {
@@ -36,6 +37,7 @@ const NAV = {
   autoSubtitles: 'preferences-auto-subtitles',
   animeSubtitles: 'preferences-anime-subtitles',
   watchOnce: 'preferences-watch-once',
+  sourceStats: 'preferences-source-stats',
 } as const;
 
 type Kind = 'audio' | 'subtitles';
@@ -67,6 +69,12 @@ export default function PreferencesPage({ onDismiss }: { onDismiss: () => void }
   // older choice must not override
   const [watchOnceDraft, setWatchOnceDraft] = useState<boolean | null>(null);
   const latestWatchOnce = useRef<{ watchOnce: boolean } | null>(null);
+  const [updateSourceStats, savingSourceStats] = useUpdateShowSourceStatsMutation();
+  // Same as watch-once: the choice until its save lands, and the newest one
+  const [sourceStatsDraft, setSourceStatsDraft] = useState<boolean | null>(null);
+  const latestSourceStats = useRef<{ showSourceStats: boolean } | null>(null);
+  // A server from before the setting sends no flag, and has no route to save it
+  const sourceStatsSupported = typeof user?.showSourceStats === 'boolean';
   const [changed, setChanged] = useState(false);
   // Choices not yet saved. Each save replaces every preference, so later choices build on these
   // rather than on the stored profile; kept after a failure, so the next choice retries them.
@@ -75,7 +83,7 @@ export default function PreferencesPage({ onDismiss }: { onDismiss: () => void }
   const queue = useRef<Promise<void>>(Promise.resolve());
   const preferences = draft ?? languagePreferencesOf(user);
   const autoSubtitlesSupported = supportsAutoSubtitles(user);
-  const failed = saving.isError || savingWatchOnce.isError;
+  const failed = saving.isError || savingWatchOnce.isError || savingSourceStats.isError;
 
   const update = (next: LanguagePreferences) => {
     if (!session) return;
@@ -112,6 +120,22 @@ export default function PreferencesPage({ onDismiss }: { onDismiss: () => void }
       try {
         await updateWatchOnce({ session, watchOnce }).unwrap();
         if (latestWatchOnce.current === choice) setWatchOnceDraft(null);
+      } catch {
+        // The message reports the failure; the switch shows the choice until a later one
+      }
+    });
+  };
+  const changeSourceStats = (showSourceStats: boolean) => {
+    if (!session) return;
+    setChanged(true);
+    setSourceStatsDraft(showSourceStats);
+    const choice = { showSourceStats };
+    latestSourceStats.current = choice;
+    queue.current = queue.current.then(async () => {
+      if (latestSourceStats.current !== choice) return;
+      try {
+        await updateSourceStats({ session, showSourceStats }).unwrap();
+        if (latestSourceStats.current === choice) setSourceStatsDraft(null);
       } catch {
         // The message reports the failure; the switch shows the choice until a later one
       }
@@ -175,6 +199,17 @@ export default function PreferencesPage({ onDismiss }: { onDismiss: () => void }
               onCheckedChange: changeWatchOnce,
             }}
           />
+          {sourceStatsSupported && (
+            <SettingRow
+              title={t('preferences.sourceStats')}
+              description={t('preferences.sourceStatsDescription')}
+              toggle={{
+                navId: NAV.sourceStats,
+                checked: sourceStatsDraft ?? user?.showSourceStats ?? false,
+                onCheckedChange: changeSourceStats,
+              }}
+            />
+          )}
         </List>
       </Section>
       <Section title={t('preferences.audio')}>
@@ -206,7 +241,7 @@ export default function PreferencesPage({ onDismiss }: { onDismiss: () => void }
           toneLabel={failed ? t('common.error') : undefined}
           live={failed ? 'assertive' : 'polite'}
         >
-          {saving.isLoading || savingWatchOnce.isLoading
+          {saving.isLoading || savingWatchOnce.isLoading || savingSourceStats.isLoading
             ? t('preferences.saving')
             : failed
               ? t('preferences.saveFailed')

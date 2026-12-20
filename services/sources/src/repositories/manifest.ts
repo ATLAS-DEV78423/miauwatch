@@ -8,7 +8,13 @@ const entry = z
     id: z.string().regex(/^[a-z0-9][a-z0-9._-]{1,63}$/),
     name: z.string().trim().min(1).max(100),
     version: z.string().min(1).max(50),
-    kind: z.enum(['cardigann', 'torznab', 'stremio', 'http']),
+    kind: z.enum(['cardigann', 'torznab', 'stremio', 'http', 'script']),
+    scriptUrl: z.string().max(2048).optional(),
+    sha256: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
+    supportedTypes: z.array(z.string().max(32)).max(12).optional(),
     targetLanguages: z
       .array(z.string().regex(/^[a-z]{2,3}$/))
       .max(100)
@@ -32,7 +38,16 @@ const entry = z
       torznab: value.baseUrl,
       stremio: value.baseUrl,
       http: value.baseUrl,
+      script: value.scriptUrl && value.sha256,
     }[value.kind];
+    if (value.kind === 'script') {
+      if (!required || value.settings)
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Scripts need scriptUrl and sha256. Configure settings locally.',
+        });
+      return;
+    }
     if (!required)
       ctx.addIssue({
         code: 'custom',
@@ -42,3 +57,38 @@ const entry = z
 
 export const manifestSchema = z.array(entry).max(500);
 export type ManifestEntry = z.infer<typeof entry>;
+
+const nuvio = z.object({
+  version: z.string().min(1).max(50),
+  scrapers: z
+    .array(
+      z.object({
+        id: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}$/),
+        name: z.string().trim().min(1).max(100),
+        filename: z.string().min(1).max(512),
+        version: z.string().min(1).max(50).optional(),
+        supportedTypes: z.array(z.string().max(32)).max(12),
+        contentLanguage: z.array(z.string()).optional(),
+      })
+    )
+    .min(1)
+    .max(500),
+});
+
+export function parseRepository(json: unknown) {
+  if (Array.isArray(json)) return manifestSchema.safeParse(json);
+  const parsed = nuvio.safeParse(json);
+  if (!parsed.success) return parsed;
+  const data: ManifestEntry[] = parsed.data.scrapers.map(item => ({
+    id: item.id,
+    name: item.name,
+    version: item.version ?? parsed.data.version,
+    kind: 'script',
+    scriptUrl: item.filename,
+    supportedTypes: item.supportedTypes,
+    targetLanguages: item.contentLanguage?.filter(l => /^[a-z]{2,3}$/.test(l)),
+    source: 'nuvio',
+    defaults: { enabled: false, priority: 100, dailyBudget: null },
+  }));
+  return { success: true as const, data };
+}

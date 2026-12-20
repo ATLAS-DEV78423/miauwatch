@@ -43,6 +43,10 @@ export class User {
   @Column({ default: false })
   watchOnce?: boolean;
 
+  /** Show the playing source's live peers and speeds in the player. */
+  @Column({ default: false })
+  showSourceStats?: boolean;
+
   @Column({ type: 'varchar', length: 255, nullable: true })
   displayName: string | null;
 

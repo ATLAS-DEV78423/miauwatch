@@ -11,6 +11,7 @@ import { migrations, TORRENTIO_ID } from '../src/db/migrations';
 import { HttpClient } from '../src/http/http-client';
 import {
   capsOf,
+  flaggedLanguages,
   normalizeManifestUrl,
   parseManifest,
   streamToResult,
@@ -253,6 +254,40 @@ it('turns torrent and http streams into results and skips the rest', () => {
   ).toMatchObject({ title: 'Name', size: 1234, category: 'TV' });
 });
 
+it("names the languages a stream's flags mark, without renaming a direct link's file", () => {
+  const easyStreams = streamToResult(
+    {
+      name: '💩 Low Quality',
+      title: '📁 Better Call Saul S01E01\n🗣️ 🇮🇹\n🔍 CinemaCity 📡 EasyStreams',
+      url: 'https://cdn.example/master.m3u8',
+    },
+    'tt3032476',
+    'tv',
+    { season: 1, ep: 1 }
+  );
+  expect(easyStreams).toMatchObject({
+    title: 'Better Call Saul S01E01 ITA',
+    // Named, and so keyed, as before the flags were read
+    files: ['Better Call Saul S01E01.ts'],
+  });
+  expect(flaggedLanguages('🇬🇧 / 🇮🇹 / 🇧🇷\nSubs: 🇫🇷 🇩🇪\n🇺🇸')).toEqual(['ENG', 'ITA', 'PORTUGUESE']);
+  // A language the name already gives is not repeated; a flag no language stands for adds none
+  expect(
+    streamToResult({ infoHash: HASH_A, title: 'Film.2020.ITA.1080p\n🇮🇹 🇪🇺 👤 4' }, 'tt1', 'movie')
+  ).toMatchObject({ title: 'Film.2020.ITA.1080p', seeders: 4 });
+  // A title holding the letters "sub" is no subtitle line
+  expect(flaggedLanguages('The Substance (2024) 🇮🇹\nSub ITA: 🇫🇷')).toEqual(['ITA']);
+  // A torrent named by its own file stays one file, not a pack, once its flag adds ITA
+  const named = streamToResult(
+    { infoHash: HASH_A, name: 'Addon 🇮🇹', behaviorHints: { filename: 'Show.1080p.mkv' } },
+    'tt1',
+    'tv',
+    { season: 2, ep: 5 }
+  );
+  expect(named).toMatchObject({ title: 'Show.1080p.mkv ITA', season: 2, episode: 5 });
+  expect(named?.files).toBeUndefined();
+});
+
 it('carries standard addon subtitles and the miauwatch skip on an http stream', () => {
   const result = streamToResult(
     {
@@ -335,6 +370,44 @@ it('merges miauwatch subtitles over standard ones sharing a URL', () => {
     url: 'https://subs.example/it.vtt',
   });
   expect(result?.link?.skip).toEqual({ intro: { start: 5, end: 65 } });
+});
+
+it('never lets an unusable subtitle shadow a usable one at the same URL', () => {
+  const result = streamToResult(
+    {
+      title: 'Example.Movie.2020.1080p',
+      url: 'https://debrid.example/movie.mkv',
+      subtitles: [{ id: 'en', url: 'https://subs.example/download', format: 'srt' }],
+      behaviorHints: {
+        // No format and no extension: httpLink can't infer one, so it must not reserve the URL.
+        miauwatch: { subtitles: [{ language: 'en', url: 'https://subs.example/download' }] },
+      },
+    },
+    'tt0000001',
+    'movie'
+  );
+  expect(result?.link?.subtitles).toEqual([
+    expect.objectContaining({ id: 'en', format: 'srt', url: 'https://subs.example/download' }),
+  ]);
+});
+
+it('keeps a subtitle whose headers include an inherited object key name', () => {
+  const result = streamToResult(
+    {
+      title: 'Example.Movie.2020.1080p',
+      url: 'https://debrid.example/movie.mkv',
+      behaviorHints: {
+        miauwatch: {
+          subtitles: [
+            { url: 'https://subs.example/en.srt', headers: { constructor: 'x', toString: 'y' } },
+          ],
+        },
+      },
+    },
+    'tt0000001',
+    'movie'
+  );
+  expect(result?.link?.subtitles?.[0]?.headers).toEqual({ constructor: 'x', tostring: 'y' });
 });
 
 it('never lets malformed subtitles kill the media stream', () => {

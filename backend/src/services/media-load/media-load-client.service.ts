@@ -19,6 +19,9 @@ import {
   type StorageRemovalResult,
   type StorageState,
   type TargetRef,
+  type TransferBucket,
+  type TransferSample,
+  type VpnHour,
   type WarmupRangeProgress,
   type WarmupResult,
 } from '@miauwatch/service-contracts';
@@ -75,7 +78,13 @@ const isExpiredLink = (error: unknown) =>
   error instanceof ContractError && error.code === 'source_link_expired';
 
 /** Fetches an http source's current link (from the sources service). */
-export type LinkResolver = (source: ContentSource) => Promise<HttpLink>;
+/**
+ * An http source's link: `renew` when one was already handed over, so the service lost or was
+ * refused it, and the stored link (the one it had) would be refused again.
+ */
+export type LinkResolver = (source: ContentSource, renew: boolean) => Promise<HttpLink>;
+/** Sources a link was handed over for, remembered for this many sources. */
+const MAX_LINKED_SOURCES = 1000;
 
 /** Hands the backend's recorded storage to the service; see `setStorageHandoff`. */
 export type StorageHandoff = (client: MediaLoadClientService) => Promise<void>;
@@ -84,6 +93,11 @@ export type StorageHandoff = (client: MediaLoadClientService) => Promise<void>;
 export class StorageHandoffBlockedError extends Error {}
 
 const HANDOFF_RETRY_MS = 30_000;
+/**
+ * How long a direct link's file table may take: an HLS stream's is learned by sizing each of its
+ * segments, thousands of requests for a long episode with its audio languages (20 s is common).
+ */
+const HTTP_LAYOUT_TIMEOUT_MS = 90_000;
 
 /** The contract minor whose `removeStorage` honours its conditions. */
 const MIN_GUARDED_REMOVAL = 4;
@@ -134,6 +148,8 @@ export class MediaLoadClientService extends RemoteService<typeof mediaLoad> {
   }
 
   private linkResolver: LinkResolver | null = null;
+  /** Sources a link was handed to the service for (oldest first). */
+  private linked = new Set<number>();
 
   /** How an http source's link is fetched when the service has none or its host refused it. */
   setLinkResolver(resolver: LinkResolver): void {
@@ -141,12 +157,16 @@ export class MediaLoadClientService extends RemoteService<typeof mediaLoad> {
   }
 
   /** Fetches an http source's current link and hands it to the service. */
-  private async sendLink(source: ContentSource): Promise<void> {
+  private async sendLink(source: ContentSource, renew: boolean): Promise<void> {
     if (!this.linkResolver)
       throw new ErrorWithStatus('No link resolver for http sources', 'source_link_expired');
-    const link = await this.linkResolver(source);
+    const link = await this.linkResolver(source, renew);
     // The service may forget the source while the link is resolved: describe it again then.
     await this.withDescribed(source, () => this.client.putLink({ sourceId: source.id, link }));
+    this.linked.delete(source.id);
+    this.linked.add(source.id);
+    if (this.linked.size > MAX_LINKED_SOURCES)
+      this.linked.delete(this.linked.values().next().value!);
   }
 
   private handoff: StorageHandoff | null = null;
@@ -248,19 +268,22 @@ export class MediaLoadClientService extends RemoteService<typeof mediaLoad> {
 
   /**
    * Run a call that names `source`, describing it first (and again if the service forgot it). An
-   * http source whose link is missing or was refused gets a fresh one, once, and the call again.
+   * HTTP source may need both its stored link and, if already expired, one provider renewal.
    */
   private async withSource<T>(source: ContentSource, run: () => Promise<T>): Promise<T> {
+    let nextLink: 'renew' | 'stored' | undefined = this.linked.has(source.id) ? 'renew' : 'stored';
     try {
-      return await this.withDescribed(source, run);
-    } catch (error) {
-      if (source.transport !== 'http' || !isExpiredLink(error)) throw toEngineError(error);
-      try {
-        await this.sendLink(source);
-        return await this.withDescribed(source, run);
-      } catch (retryError) {
-        throw toEngineError(retryError);
+      for (;;) {
+        try {
+          return await this.withDescribed(source, run);
+        } catch (error) {
+          if (source.transport !== 'http' || !nextLink || !isExpiredLink(error)) throw error;
+          await this.sendLink(source, nextLink === 'renew');
+          nextLink = nextLink === 'stored' ? 'renew' : undefined;
+        }
       }
+    } catch (error) {
+      throw toEngineError(error);
     }
   }
 
@@ -286,12 +309,20 @@ export class MediaLoadClientService extends RemoteService<typeof mediaLoad> {
   /* ---------- tracker scrapes ---------- */
 
   /**
-   * Seeders (`broadcasters`) and leechers (`watchers`) for an info hash. Scrape failures reject
-   * with `ErrorWithStatus` carrying the contract code (`scrape_timeout`, `scrape_unavailable`,
-   * `invalid_hash`).
+   * Seeders (`broadcasters`) and leechers (`watchers`) for an info hash, from the configured
+   * trackers and `trackers` (the source's own). When no tracker reports anyone, the peers the DHT
+   * found count as seeders: the DHT can't tell them apart, and what ranks a source is whether
+   * anyone shares it. Scrape failures reject with `ErrorWithStatus` carrying the contract code
+   * (`scrape_timeout`, `scrape_unavailable`, `invalid_hash`).
    */
-  async swarmStats(hash: string): Promise<{ broadcasters: number; watchers: number }> {
-    const { complete, incomplete } = await this.engine(() => this.client.swarmStats({ hash }));
+  async swarmStats(
+    hash: string,
+    trackers: string[] = []
+  ): Promise<{ broadcasters: number; watchers: number }> {
+    const { complete, incomplete, dhtPeers } = await this.engine(() =>
+      this.client.swarmStats({ hash, ...(trackers.length ? { trackers } : {}) })
+    );
+    if (!complete && !incomplete && dhtPeers) return { broadcasters: dhtPeers, watchers: 0 };
     return { broadcasters: complete || 0, watchers: incomplete || 0 };
   }
 
@@ -319,7 +350,12 @@ export class MediaLoadClientService extends RemoteService<typeof mediaLoad> {
   }
 
   resolveLayout(source: ContentSource): Promise<EncryptedStorageLayout> {
-    return this.withSource(source, () => this.client.resolveLayout({ sourceId: source.id }));
+    return this.withSource(source, () =>
+      this.client.resolveLayout(
+        { sourceId: source.id },
+        source.transport === 'http' ? { timeoutMs: HTTP_LAYOUT_TIMEOUT_MS } : undefined
+      )
+    );
   }
 
   getMediaFiles(target: PlaybackTarget): Promise<EncryptedStorageLayout> {
@@ -334,9 +370,17 @@ export class MediaLoadClientService extends RemoteService<typeof mediaLoad> {
     );
   }
 
-  getPlaybackHealth(sourceId: number, filePath?: string): Promise<PlaybackHealth | null> {
+  getPlaybackHealth(
+    sourceId: number,
+    filePath?: string,
+    includeTransfer = false
+  ): Promise<PlaybackHealth | null> {
     return this.engine(() =>
-      this.client.playbackHealth({ sourceId, ...(filePath !== undefined ? { filePath } : {}) })
+      this.client.playbackHealth({
+        sourceId,
+        ...(includeTransfer ? { includeTransfer } : {}),
+        ...(filePath !== undefined ? { filePath } : {}),
+      })
     );
   }
 
@@ -441,6 +485,21 @@ export class MediaLoadClientService extends RemoteService<typeof mediaLoad> {
 
   getInventory(): Promise<StorageInventory> {
     return this.engine(() => this.client.storageInventory());
+  }
+
+  /** A source's 5-second transfer samples of the last day after `since` (epoch ms). */
+  getTransferHistory(sourceId: number, since: number): Promise<TransferSample[]> {
+    return this.engine(() => this.client.transferHistory({ sourceId, since }));
+  }
+
+  /** Every source's transfer in 5-minute buckets after `since` (rejects `unsupported` before 1.5). */
+  getTransferBuckets(since: number): Promise<TransferBucket[]> {
+    return this.engine(() => this.client.transferBuckets({ since }));
+  }
+
+  /** The VPN connection by hour after `since` (rejects `unsupported` before 1.5). */
+  getVpnHistory(since: number): Promise<VpnHour[]> {
+    return this.engine(() => this.client.vpnHistory({ since }));
   }
 
   /**

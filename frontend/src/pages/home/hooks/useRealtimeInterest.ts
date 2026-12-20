@@ -30,6 +30,7 @@ export function useRealtimeInterest({
   activeCategory,
   episodeFocus,
   selectedMedia,
+  preferences,
   subtitleLanguage,
   view,
   sessionId,
@@ -39,6 +40,7 @@ export function useRealtimeInterest({
   activeCategory: number;
   episodeFocus?: Extract<PlayableRef, { kind: 'episode' }> | null;
   selectedMedia: MediaDto | null;
+  preferences?: import('@features/preload/api/preload.api').PreloadPreferences;
   subtitleLanguage: string;
   view: HomeView;
   /** A new session opens a new socket, which needs the interest even if it is unchanged. */
@@ -67,7 +69,7 @@ export function useRealtimeInterest({
       selectedMedia: episodeFocus ?? toRealtimeMedia(selectedMedia),
       view,
     });
-    const focus = { ...interest.focus, subtitleLanguage };
+    const focus = { ...interest.focus, preferences, subtitleLanguage };
     const key = JSON.stringify([sessionId, focus, interest.map]);
     if (key === lastPublished.current) return;
     lastPublished.current = key;
@@ -82,6 +84,7 @@ export function useRealtimeInterest({
     rowRefs,
     selectedMedia,
     sessionId,
+    preferences,
     subtitleLanguage,
     view,
   ]);

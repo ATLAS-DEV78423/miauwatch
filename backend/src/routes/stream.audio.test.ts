@@ -59,6 +59,49 @@ const setupTest = () => {
   };
 };
 
+it('observes nonempty media chunks on successful responses only and preserves range headers', async () => {
+  const { app, mediaLoadClient, playbackSessionService } = setupTest();
+  const delivered = jest.fn();
+  playbackSessionService.noteStreamRequested.mockReturnValue(delivered);
+  mediaLoadClient.streamFile.mockResolvedValueOnce(new Response('error', { status: 416 }));
+  await (await app.request('/' + token)).text();
+  expect(delivered).not.toHaveBeenCalled();
+  mediaLoadClient.streamFile.mockResolvedValueOnce(
+    new Response(
+      new ReadableStream({
+        start(c) {
+          c.enqueue(new Uint8Array());
+          c.enqueue(new Uint8Array([1, 2]));
+          c.close();
+        },
+      }),
+      { status: 206, headers: { 'content-range': 'bytes 0-1/12' } }
+    )
+  );
+  const result = await app.request('/' + token);
+  expect(result.status).toBe(206);
+  expect(result.headers.get('content-range')).toBe('bytes 0-1/12');
+  expect(new Uint8Array(await result.arrayBuffer())).toEqual(new Uint8Array([1, 2]));
+  expect(delivered).toHaveBeenCalledTimes(1);
+});
+
+it('keeps sending media when a diagnostics callback fails and ignores playlists', async () => {
+  const { app, mediaLoadClient, playbackSessionService } = setupTest();
+  const delivered = jest.fn(() => {
+    throw new Error('recorder unavailable');
+  });
+  playbackSessionService.noteStreamRequested.mockReturnValue(delivered);
+  mediaLoadClient.readRemux
+    .mockResolvedValueOnce(new Response('playlist'))
+    .mockResolvedValueOnce(new Response('media'));
+  expect(await (await app.request('/' + token + '/remux/index.m3u8')).text()).toBe('playlist');
+  expect(delivered).not.toHaveBeenCalled();
+  expect(await (await app.request('/' + token + '/remux/seg00001.ts')).text()).toBe('media');
+  expect(delivered).toHaveBeenCalledTimes(1);
+  expect(await (await app.request('/' + token + '/audio')).text()).toBe('fixture');
+  expect(delivered).toHaveBeenCalledTimes(2);
+});
+
 describe('TV prebuffer', () => {
   it('reads the verified file speculatively until a playback grant takes over', async () => {
     const { app, mediaLoadClient, playbackSessionService, source, grant } = setupTest();

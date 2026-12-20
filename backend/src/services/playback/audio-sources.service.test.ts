@@ -55,6 +55,60 @@ function setup() {
 }
 
 describe('AudioSourcesService', () => {
+  it("says per probed track whether it plays here, and gives each source's leechers", async () => {
+    const { service, sources, probes } = setup();
+    sources.getSourcesForMovie.mockResolvedValue([source(1, { watchers: 18 }), source(2)]);
+    probes.findBySourceIds.mockResolvedValue([
+      {
+        sourceId: 1,
+        filePath: 'movie.mkv',
+        // AV1 with English AC-3 (the TV decodes it) and Italian DTS (needs converting, and
+        // audio conversion needs H.264 video)
+        result: JSON.stringify({
+          format: { duration: '1200', format_name: 'matroska' },
+          streams: [
+            { codec_type: 'video', codec_name: 'av1' },
+            { codec_type: 'audio', codec_name: 'ac3', channels: 6, tags: { language: 'eng' } },
+            { codec_type: 'audio', codec_name: 'dts', channels: 6, tags: { language: 'ita' } },
+          ],
+        }),
+      },
+    ]);
+    const tv = { supportedAudioCodecs: ['aac', 'ac3'], nativeAudioTracks: true };
+
+    const { sources: listed } = await service.list({ kind: 'movie', mediaId: 10 }, tv as never);
+    const av1 = listed.find(item => item.id === 1);
+    expect(av1?.watchers).toBe(18);
+    expect(av1?.audioTracks?.map(track => [track.language, track.playsHere])).toEqual([
+      ['eng', true],
+      ['ita', false],
+    ]);
+    expect(listed.find(item => item.id === 2)?.watchers).toBeNull();
+
+    // Without the client's preferences nothing is said
+    const plain = await service.list({ kind: 'movie', mediaId: 10 });
+    expect(plain.sources.find(item => item.id === 1)?.audioTracks?.[1]).not.toHaveProperty(
+      'playsHere'
+    );
+  });
+
+  it('says how each source is fetched: torrent, or a direct http link', async () => {
+    const { service, sources } = setup();
+    sources.getSourcesForMovie.mockResolvedValue([
+      source(1, { transport: 'http', broadcasters: 0, watchers: 0 }),
+      source(2, { transport: 'torrent' }),
+      source(3),
+    ]);
+
+    const { sources: listed } = await service.list({ kind: 'movie', mediaId: 10 });
+
+    expect(Object.fromEntries(listed.map(item => [item.id, item.transport]))).toEqual({
+      1: 'http',
+      2: 'torrent',
+      3: 'torrent',
+    });
+  });
+
   it("gives a release's estimated audio languages over its name's tags", async () => {
     const { service, sources, probes } = setup();
     // A Dual-Audio anime release: tagged MULTI, which names no language

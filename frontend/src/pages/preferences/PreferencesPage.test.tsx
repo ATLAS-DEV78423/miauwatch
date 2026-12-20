@@ -9,6 +9,7 @@ import PreferencesPage from './PreferencesPage';
 const mocks = vi.hoisted(() => ({
   updateLanguagePreferences: vi.fn(),
   updateWatchOnce: vi.fn(),
+  updateShowSourceStats: vi.fn(),
 }));
 
 vi.mock('@features/profiles/api/profiles.api', async importOriginal => ({
@@ -18,6 +19,10 @@ vi.mock('@features/profiles/api/profiles.api', async importOriginal => ({
     { isLoading: false, isError: false },
   ],
   useUpdateWatchOnceMutation: () => [mocks.updateWatchOnce, { isLoading: false, isError: false }],
+  useUpdateShowSourceStatsMutation: () => [
+    mocks.updateShowSourceStats,
+    { isLoading: false, isError: false },
+  ],
 }));
 
 const user = {
@@ -34,15 +39,21 @@ const user = {
     autoSubtitles: false,
   },
   watchOnce: false,
+  showSourceStats: false,
 };
 
-const setupTest = (watchOnce = false) => {
+// `showSourceStats` null: a server from before the setting, which sends no flag
+const setupTest = (watchOnce = false, showSourceStats: boolean | null = false) => {
+  const currentUser =
+    showSourceStats === null
+      ? ({ ...user, watchOnce, showSourceStats: undefined } as unknown as typeof user)
+      : { ...user, watchOnce, showSourceStats };
   const store = configureStore({
     reducer: { auth: authSlice.reducer },
     preloadedState: {
       auth: {
         currentSessionId: 'session-1',
-        currentUser: { ...user, watchOnce },
+        currentUser,
         availableSessions: [],
       },
     },
@@ -68,6 +79,26 @@ afterEach(() => {
 });
 
 describe('PreferencesPage', () => {
+  it('shows live source details once turned on, off by default', async () => {
+    mocks.updateShowSourceStats.mockReturnValue({ unwrap: () => Promise.resolve({}) });
+    setupTest();
+    const toggle = screen.getByRole('switch', { name: 'Live source details' });
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
+    await waitFor(() =>
+      expect(mocks.updateShowSourceStats).toHaveBeenCalledWith({
+        session: 'session-1',
+        showSourceStats: true,
+      })
+    );
+  });
+
+  it('leaves out live source details on a server without the setting', () => {
+    setupTest(false, null);
+    expect(screen.queryByRole('switch', { name: 'Live source details' })).toBeNull();
+  });
+
   it('turns on watch-once downloads for the current session', async () => {
     mocks.updateWatchOnce.mockReturnValue({ unwrap: () => Promise.resolve({}) });
     setupTest();

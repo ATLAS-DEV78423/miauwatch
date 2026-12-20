@@ -64,3 +64,9 @@ export const videoStatus = style({
     },
   },
 });
+
+/** The playing source's speeds, after its peers (no flex `gap` on Chromium 69). */
+export const transferRates = style({
+  marginLeft: '0.75em',
+  selectors: { '[dir="rtl"] &': { marginLeft: 0, marginRight: '0.75em' } },
+});

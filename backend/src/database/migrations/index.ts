@@ -12,6 +12,7 @@ import { dropUntitledSpecialLinks } from './drop-untitled-special-links.migratio
 import { encryptSensitiveColumns } from './encrypt-sensitive-columns.migration';
 import { generateMissingAvatars } from './generate-missing-avatars.migration';
 import type { Migration } from './migration.types';
+import { rescoreDirectLinks } from './rescore-direct-links.migration';
 import { rescoreUnseededSources } from './rescore-unseeded-sources.migration';
 import { resetSourceServiceSearches } from './reset-source-service-searches.migration';
 import { restoreMisjudgedSources } from './restore-misjudged-sources.migration';
@@ -39,4 +40,5 @@ export const migrations: readonly Migration[] = [
   restoreMisjudgedSources,
   dropSurplusSourceFiles,
   dropRetiredHomeLists,
+  rescoreDirectLinks,
 ];

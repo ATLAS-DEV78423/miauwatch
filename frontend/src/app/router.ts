@@ -10,6 +10,7 @@ export type AppRoute =
   | { type: 'episodePlayer'; showMediaId: number; seasonNumber: number; episodeNumber: number }
   | { type: 'configuration' }
   | { type: 'storage' }
+  | { type: 'diagnostics' }
   | { type: 'sources' }
   | { type: 'profiles' }
   | { type: 'newProfile' }
@@ -35,6 +36,7 @@ export function parseRoute(pathname: string): AppRoute {
   if (path === '/settings') return HOME;
   if (path === '/settings/configuration') return { type: 'configuration' };
   if (path === '/settings/storage') return { type: 'storage' };
+  if (path === '/settings/diagnostics') return { type: 'diagnostics' };
   if (path === '/settings/sources') return { type: 'sources' };
   if (path === '/profiles') return { type: 'profiles' };
   if (path === '/profiles/new') return { type: 'newProfile' };
@@ -94,6 +96,8 @@ export function routePath(route: AppRoute): string {
       return '/settings/configuration';
     case 'storage':
       return '/settings/storage';
+    case 'diagnostics':
+      return '/settings/diagnostics';
     case 'sources':
       return '/settings/sources';
     case 'profiles':

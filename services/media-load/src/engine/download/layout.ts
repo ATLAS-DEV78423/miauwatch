@@ -5,7 +5,6 @@
 import { randomBytes } from 'node:crypto';
 
 import parseTorrent from 'parse-torrent';
-import type { Torrent } from 'webtorrent';
 
 import EncryptedChunkStore, {
   CURRENT_ENCRYPTION_VERSION,
@@ -21,6 +20,7 @@ import type {
   StorageFile,
 } from '../../storage/types';
 import { isFileCompleteInBitfield } from '../download.utils';
+import type { Download } from './types';
 
 /**
  * Directory of a new storage under `storageDir`: random, so nothing on disk can be matched to a
@@ -85,11 +85,11 @@ export const storeEncryptionOptions = (
 
 /** The layout of an attached torrent, with the salts its live store was opened with. */
 export const createEncryptedLayout = (
-  torrent: Torrent,
+  torrent: Download,
   sourceHash = torrent.infoHash
 ): EncryptedStorageLayout => {
   // The live store knows how its chunks are encrypted; v1 is left implicit (absent means 1).
-  const store = findEncryptedStore((torrent as unknown as { store?: unknown }).store);
+  const store = findEncryptedStore(torrent.store);
   const v2 = store && store.encryptionVersion !== 1 ? store : null;
   return {
     ...(v2 ? { encryptionVersion: v2.encryptionVersion, contentSalt: v2.contentSalt } : {}),
@@ -177,7 +177,7 @@ export const prefixPieces = (
   return { firstPiece, lastPiece };
 };
 
-export const getTorrentPieceCount = (torrent: Torrent): number => {
+export const getTorrentPieceCount = (torrent: Download): number => {
   const pieces = torrent.pieces;
   const totalPieces = pieces?.length;
   if (typeof totalPieces !== 'number' || !Number.isInteger(totalPieces) || totalPieces <= 0) {
@@ -190,7 +190,7 @@ export const getTorrentPieceCount = (torrent: Torrent): number => {
 };
 
 /** Return a piece’s byte length, capped at the torrent end, or zero for unusable layout data. */
-export const getPieceByteLength = (torrent: Torrent, piece: number): number => {
+export const getPieceByteLength = (torrent: Download, piece: number): number => {
   const pieceLength = Number(torrent.pieceLength);
   const torrentLength = Number(torrent.length);
   if (!Number.isFinite(pieceLength) || pieceLength <= 0 || !Number.isFinite(torrentLength)) {
@@ -229,7 +229,7 @@ export const getFileRangeByteLength = (
 
 /** Sum byte lengths across an inclusive, zero-based piece range, including a short final piece. */
 export const getRangeByteLength = (
-  torrent: Torrent,
+  torrent: Download,
   firstPiece: number,
   lastPiece: number
 ): number => {

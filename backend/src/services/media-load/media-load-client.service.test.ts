@@ -64,10 +64,15 @@ const startMediaLoad = async () => {
     attach: ({ securityKey }) => {
       calls.push(`attach:${securityKey}`);
     },
-    swarmStats: async ({ hash }, ctx) =>
-      hash.startsWith('f')
-        ? ctx.fail('scrape_timeout', `Scrape request timed out for ${hash}`)
-        : { complete: 9, incomplete: 3 },
+    swarmStats: async ({ hash, trackers }, ctx) => {
+      if (trackers) calls.push(`trackers:${trackers.join(',')}`);
+      if (hash.startsWith('f'))
+        return ctx.fail('scrape_timeout', `Scrape request timed out for ${hash}`);
+      // No tracker knows a "d" swarm; the DHT found 6 peers
+      return hash.startsWith('d')
+        ? { complete: 0, incomplete: 0, dhtPeers: 6 }
+        : { complete: 9, incomplete: 3 };
+    },
     putSource: ({ source }) => {
       calls.push(`put:${source.id}:${source.file ? 'file' : 'nofile'}`);
       sources.set(source.id, source);
@@ -82,6 +87,10 @@ const startMediaLoad = async () => {
       known(target.sourceId, ctx.fail);
       if (sources.get(target.sourceId)?.transport === 'http' && !links.has(target.sourceId))
         ctx.fail('source_link_expired', 'No link');
+      if (links.get(target.sourceId) === 'https://cdn.invalid/expired') {
+        links.delete(target.sourceId);
+        ctx.fail('source_link_expired', 'Refused');
+      }
       calls.push(`predownload:${target.sourceId}`);
       return true;
     },
@@ -120,6 +129,8 @@ const startMediaLoad = async () => {
     storageBitfields: unused,
     piecesChanged: () => () => undefined,
     transferHistory: unused,
+    transferBuckets: unused,
+    vpnHistory: unused,
     importStatus: () => {
       calls.push('importStatus');
       return { imported: importState.imported };
@@ -236,6 +247,16 @@ describe('MediaLoadClientService', () => {
     });
   });
 
+  it("sends the source's own trackers and counts DHT peers as seeders when no tracker knows any", async () => {
+    const { client, calls } = await setupTest();
+    const tracker = 'udp://own.example:6969/announce';
+    await expect(client.swarmStats('d'.repeat(40), [tracker])).resolves.toEqual({
+      broadcasters: 6,
+      watchers: 0,
+    });
+    expect(calls).toContain(`trackers:${tracker}`);
+  });
+
   it('turns engine errors into ErrorWithStatus with the contract code', async () => {
     const { client } = await setupTest();
     const scrape = await client.swarmStats('f'.repeat(40)).catch((e: unknown) => e);
@@ -271,10 +292,14 @@ describe('MediaLoadClientService', () => {
 
   it('describes an http source and sends it a fresh link when it has none or it was refused', async () => {
     let resolved = 0;
-    const { client, calls, refuseLinks } = await setupTest(undefined, async source => ({
-      url: `https://cdn.invalid/${source.url}/${++resolved}`,
-      headers: { referer: 'https://site.invalid/' },
-    }));
+    const renewals: boolean[] = [];
+    const { client, calls, refuseLinks } = await setupTest(undefined, async (source, renew) => {
+      renewals.push(renew);
+      return {
+        url: `https://cdn.invalid/${source.url}/${++resolved}`,
+        headers: { referer: 'https://site.invalid/' },
+      };
+    });
     const http = source({
       id: 7,
       hash: 'b'.repeat(40),
@@ -297,6 +322,33 @@ describe('MediaLoadClientService', () => {
       'link:7:https://cdn.invalid/sealed/2',
       'predownload:7',
     ]);
+    // The stored link first; once refused, a renewed one (the stored link is the refused one).
+    expect(renewals).toEqual([false, true]);
+  });
+
+  it.each([true, false])('renews a cold expired link once (renewal works=%s)', async works => {
+    const renewals: boolean[] = [];
+    const { client } = await setupTest(undefined, async (_, renew) => {
+      renewals.push(renew);
+      return {
+        url: renew && works ? 'https://cdn.invalid/fresh' : 'https://cdn.invalid/expired',
+        headers: {},
+      };
+    });
+    const http = source({
+      id: 8,
+      magnetLink: '',
+      transport: 'http',
+      filename: 'a.mp4',
+      url: 'sealed',
+    });
+    const result = client.predownload(target('a.mp4', http), {
+      kind: 'watched',
+      ownerKey: 'user:1',
+    });
+    if (works) await result;
+    else await expect(result).rejects.toMatchObject({ status: 'source_link_expired' });
+    expect(renewals).toEqual([false, true]);
   });
 
   it('describes an http source again when the service forgets it while its link resolves', async () => {

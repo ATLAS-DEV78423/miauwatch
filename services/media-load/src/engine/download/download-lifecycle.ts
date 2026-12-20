@@ -1,7 +1,6 @@
 import { stat } from 'node:fs/promises';
 
 import type { ClaimRequest } from '@miauwatch/service-contracts';
-import type { Torrent } from 'webtorrent';
 
 import {
   paddedLength,
@@ -39,6 +38,7 @@ import type { PlaybackBandwidth } from './playback-bandwidth';
 import type { PlaybackState } from './playback-state';
 import type { SeedScheduler } from './seed-scheduler';
 import type { TorrentAttacher } from './torrent-attacher';
+import type { Download } from './types';
 import type { GreedyDownload } from './types';
 
 /** A started download, and whether its seeding window has already ended. */
@@ -298,7 +298,7 @@ export class DownloadLifecycle {
   /** Record an attached torrent's geometry, then track, select and check it. */
   private async followAttachedTorrent(
     sourceId: number,
-    torrent: Torrent,
+    torrent: Download,
     layout: EncryptedStorageLayout
   ): Promise<void> {
     const totalPieces = getTorrentPieceCount(torrent);
@@ -559,10 +559,13 @@ export class DownloadLifecycle {
    * never loaded again (a restart, an import) kept reserving its full size, which nothing would
    * fill: an abandoned partial download held room the budget could not give anyone else. What it
    * downloaded stays, charged as it is on disk; a new claim reserves again before downloading.
+   * An attached http source is loaded too: its download is still filling the reservation.
    */
   private async releaseUnloadedReservations(): Promise<void> {
-    const loaded = this.torrents.client.torrents;
-    for (const storage of await this.storageService.findReservedStorages()) {
+    const reserved = await this.storageService.findReservedStorages();
+    // Read after the query: a download attached while it ran counts as loaded.
+    const loaded = this.torrents.all();
+    for (const storage of reserved) {
       const hash = storage.contentSource?.hash?.toLowerCase();
       const isLoaded = loaded.some(torrent =>
         hash ? torrent.infoHash?.toLowerCase() === hash : torrent.path === storage.location

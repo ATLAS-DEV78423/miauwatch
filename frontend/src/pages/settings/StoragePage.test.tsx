@@ -33,6 +33,13 @@ const storageApi = vi.hoisted(() => ({
       torrentLoaded: boolean;
       activeStreams: number;
       seedEndsAt: string | null;
+      transfer?: {
+        downloadSpeed: number;
+        httpDownloadSpeed: number;
+        uploadSpeed: number;
+        seeders: number | null;
+        leechers: number | null;
+      } | null;
     }>;
   } | null,
   error: undefined as unknown,
@@ -41,6 +48,32 @@ const storageApi = vi.hoisted(() => ({
   removalLoading: false,
   removeBackups: vi.fn(),
   databaseSpace: vi.fn(),
+  chartArgs: [] as unknown[],
+}));
+
+vi.mock('@features/diagnostics/api/diagnostics.api', () => ({
+  useGetSourceTransferChartQuery: (args: { sourceId: number }) => {
+    storageApi.chartArgs.push(args);
+    const at = Date.UTC(2026, 11, 16, 10);
+    return {
+      data: {
+        sourceId: args.sourceId,
+        from: at,
+        bucketMs: 360_000,
+        points: [
+          {
+            at,
+            torrentDownload: 900_000,
+            httpDownload: 100_000,
+            upload: 0,
+            seeders: 4,
+            leechers: 2,
+          },
+        ],
+      },
+      isLoading: false,
+    };
+  },
 }));
 
 const configApi = vi.hoisted(() => ({
@@ -183,6 +216,7 @@ beforeEach(() => {
         }
   );
   storageApi.removalLoading = false;
+  storageApi.chartArgs = [];
   // jsdom lays nothing out: give every element a box, so the navigation layer can focus it
   vi.spyOn(Element.prototype, 'getClientRects').mockImplementation(
     () => [{}] as unknown as DOMRectList
@@ -593,6 +627,40 @@ describe('Storage settings page', () => {
     };
     render(<StoragePage onDismiss={vi.fn()} />);
     expect(screen.getByText(/Active · 75% downloaded/)).toBeInTheDocument();
+  });
+
+  it("shows a loaded torrent's connected seeders and leechers and its speeds", () => {
+    storageApi.data!.items[0] = {
+      ...baseItem,
+      activity: 'active',
+      torrentLoaded: true,
+      transfer: {
+        downloadSpeed: 2 * 1024 ** 2,
+        httpDownloadSpeed: 0,
+        uploadSpeed: 300 * 1024,
+        seeders: 12,
+        leechers: 3,
+      },
+    };
+    render(<StoragePage onDismiss={vi.fn()} />);
+    expect(screen.getByText('12 seeders, 3 leechers')).toBeInTheDocument();
+    expect(screen.getByText('Downloading at 2 MB/s, uploading at 300 KB/s')).toBeInTheDocument();
+  });
+
+  it('leaves the live figures out for a torrent that is not loaded', () => {
+    render(<StoragePage onDismiss={vi.fn()} />);
+    expect(screen.queryByText(/seeders,/)).not.toBeInTheDocument();
+  });
+
+  it("opens a torrent's charts, only that torrent's, from its row", () => {
+    render(<StoragePage onDismiss={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: /^Example Film/ }));
+    const dialog = screen.getByRole('dialog', { name: 'Example Film' });
+    expect(storageApi.chartArgs).toContainEqual({ sourceId: 7, hours: 24 });
+    for (const title of ['Download speed', 'Upload speed', 'Connected seeders and leechers'])
+      expect(within(dialog).getByRole('figure', { name: title })).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
   it('shows an incomplete unloaded download as inactive', () => {

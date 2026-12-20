@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import type { HttpLink } from '@miauwatch/service-contracts';
 import type { Torrent } from 'webtorrent';
 // @ts-expect-error WebTorrent's selection list has no types of its own.
 import { Selections } from 'webtorrent/lib/selections.js';
@@ -19,6 +20,7 @@ import WebTorrentMock from '../__mocks__/webtorrent';
 import type { AnyMock } from '../helpers/engine';
 import {
   advanceTimersByTimeAsync,
+  createMockContentSource,
   createMockStorage,
   createMockStorageWithHash,
   createMockStorageWithoutContentSource,
@@ -184,6 +186,121 @@ describe('DownloadService', () => {
         ).addTorrent({ hash, magnetLink: `magnet:?xt=urn:btih:${hash}` }, { location: '/x' })
       ).rejects.toMatchObject({ status: 'torrent_closed' });
       expect(mockedTorrentInstance.add).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('http source links', () => {
+    it('keeps a link sent while a run with the old one was refused', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'http-links-'));
+      let refuseRun!: () => void;
+      const fetch = async (_url: URL, init: RequestInit) => {
+        const range = new Headers(init.headers).get('range');
+        if (range === 'bytes=0-0')
+          return new Response(new Uint8Array(1), {
+            status: 206,
+            headers: { 'content-range': 'bytes 0-0/10' },
+          });
+        // The run's answer comes once the host has sent a newer link.
+        await new Promise<void>(resolve => (refuseRun = resolve));
+        return new Response('expired', { status: 403 });
+      };
+      try {
+        const service = new DownloadService(
+          mockInstance(StorageServiceClass) as Mocked<StorageService>,
+          testConfig(),
+          undefined,
+          { http: { fetch, allowInternal: true } }
+        );
+        const attacher = units(service).torrents as unknown as {
+          putLink: (sourceId: number, link: HttpLink) => void;
+          links: Map<number, HttpLink>;
+          addTorrent: (source: object, storage: object) => Promise<Torrent>;
+        };
+        const old: HttpLink = { url: 'http://127.0.0.1:9/old', headers: {} };
+        const fresh: HttpLink = { url: 'http://127.0.0.1:9/fresh', headers: {} };
+        attacher.putLink(4, old);
+        const download = (await attacher.addTorrent(
+          { id: 4, hash: 'http:4', transport: 'http', filename: 'video.mp4', size: 10 },
+          { location: dir }
+        )) as unknown as EventEmitter & { files: Array<{ select(): void }> };
+        const failed = new Promise(resolve => download.once('error', resolve));
+        download.files[0]!.select();
+        while (!refuseRun) await new Promise(resolve => setTimeout(resolve, 1));
+        attacher.putLink(4, fresh);
+        refuseRun();
+        expect(await failed).toMatchObject({ status: 'source_link_expired' });
+
+        expect(attacher.links.get(4)).toBe(fresh);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('http cutoff (torrent-only)', () => {
+    it('aborts an active HTTP request and detaches the download without removing peers', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'http-cutoff-'));
+      try {
+        let started!: (signal: AbortSignal) => void;
+        const request = new Promise<AbortSignal>(resolve => (started = resolve));
+        const config = testConfig();
+        const service = new DownloadService(mockInstance(StorageServiceClass), config, undefined, {
+          http: {
+            allowInternal: true,
+            fetch: async (_, init) => {
+              if (new Headers(init.headers).get('range') === 'bytes=0-0')
+                return new Response(new Uint8Array(1), {
+                  status: 206,
+                  headers: { 'content-range': 'bytes 0-0/10' },
+                });
+              const signal = init.signal!;
+              started(signal);
+              return new Promise<Response>((_, reject) =>
+                signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+              );
+            },
+          },
+        });
+        service.putLink(4, { url: 'https://example.org/video', headers: {} });
+        const attacher = units(service)
+          .torrents as import('../../src/engine/download/torrent-attacher').TorrentAttacher;
+        const download = await attacher.addTorrent(
+          {
+            id: 4,
+            hash: 'http:4',
+            transport: 'http',
+            filename: 'video.mp4',
+            size: 10,
+            magnetLink: '',
+          },
+          { location: dir, encryptedLayout: null, downloadedPieces: new Uint8Array() }
+        );
+        download.files[0]!.select();
+        const signal = await request;
+        config.set('HTTP_ALLOWED', false);
+        await service.stopHttpDownloads();
+        expect(signal.aborted).toBe(true);
+        expect(attacher.get('http:4')).toBeUndefined();
+        expect(mockedTorrentInstance.remove).not.toHaveBeenCalled();
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('refuses to attach an http source while http sources are off', async () => {
+      const { service, configService } = setupTest();
+      configService.set('HTTP_ALLOWED', false);
+
+      await expect(
+        (
+          units(service).torrents as unknown as {
+            addTorrent: (source: object, storage: object) => Promise<Torrent>;
+          }
+        ).addTorrent(
+          { id: 4, hash: 'http:4', transport: 'http', filename: 'video.mp4', size: 10 },
+          { location: '/x' }
+        )
+      ).rejects.toMatchObject({ status: 'torrent_closed' });
     });
   });
 
@@ -2978,6 +3095,22 @@ describe('DownloadService', () => {
       expect(mockStorageService.releaseReservation.mock.calls).toEqual([[9]]);
     });
 
+    it('keeps the reservation of an attached http source', async () => {
+      const { service, mockStorageService } = setupSelection();
+      const http = createMockStorage({ sourceId: 12, location: '/tmp/test-downloads/http' });
+      // An http download sits beside WebTorrent's: never in `client.torrents`.
+      (
+        units(service).torrents as unknown as { httpTorrents: Map<string, unknown> }
+      ).httpTorrents.set('http:12', { infoHash: 'http:12', path: '/tmp/test-downloads/http' });
+      mockStorageService.findReservedStorages.mockResolvedValue([
+        { ...http, contentSource: createMockContentSource({ id: 12, hash: 'HTTP:12' }) },
+      ]);
+
+      await service.sweepExpiredClaims();
+
+      expect(mockStorageService.releaseReservation).not.toHaveBeenCalled();
+    });
+
     it('admits a viewer arriving while it saves the progress only once the torrent is off', async () => {
       const { service, mockStorageService, torrent } = setupSelection();
       mockStorageService.deleteClaims.mockResolvedValue([7]);
@@ -3307,6 +3440,37 @@ describe('DownloadService', () => {
         expiredStorage.sourceId,
         expect.any(Function)
       );
+    });
+
+    it('ends and schedules http source windows after a restart in http-only mode', async () => {
+      const { service, configService, mockStorageService } = setupTest();
+      configService.set('TORRENTS_ALLOWED', false);
+      const http = (minutesAgo: number) => {
+        const sourceId = minutesAgo;
+        return createMockStorage({
+          sourceId,
+          contentSource: createMockContentSource({ id: sourceId, transport: 'http' }),
+          videoCompletedAt: new Date(Date.now() - minutesAgo * 60_000),
+          localOnly: false,
+        });
+      };
+      const live = http(30);
+      const expired = http(120);
+      mockStorageService.getStoragesWithCompletion.mockResolvedValue([live, expired]);
+      const seeding = units(service).seeding as unknown as {
+        detachOrRetry: (sourceId: number, message: string) => Promise<void>;
+        scheduleSeedExpiry: (storage: Storage) => void;
+      };
+      const detach = jest.spyOn(seeding, 'detachOrRetry').mockResolvedValue(undefined);
+      const schedule = jest.spyOn(seeding, 'scheduleSeedExpiry').mockImplementation(() => {});
+      const startup = units(service).startup as unknown as {
+        restoreCompletedDownloads: () => Promise<void>;
+      };
+
+      await startup.restoreCompletedDownloads.call(startup);
+
+      expect(schedule.mock.calls).toEqual([[live]]);
+      expect(detach.mock.calls.map(([sourceId]) => sourceId)).toEqual([expired.sourceId]);
     });
 
     it('retries detaching an expired source when startup removal fails', async () => {

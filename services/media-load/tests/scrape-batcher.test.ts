@@ -243,6 +243,119 @@ describe('ScrapeBatcher', () => {
     }
   });
 
+  /** Moves the clock, then lets the tracker address lookups settle. */
+  const advance = async (ms: number) => {
+    jest.advanceTimersByTime(ms);
+    for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+  };
+  /** Resolves every host to one public address, or to `internal` for hosts starting with it. */
+  const resolve = async (host: string) => [
+    { address: host.startsWith('internal') ? '127.0.0.1' : '93.184.216.34', family: 4 },
+  ];
+  const PINNED = 'udp://93.184.216.34:6969/announce';
+
+  it("also asks a source's own UDP trackers, at their public address", async () => {
+    const OWN = 'udp://own.example:6969/announce';
+    const batcher = new ScrapeBatcher([UDP_1], { resolve });
+    // A configured tracker named again, a duplicate, a WebSocket and an HTTP one are not asked
+    const a = batcher.scrape(hashA, [
+      OWN,
+      UDP_1,
+      ` ${OWN}`,
+      'wss://ws.example',
+      'https://own-http.example/announce',
+    ]);
+    const b = batcher.scrape(hashB);
+    await advance(50);
+
+    expect(instances.map(client => client.announce)).toEqual([[UDP_1], [PINNED]]);
+    expect(instances[0].scraped.map(hex)).toEqual([hashA, hashB]);
+    expect(instances[1].scraped.map(hex)).toEqual([hashA]);
+
+    // The configured tracker doesn't know the release; its own tracker does
+    reply(instances[0], UDP_1, hashA, 0, 0);
+    reply(instances[1], PINNED, hashA, 7, 2);
+    // Every tracker asked answered: no grace period
+    await expect(a).resolves.toEqual({ complete: 7, incomplete: 2 });
+    reply(instances[0], UDP_1, hashB, 1);
+    await expect(b).resolves.toEqual({ complete: 1, incomplete: 0 });
+  });
+
+  it("never asks a source's own tracker on an internal address", async () => {
+    const batcher = new ScrapeBatcher([UDP_1], { resolve });
+    const counts = batcher.scrape(hashA, [
+      'udp://internal.example:3004/announce',
+      'udp://127.0.0.1:3004/announce',
+      'udp://[::1]:3004/announce',
+    ]);
+    await advance(50);
+    expect(instances.map(client => client.announce)).toEqual([[UDP_1]]);
+    reply(instances[0], UDP_1, hashA, 1);
+    await advance(1_000);
+    await expect(counts).resolves.toEqual({ complete: 1, incomplete: 0 });
+  });
+
+  it("scrapes a source's own trackers when none are configured", async () => {
+    const OWN = 'udp://own.example:6969/announce';
+    const batcher = new ScrapeBatcher([], { resolve });
+    const counts = batcher.scrape(hashA, [OWN]);
+    await advance(50);
+    reply(instances[0], PINNED, hashA, 2, 1);
+    await expect(counts).resolves.toEqual({ complete: 2, incomplete: 1 });
+    await expect(batcher.scrape(hashB)).rejects.toMatchObject({ code: 'scrape_unavailable' });
+  });
+
+  it('asks again for trackers a running or cached result did not ask', async () => {
+    const OWN = 'udp://own.example:6969/announce';
+    const batcher = new ScrapeBatcher([UDP_1], { resolve });
+    const plain = batcher.scrape(hashA);
+    await advance(50);
+    // Sent without the source's tracker: this request can't just join it
+    const named = batcher.scrape(hashA, [OWN]);
+    await advance(50);
+    expect(instances.map(client => client.announce)).toEqual([[UDP_1], [UDP_1], [PINNED]]);
+    reply(instances[0], UDP_1, hashA, 0);
+    reply(instances[1], UDP_1, hashA, 0);
+    reply(instances[2], PINNED, hashA, 5, 1);
+    await expect(plain).resolves.toEqual({ complete: 0, incomplete: 0 });
+    await expect(named).resolves.toEqual({ complete: 5, incomplete: 1 });
+    // The cached result covers it now, and keeps the higher counts for both
+    await expect(batcher.scrape(hashA, [OWN])).resolves.toEqual({ complete: 5, incomplete: 1 });
+    await expect(batcher.scrape(hashA)).resolves.toEqual({ complete: 5, incomplete: 1 });
+    expect(instances).toHaveLength(3);
+  });
+
+  it('ignores a malformed own tracker instead of failing the batch', async () => {
+    const batcher = new ScrapeBatcher([UDP_1], { resolve });
+    const counts = batcher.scrape(hashA, ['udp://[', 'udp://']);
+    await advance(50);
+    expect(instances.map(client => client.announce)).toEqual([[UDP_1]]);
+    reply(instances[0], UDP_1, hashA, 2);
+    await expect(counts).resolves.toEqual({ complete: 2, incomplete: 0 });
+  });
+
+  it('keeps old counts no longer than their own lifetime when new trackers add to them', async () => {
+    const OWN = 'udp://own.example:6969/announce';
+    const batcher = new ScrapeBatcher([UDP_1], { resolve });
+    const first = batcher.scrape(hashA);
+    await advance(50);
+    reply(instances[0], UDP_1, hashA, 100);
+    await first;
+    await advance(59_000);
+    const named = batcher.scrape(hashA, [OWN]);
+    await advance(50);
+    reply(instances[1], UDP_1, hashA, 0);
+    reply(instances[2], PINNED, hashA, 0);
+    await expect(named).resolves.toEqual({ complete: 0, incomplete: 0 });
+    // The time-0 count of 100 is not served past its minute
+    await advance(1_000);
+    const later = batcher.scrape(hashA);
+    await advance(50);
+    expect(instances).toHaveLength(4);
+    reply(instances[3], UDP_1, hashA, 3);
+    await expect(later).resolves.toEqual({ complete: 3, incomplete: 0 });
+  });
+
   it('rejects invalid hashes, missing trackers and requests after close', async () => {
     await expect(new ScrapeBatcher([UDP_1]).scrape('nope')).rejects.toMatchObject({
       code: 'invalid_hash',

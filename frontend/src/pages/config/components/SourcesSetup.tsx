@@ -1,12 +1,12 @@
 import { useGetProvidersQuery, useUpdateProviderMutation } from '@features/sources/api/sources.api';
 import type { ProviderView } from '@miauwatch/backend';
 import { SettingsLayout } from '@pages/settings/SettingsLayout';
+import { STREMIO_ADDONS_URL } from '@pages/settings/sources/addons';
 import { describeProvider } from '@pages/settings/sources/descriptions';
 import { errorMessage } from '@pages/settings/sources/errors';
 import { ADD_SOURCE_NAV } from '@pages/settings/sources/navIds';
 import * as sourceStyles from '@pages/settings/sources/sources.css';
 import { IndexerCatalog, StremioAddonForm, TorznabForm } from '@pages/settings/SourcesAddProviders';
-import { builtForTizen } from '@shared/config/constants';
 import {
   ActionGroup,
   Button,
@@ -84,14 +84,10 @@ const TEXT: Record<
 
 const NAV = SOURCES_SETUP_NAV;
 
-/**
- * Where to find Stremio addons. Left out of the TV build: a link there would leave the app for a
- * page the remote can't use.
- */
-const COMMUNITY_ADDONS_URL = 'https://stremio-addons.net/addons?categories=torrents&sort=popular';
-const BROWSE: Partial<Record<SourceKind, string>> = builtForTizen
-  ? {}
-  : { stremio: COMMUNITY_ADDONS_URL };
+/** Where sources of each kind are listed (none in the TV build). */
+const BROWSE: Partial<Record<SourceKind, string>> = STREMIO_ADDONS_URL
+  ? { stremio: STREMIO_ADDONS_URL }
+  : {};
 
 /** A link to where sources of this kind are listed, when there is one. */
 function BrowseLink({ kind, navId }: { kind: SourceKind; navId: string }) {

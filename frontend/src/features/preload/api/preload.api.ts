@@ -7,7 +7,13 @@ import { t } from '@shared/i18n';
 import { selectCurrentSessionId } from '@store/slices/auth';
 import type { RootState } from '@store/store';
 
+export type PreloadPreferences = Pick<
+  import('@features/player/api/playback.api').PlaybackPreferences,
+  'audioLanguage' | 'audioLanguages' | 'allowHevc' | 'supportedVideoCodecs' | 'maxBitrateKbps'
+>;
+
 export interface PreloadIntentRequest {
+  preferences?: PreloadPreferences;
   sequence: number;
   subtitleLanguage?: string;
   view: 'browse' | 'details' | 'player';

@@ -20,6 +20,7 @@ import type {
   TitleLevels,
 } from '@repositories/title-engagement.repository';
 import type { BackgroundJobService } from '@services/background-job/background-job.service';
+import { currentJourney } from '@services/diagnostics/source-journey.recorder';
 import { MIRROR_LANGUAGE } from '@services/media/mirror-language';
 import type { NotificationService } from '@services/notifications/notification.service';
 import type { SourceMetadata } from '@services/sources-client/source-candidate';
@@ -29,6 +30,7 @@ import type { ReleaseLanguageContext } from '@utils/release-language-estimate.ut
 import { scheduleNextCheck } from '@utils/scheduling.util';
 import { SingleFlight } from '@utils/singleflight.util';
 import { sleep } from '@utils/time';
+import { magnetForTorrentFile } from '@utils/torrent-file.util';
 import { traced } from '@utils/tracing.util';
 import { providerSourcesToEntities } from '@utils/transformers.util';
 
@@ -538,39 +540,85 @@ export class SourceService {
   }
 
   /** Search once per show, then associate exact torrent files with catalog episodes. */
-  public async getSourcesForEpisodeWithOnDemandSearch(episode: {
-    episodeId: number;
-    showMediaId?: number;
-    showTitle?: string;
-    showTmdbId?: number;
-    showYear?: number | null;
-    showImdbId: string | null;
-    seasonNumber: number;
-    episodeNumber: number;
-    /** The catalog's episode name: a special (season 0) is matched by it as well as its number. */
-    episodeTitle?: string | null;
-    /** TMDB's numbering of an anime numbered by AniList entry; sources speak TMDB's. */
-    providerSeasonNumber?: number | null;
-    providerEpisodeNumber?: number | null;
-    airDate?: string | null;
-    /** Look for releases in this language (ISO 639-1) too, whatever is stored already. */
-    language?: string;
-    /**
-     * The audio language the viewer wants (ISO 639-1): a search asks first the providers that
-     * brought it for this show (or its kind). Unlike `language`, it doesn't force a search.
-     */
-    audioLanguage?: string;
-    /**
-     * The releases the caller may keep: files are resolved only for these, and matches of the
-     * others alone don't stop that (they are still linked).
-     */
-    acceptSource?: (source: ContentSource) => boolean;
-    localOnly?: boolean;
-    /** A local playback can proceed without waiting for a weak swarm refresh. */
-    locallyPlayable?: (matches: EpisodeSource[]) => Promise<boolean>;
-  }): Promise<EpisodeSource[]> {
-    if (!this.isEpisodeWithinLeakTolerance(episode.airDate)) return [];
+  public async getSourcesForEpisodeWithOnDemandSearch(
+    episode: Parameters<SourceService['lookUpEpisodeSources']>[0]
+  ): Promise<EpisodeSource[]> {
+    const journey = currentJourney();
+    if (!journey || episode.localOnly) return this.lookUpEpisodeSources(episode);
+    const startedAt = Date.now();
+    const notes: Record<string, unknown> = {};
+    const span = journey.span('lookup', {
+      status: 'running',
+      data: {
+        kind: 'episode',
+        ...(episode.language ? { language: episode.language } : {}),
+        ...(episode.audioLanguage ? { audioLanguage: episode.audioLanguage } : {}),
+      },
+    });
+    try {
+      const matches = await this.lookUpEpisodeSources(episode, note => Object.assign(notes, note));
+      span.end({
+        status: 'complete',
+        reason: typeof notes.outcome === 'string' ? notes.outcome : 'unknown',
+        data: {
+          ...notes,
+          returned: matches.length,
+          single: matches.filter(match => match.matchKind === 'single').length,
+          waitedMs: Date.now() - startedAt,
+        },
+      });
+      return matches;
+    } catch (error) {
+      span.end({
+        status: 'failed',
+        reason: 'error',
+        data: { ...notes, error: error instanceof Error ? error.message : String(error) },
+      });
+      throw error;
+    }
+  }
+
+  private async lookUpEpisodeSources(
+    episode: {
+      episodeId: number;
+      showMediaId?: number;
+      showTitle?: string;
+      showTmdbId?: number;
+      showYear?: number | null;
+      showImdbId: string | null;
+      seasonNumber: number;
+      episodeNumber: number;
+      /** The catalog's episode name: a special (season 0) is matched by it as well as its number. */
+      episodeTitle?: string | null;
+      /** TMDB's numbering of an anime numbered by AniList entry; sources speak TMDB's. */
+      providerSeasonNumber?: number | null;
+      providerEpisodeNumber?: number | null;
+      airDate?: string | null;
+      /** Look for releases in this language (ISO 639-1) too, whatever is stored already. */
+      language?: string;
+      /**
+       * The audio language the viewer wants (ISO 639-1): a search asks first the providers that
+       * brought it for this show (or its kind). Unlike `language`, it doesn't force a search.
+       */
+      audioLanguage?: string;
+      /**
+       * The releases the caller may keep: files are resolved only for these, and matches of the
+       * others alone don't stop that (they are still linked).
+       */
+      acceptSource?: (source: ContentSource) => boolean;
+      localOnly?: boolean;
+      /** A local playback can proceed without waiting for a weak swarm refresh. */
+      locallyPlayable?: (matches: EpisodeSource[]) => Promise<boolean>;
+    },
+    /** Told how the lookup went, for the journey being recorded. */
+    note: (details: Record<string, unknown>) => void = () => undefined
+  ): Promise<EpisodeSource[]> {
+    if (!this.isEpisodeWithinLeakTolerance(episode.airDate)) {
+      note({ outcome: 'not_aired' });
+      return [];
+    }
     const existing = await this.episodeSourceRepository.findByEpisodeId(episode.episodeId);
+    note({ existing: existing.length });
     if (episode.localOnly) return existing;
     // Only matches the caller may keep stop a search.
     const single = existing.filter(
@@ -593,10 +641,16 @@ export class SourceService {
       ) ||
         (single.length &&
           Date.now() - (this.weakEpisodeSearches.get(episode.episodeId) ?? 0) < WEAK_RESEARCH_MS))
-    )
+    ) {
+      note({ outcome: 'existing' });
       return existing.filter(association => this.offers(association.source));
+    }
     if (single.length && !episode.language) {
-      if (await episode.locallyPlayable?.(single)) return existing;
+      if (await episode.locallyPlayable?.(single)) {
+        note({ outcome: 'locally_playable' });
+        return existing;
+      }
+      note({ weakSwarm: true });
       this.weakEpisodeSearches.set(episode.episodeId, Date.now());
       if (this.weakEpisodeSearches.size > 1000)
         this.weakEpisodeSearches.delete(this.weakEpisodeSearches.keys().next().value!);
@@ -606,6 +660,7 @@ export class SourceService {
       seasonNumber: episode.providerSeasonNumber ?? episode.seasonNumber,
       episodeNumber: episode.providerEpisodeNumber ?? episode.episodeNumber,
     };
+    note({ outcome: 'searched' });
     const releases = await this.getTVReleases(
       {
         ...searched,
@@ -896,6 +951,10 @@ export class SourceService {
     const transport = this.effectiveTransport();
     const key = `${episode.showImdbId ?? episode.showTmdbId}:${episode.seasonNumber}:${episode.episodeNumber}${language ? `:${language}` : episode.audioLanguage ? `|audio:${episode.audioLanguage}` : ''}${transport ? `|transport:${transport}` : ''}`;
     const cached = this.tvReleaseSearches.get(key);
+    currentJourney()?.event('lookup', {
+      status: 'search',
+      reason: cached && cached.expiresAt > Date.now() ? 'joined' : 'started',
+    });
     const entry =
       cached && cached.expiresAt > Date.now() ? cached : this.startTVSearch(key, episode, language);
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1162,14 +1221,18 @@ export class SourceService {
     return cleared;
   }
 
-  public async processSourceMetadata(sourceId: number): Promise<void> {
+  // Preload, Watch and queued verification can all ask for the same torrent at once.
+  @SingleFlight(sourceId => sourceId)
+  public async processSourceMetadata(sourceId: number): Promise<ContentSource | undefined> {
     const source = await this.contentSourceRepository.findById(sourceId);
     // An http source has no .torrent to fetch, whatever it knows; a torrent source the server's
     // setting excludes is never fetched either (http-only means no torrent traffic).
-    if (!source || isHttpSource(source) || knowsFiles(source) || !this.offers(source)) return;
+    if (!source || isHttpSource(source) || !this.offers(source)) return;
+    if (knowsFiles(source)) return source;
     await this.downloadSourceFileForSource(source as unknown as SourceProcessingResult);
     const updated = await this.contentSourceRepository.findById(sourceId);
     if (!updated?.file) throw new Error('Source metadata could not be resolved');
+    return updated;
   }
 
   public async processSourceStats(sourceId: number): Promise<Date> {
@@ -1178,7 +1241,10 @@ export class SourceService {
     // A torrent source the server's setting excludes is not scraped either.
     if (!source || isHttpSource(source) || !this.offers(source))
       return new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
-    const { broadcasters, watchers } = await this.magnetService.getStats(source.hash);
+    const { broadcasters, watchers } = await this.magnetService.getStats(
+      source.hash,
+      await trackerMagnet(source)
+    );
     const nextCheckTime = scheduleNextCheck(
       source.lastStatsCheck && source.nextStatsCheckAt
         ? source.nextStatsCheckAt.getTime() - source.lastStatsCheck.getTime()
@@ -1251,6 +1317,45 @@ export class SourceService {
    * Returns sources within timeout, but continues search in background if needed
    */
   public async getSourcesForMovieWithOnDemandSearch(
+    movie: Parameters<SourceService['lookUpMovieSources']>[0],
+    timeoutMs: number = 1200,
+    audioLanguage?: string,
+    accept?: (sources: ContentSource[]) => boolean
+  ): Promise<ContentSource[]> {
+    const journey = currentJourney();
+    if (!journey) return this.lookUpMovieSources(movie, timeoutMs, audioLanguage, accept);
+    const startedAt = Date.now();
+    const notes: Record<string, unknown> = {};
+    const span = journey.span('lookup', {
+      status: 'running',
+      data: { kind: 'movie', timeoutMs, ...(audioLanguage ? { audioLanguage } : {}) },
+    });
+    try {
+      const sources = await this.lookUpMovieSources(movie, timeoutMs, audioLanguage, accept, note =>
+        Object.assign(notes, note)
+      );
+      span.end({
+        status: 'complete',
+        reason: typeof notes.outcome === 'string' ? notes.outcome : 'unknown',
+        data: {
+          ...notes,
+          returned: sources.length,
+          waitedMs: Date.now() - startedAt,
+          searchStillRunning: this.pendingOnDemandSearches.has(movie.id),
+        },
+      });
+      return sources;
+    } catch (error) {
+      span.end({
+        status: 'failed',
+        reason: 'error',
+        data: { ...notes, error: error instanceof Error ? error.message : String(error) },
+      });
+      throw error;
+    }
+  }
+
+  private async lookUpMovieSources(
     movie: {
       id: number;
       mediaId: number;
@@ -1266,14 +1371,18 @@ export class SourceService {
      * Whether the sources found so far will do. Until they do, later batches are awaited within
      * the same timeout (a first batch of only AV1 releases is no use to a TV that can't decode it).
      */
-    accept?: (sources: ContentSource[]) => boolean
+    accept?: (sources: ContentSource[]) => boolean,
+    /** Told how the lookup went, for the journey being recorded. */
+    note: (details: Record<string, unknown>) => void = () => undefined
   ): Promise<ContentSource[]> {
     const readOfferedSources = async () => this.offeredTo(await this.getSourcesForMovie(movie.id));
     // First check if we already have sources. Ones the caller can't use still return at once,
     // unless a search for the movie is running that may yet find better.
     const existingSources = await readOfferedSources();
     let pending = this.pendingOnDemandSearches.get(movie.id);
+    note({ existing: existingSources.length });
     if (existingSources.length > 0 && (!accept || accept(existingSources) || !pending)) {
+      note({ outcome: 'existing' });
       return existingSources;
     }
 
@@ -1300,7 +1409,8 @@ export class SourceService {
         }
       });
       searches.set(languageKey, search);
-    }
+      note({ search: 'started' });
+    } else note({ search: 'joined' });
     const finished = search;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timedOut = new Promise<true>(resolve => {
@@ -1312,13 +1422,20 @@ export class SourceService {
         const batch = this.nextStoredBatch(movie.id);
         // The stream continues to drain after the caller's deadline; each batch remains usable.
         const sources = await readOfferedSources();
-        if (sources.length && (!accept || accept(sources))) return sources;
+        if (sources.length && (!accept || accept(sources))) {
+          note({ outcome: 'accepted' });
+          return sources;
+        }
+        let timeUp = false;
         const done = await Promise.race([
           batch.then(() => false),
           finished.then(() => true),
-          timedOut,
+          timedOut.then(() => (timeUp = true)),
         ]);
-        if (done) return await readOfferedSources();
+        if (done) {
+          note({ outcome: timeUp ? 'timed_out' : 'search_finished' });
+          return await readOfferedSources();
+        }
       }
     } finally {
       clearTimeout(timer);
@@ -1465,7 +1582,10 @@ export class SourceService {
     await Promise.all(
       sourcesToUpdate.map(async source => {
         try {
-          const { broadcasters, watchers } = await this.magnetService.getStats(source.hash);
+          const { broadcasters, watchers } = await this.magnetService.getStats(
+            source.hash,
+            await trackerMagnet(source)
+          );
           const nextCheckTime = scheduleNextCheck(
             source.lastStatsCheck && source.nextStatsCheckAt
               ? source.nextStatsCheckAt.getTime() - source.lastStatsCheck.getTime()
@@ -1513,7 +1633,9 @@ export class SourceService {
 
     try {
       let file = await this.sourcesClient.torrentFile(source.hash, source.url ?? undefined);
-      if (!file) {
+      // Asking the sources service a second time, through the resolver's one-at-a-time queue,
+      // only doubled a miss (and queued a viewer's choice behind background jobs).
+      if (!file && this.magnetService.resolvesBeyondSources()) {
         file = await this.magnetService.getSourceMetadataFile(source.magnetLink, source.hash);
       }
 
@@ -1551,4 +1673,17 @@ export class SourceService {
       );
     }
   }
+}
+
+/**
+ * The magnet naming a source's trackers. Saving its torrent file clears its magnet link, so its
+ * trackers then come from the file: a release announced only on its own tracker keeps its counts.
+ */
+async function trackerMagnet(source: {
+  hash: string;
+  magnetLink?: string | null;
+  file?: Uint8Array | null;
+}): Promise<string | undefined> {
+  if (source.magnetLink) return source.magnetLink;
+  return source.file ? magnetForTorrentFile(source.hash, source.file) : undefined;
 }

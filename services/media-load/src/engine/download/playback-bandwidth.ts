@@ -1,5 +1,3 @@
-import type { Torrent } from 'webtorrent';
-
 import { logger } from '../../lib/logger';
 import type { StorageService } from '../../storage/storage.service';
 import type { ClaimKind } from '../../storage/types';
@@ -9,6 +7,7 @@ import { torrentDownloadCap, torrentPriority } from '../torrent-priority';
 import type { ClaimSelection } from './claim-selection';
 import type { PlaybackState } from './playback-state';
 import type { TorrentAttacher } from './torrent-attacher';
+import type { Download } from './types';
 
 /**
  * Bandwidth goes to whoever is watching: each torrent's connection priority and download cap
@@ -20,7 +19,7 @@ export class PlaybackBandwidth {
   private readonly pausedForPlayback = new Set<number>();
   /** Connection priority and download cap last applied to each torrent. */
   private readonly appliedTorrentLimits = new WeakMap<
-    Torrent,
+    Download,
     { priority: number; downloadCap: number }
   >();
   private priorityRefresh: Promise<void> | null = null;
@@ -35,7 +34,7 @@ export class PlaybackBandwidth {
     private readonly playback: PlaybackState,
     private readonly selection: ClaimSelection,
     /** Sources tracked on a torrent; a torrent without any keeps the priority it was added with. */
-    private readonly sourcesOf: (torrent: Torrent) => ReadonlySet<number> | undefined
+    private readonly sourcesOf: (torrent: Download) => ReadonlySet<number> | undefined
   ) {}
 
   /** Forget that a source was paused for playback (it was removed or detached). */

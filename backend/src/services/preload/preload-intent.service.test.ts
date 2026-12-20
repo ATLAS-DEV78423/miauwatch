@@ -104,6 +104,56 @@ describe('PreloadIntentService', () => {
     }
   });
 
+  it('applies audio and device preferences and rechecks the same title when they change', async () => {
+    jest.useFakeTimers();
+    // Runs until aborted, as a real preparation does
+    const prepare = jest.fn(
+      (
+        _playable: unknown,
+        options: { signal: AbortSignal; preferences: { audioLanguage?: string } }
+      ) =>
+        new Promise((_, reject) =>
+          options.signal.addEventListener('abort', () => reject(options.signal.reason))
+        )
+    );
+    const service = new PreloadIntentService(
+      { prepare } as never,
+      undefined,
+      undefined,
+      undefined,
+      () => true
+    );
+    const update = (sequence: number, audioLanguage: string) =>
+      service.update('user', 'session', 'client', {
+        ...intent(sequence),
+        preferences: {
+          audioLanguage,
+          audioLanguages: [audioLanguage, 'en'],
+          allowHevc: false,
+          maxBitrateKbps: 8000,
+        },
+      });
+    try {
+      update(1, 'it');
+      await jest.advanceTimersByTimeAsync(0);
+      expect(prepare.mock.calls[0][1].preferences).toMatchObject({
+        audioLanguage: 'it',
+        audioLanguages: ['it', 'en'],
+        allowHevc: true,
+        decodesHevc: false,
+        maxBitrateKbps: 8000,
+      });
+      update(2, 'it');
+      update(3, 'fr');
+      await jest.advanceTimersByTimeAsync(0);
+      expect(prepare).toHaveBeenCalledTimes(2);
+      expect(prepare.mock.calls[0][1].signal.aborted).toBe(true);
+      expect(prepare.mock.calls[1][1].preferences.audioLanguage).toBe('fr');
+    } finally {
+      service.close();
+    }
+  });
+
   it('starts on details immediately and keeps the in-flight warmup through Watch', async () => {
     jest.useFakeTimers();
     const prepare = jest.fn().mockReturnValue(new Promise(() => {}));

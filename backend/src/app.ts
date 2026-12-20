@@ -17,6 +17,12 @@ import { ServiceScheduleCoordinator } from '@services/background-job/service-sch
 import { CacheService } from '@services/cache/cache.service';
 import { CatalogClientService } from '@services/catalog/catalog-client.service';
 import { ConfigurationService } from '@services/configuration/configuration.service';
+import { DiagnosticsChartsService } from '@services/diagnostics/diagnostics-charts.service';
+import {
+  SOURCE_JOURNEY_RETENTION_DAYS,
+  SourceJourneyRecorder,
+} from '@services/diagnostics/source-journey.recorder';
+import { SourceJourneyService } from '@services/diagnostics/source-journey.service';
 import { ListClientService } from '@services/list/list-client.service';
 import { EpisodeNumberingService } from '@services/media/episode-numbering.service';
 import { HomeTasteService } from '@services/media/home-taste.service';
@@ -103,8 +109,16 @@ try {
   const sourcesClientService = new SourcesClientService(configurationService);
   await sourcesClientService.initialize();
   const mediaLoadClient = new MediaLoadClientService(configurationService);
-  // Http sources are fetched from links only the sources service can open, and they expire.
-  mediaLoadClient.setLinkResolver(source => sourcesClientService.resolveHttp(source.url ?? ''));
+  // Http sources are fetched from links only the sources service can open, and they expire: a
+  // link handed over before was lost or refused, so its provider is asked for a fresh one (the
+  // stored link when it can't be renewed, as before).
+  mediaLoadClient.setLinkResolver((source, renew) =>
+    renew
+      ? sourcesClientService
+          .renewHttp(source.url ?? '')
+          .catch(() => sourcesClientService.resolveHttp(source.url ?? ''))
+      : sourcesClientService.resolveHttp(source.url ?? '')
+  );
   await mediaLoadClient.initialize();
 
   // Initialize DB
@@ -206,10 +220,18 @@ try {
     targets: playbackTargetService,
     sourceHealth: sourceHealthService,
   });
+  /** Whether source journeys are recorded: read at each journey's start, so it applies at once. */
+  const collectDiagnostics = () => configurationService.get('COLLECT_DIAGNOSTICS') === true;
+  const sourceJourneys = new SourceJourneyRecorder(
+    db.getSourceJourneyRepository(),
+    collectDiagnostics
+  );
   const preloadIntentService = new PreloadIntentService(
     playablePreparationService,
     sourceWarmupController,
-    db.getProgressRepository()
+    db.getProgressRepository(),
+    sourceJourneys,
+    () => audioPlaybackService.canConvertHevc()
   );
   const clamAvHost = configurationService.getOrThrow('CLAMAV_HOST');
   if (!clamAvHost)
@@ -257,6 +279,7 @@ try {
     new HomeTasteService(progressService, mediaRatingRepository, catalogClient)
   );
   const playbackSessionService = new PlaybackSessionService({
+    journeys: sourceJourneys,
     db,
     preparation: playablePreparationService,
     config: configurationService,
@@ -276,9 +299,11 @@ try {
   const audioSourcesService = new AudioSourcesService(
     mediaService,
     sourceService,
-    db.getMediaProbeRepository()
+    db.getMediaProbeRepository(),
+    () => audioPlaybackService.canConvertHevc()
   );
   const nextEpisodePrefetchService = new NextEpisodePrefetchService({
+    journeys: sourceJourneys,
     sessions: playbackSessionService,
     preparation: playablePreparationService,
     downloads: mediaLoadClient,
@@ -385,8 +410,15 @@ try {
       progressService,
       playbackTargets: playbackTargetService,
       watchOnceCleanup,
+      journeys: sourceJourneys,
       securityCleanup: createSecurityCleanup({
         'audit logs': () => auditLogService.cleanupOldLogs(),
+        'source journeys': () =>
+          db
+            .getSourceJourneyRepository()
+            .deleteStartedBefore(
+              new Date(Date.now() - SOURCE_JOURNEY_RETENTION_DAYS * 24 * 60 * 60 * 1000)
+            ),
         'QR login requests': () => qrLoginService.cleanup(),
         'expired refresh tokens': () => db.getRefreshTokenRepository().deleteExpired(),
       }),
@@ -441,6 +473,7 @@ try {
       // After the drain: open streams read through it.
       mediaLoadClient.stop();
       await auditLogService.close();
+      await sourceJourneys.close();
       await db.close();
       process.exit(0);
     })();
@@ -460,6 +493,15 @@ try {
     }),
     authService,
     auditLogService,
+    sourceJourneyService: new SourceJourneyService(
+      db.getSourceJourneyRepository(),
+      db.getUserRepository(),
+      collectDiagnostics
+    ),
+    diagnosticsChartsService: new DiagnosticsChartsService({
+      mediaLoadClient,
+      sourcesClient: sourcesClientService,
+    }),
     catalogClient,
     configurationService,
     mediaService,

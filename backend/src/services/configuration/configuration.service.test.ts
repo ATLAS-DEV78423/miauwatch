@@ -1454,4 +1454,57 @@ describe('sources service configuration extraction', () => {
       MEDIA_LOAD_DISABLE_VPN_CHECK: 'true',
     });
   });
+
+  it('tells change listeners when updateConfigs saves a new SOURCE_ALLOWED_TRANSPORTS', async () => {
+    const configuration = setupTest();
+    jest
+      .spyOn((configuration as unknown as { store: ConfigurationStore }).store, 'save')
+      .mockResolvedValue(undefined);
+    const listener = jest.fn();
+    configuration.subscribeChanges(listener);
+
+    await configuration.updateConfigs([{ key: 'SOURCE_ALLOWED_TRANSPORTS', value: 'http-only' }]);
+
+    // The schedule coordinator reconciles on it: torrent-traffic schedules come and go.
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it('tells change listeners about saved values when the update then fails', async () => {
+    const configuration = setupTest();
+    jest
+      .spyOn((configuration as unknown as { store: ConfigurationStore }).store, 'save')
+      .mockResolvedValue(undefined);
+    const listener = jest.fn();
+    configuration.subscribeChanges(listener);
+
+    // A later entry is invalid: the first one stays saved.
+    const result = await configuration.updateConfigs([
+      { key: 'SOURCE_ALLOWED_TRANSPORTS', value: 'http-only' },
+      { key: 'SOURCE_STATS_INTERVAL', value: 'not a number' },
+    ]);
+    expect(result).toMatchObject({ success: false, invalidKeys: ['SOURCE_STATS_INTERVAL'] });
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    // A service fails to reload: its error is kept, and the saved value is still heard of.
+    configuration.registerService('SOURCE', {
+      testable: false,
+      getStatus: () => ({ status: 'ready' }),
+      reload: jest.fn().mockRejectedValue(new Error('reload failed')),
+    });
+    await expect(
+      configuration.updateConfigs([{ key: 'SOURCE_ALLOWED_TRANSPORTS', value: 'torrent-only' }])
+    ).rejects.toThrow('reload failed');
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    // Nothing changed: nothing to hear.
+    configuration.registerService('SOURCE', {
+      testable: false,
+      getStatus: () => ({ status: 'ready' }),
+      reload: jest.fn().mockResolvedValue(undefined),
+    });
+    await configuration.updateConfigs([
+      { key: 'SOURCE_ALLOWED_TRANSPORTS', value: 'torrent-only' },
+    ]);
+    expect(listener).toHaveBeenCalledTimes(2);
+  });
 });

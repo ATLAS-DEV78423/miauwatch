@@ -18,6 +18,9 @@ export const preferences = {
   'preferences.watchOnce': 'Watch-once downloads',
   'preferences.watchOnceDescription':
     'Download the whole file before playing and delete it when playback finishes.',
+  'preferences.sourceStats': 'Live source details',
+  'preferences.sourceStatsDescription':
+    "While a video plays, show its source's seeders, leechers and download and upload speeds above the seek bar.",
   'preferences.audio': 'Audio',
   'preferences.subtitles': 'Subtitles',
   'preferences.moviesAndShows': 'Movies and TV shows',

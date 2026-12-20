@@ -33,16 +33,38 @@ const MAX_FILE_REF = 15000;
 /**
  * Seal an http link within the guard cap, measured on the actual sealed string: trailing
  * subtitle tracks drop last-first (earlier tracks survive; skip always kept, never the media
- * link dropped), then — only with no subtitles left — the longest-valued header at a time.
+ * link dropped), then the renewal context, then — only with no subtitles left — the
+ * longest-valued header at a time.
  * Ingestion budgets bound the normal path; this enforces the invariant at the seal site
  * regardless. Loop bounds: ≤ tracks + headers re-seals.
  * Mirrors are never dropped here: with no headers or subtitles left, the media term at its
  * ingestion-bounded worst (href escaped ≤16,384 + mirrors escaped ≤4,000 + provider ≤318 +
  * JSON structure) seals to ~27.8k, under the guard cap (measured 27,634).
  */
-function sealHttpRef(providerId: string, link: HttpLink, seal: (value: string) => string): string {
+/**
+ * What renewing an expired link needs: the provider query that found it and the file it named,
+ * so `renewHttp` can ask that provider again and pick the same file out of its fresh answer.
+ */
+export interface HttpRenewal {
+  query: ProviderQuery;
+  file: string;
+  size: number;
+}
+
+function sealHttpRef(
+  providerId: string,
+  link: HttpLink,
+  seal: (value: string) => string,
+  renew?: HttpRenewal
+): string {
   const headers = { ...link.headers };
-  let payload: Record<string, unknown> = { kind: 'http', provider: providerId, ...link, headers };
+  let payload: Record<string, unknown> = {
+    kind: 'http',
+    provider: providerId,
+    ...link,
+    headers,
+    ...(renew ? { renew } : {}),
+  };
   let sealed = seal(JSON.stringify(payload));
   while (sealed.length > MAX_HTTP_REF) {
     const current = payload.subtitles as unknown[] | undefined;
@@ -53,6 +75,12 @@ function sealHttpRef(providerId: string, link: HttpLink, seal: (value: string) =
       const { subtitles: _dropped, ...withoutSubtitles } = payload;
       payload = withoutSubtitles;
     }
+    sealed = seal(JSON.stringify(payload));
+  }
+  // Then the renewal context: without it an expired link is only found again by a new search.
+  if (sealed.length > MAX_HTTP_REF && payload.renew) {
+    const { renew: _dropped, ...withoutRenew } = payload;
+    payload = withoutRenew;
     sealed = seal(JSON.stringify(payload));
   }
   while (sealed.length > MAX_HTTP_REF && Object.keys(headers).length) {
@@ -105,6 +133,14 @@ export function toCandidate(
     size: raw.size ?? 0,
     files: raw.files?.map(name => ({ name, size: 0 })) ?? [],
   });
+  // A release named without its quality or codec ("Better Call Saul S01E01", as addons name
+  // direct links) takes them from its one file's name ("…S01E01.360p.ITA.ts").
+  const file =
+    raw.files?.length === 1 && (!extracted.quality || !extracted.videoCodec.length)
+      ? extractSourceMetadata({ name: raw.files[0]!, size: 0, files: [] })
+      : null;
+  const quality = extracted.quality ?? file?.quality ?? null;
+  const videoCodec = extracted.videoCodec[0] ?? file?.videoCodec[0] ?? null;
   const episodeMatch = raw.title.match(/s(\d{1,2})[ ._-]*e(\d{1,3})/i),
     seasonMatch = raw.title.match(/(?:\bs|season[ ._-]*)(\d{1,2})\b/i);
   const parsedSeason = episodeMatch?.[1] ?? seasonMatch?.[1];
@@ -258,7 +294,11 @@ export function toCandidate(
           transport: 'http' as const,
           filename,
           // `kind` keeps it apart from a torrent's sealed `fileRef`, which `resolveHttp` refuses.
-          httpRef: sealHttpRef(provider.id, raw.link, seal),
+          httpRef: sealHttpRef(provider.id, raw.link, seal, {
+            query,
+            file: filename!,
+            size: Math.max(0, Number(raw.size) || 0),
+          }),
         }
       : {}),
     releaseName: raw.title,
@@ -276,8 +316,8 @@ export function toCandidate(
         : query.anidbEid || raw.anidbFid || (raw.imdbid && raw.imdbid === request.media.imdbId)
           ? 'high'
           : 'medium',
-    quality: extracted.quality ?? null,
-    videoCodec: extracted.videoCodec[0] ?? null,
+    quality,
+    videoCodec,
     audioCodec: extracted.audioCodec,
     language: extracted.language,
     source: extracted.source ?? null,

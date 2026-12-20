@@ -79,7 +79,7 @@ const setupTest = async () => {
     JSON.stringify({ type: 'authenticate', session: 'session', clientId: 'client' })
   );
   await Promise.resolve();
-  const focus = (subtitleLanguage?: unknown) =>
+  const focus = (subtitleLanguage?: unknown, preferences?: unknown) =>
     socket.emit(
       'message',
       JSON.stringify({
@@ -89,6 +89,7 @@ const setupTest = async () => {
         view: 'details',
         media: { kind: 'movie', mediaId: 123 },
         subtitleLanguage,
+        preferences,
       })
     );
   return { gateway, preload, socket, focus };
@@ -98,12 +99,13 @@ describe('RealtimeGateway subtitle warm-up language', () => {
   it('forwards the selected language through focus and subsequent interest heartbeats', async () => {
     const { gateway, preload, socket, focus } = await setupTest();
     try {
-      focus('it');
+      const preferences = { audioLanguage: 'it', allowHevc: true };
+      focus('it', preferences);
       expect(preload.update).toHaveBeenLastCalledWith(
         'user',
         'session',
         'client',
-        expect.objectContaining({ subtitleLanguage: 'it' })
+        expect.objectContaining({ subtitleLanguage: 'it', preferences })
       );
       socket.emit(
         'message',
@@ -113,8 +115,24 @@ describe('RealtimeGateway subtitle warm-up language', () => {
         'user',
         'session',
         'client',
-        expect.objectContaining({ subtitleLanguage: 'it', sequence: 2 })
+        expect.objectContaining({ subtitleLanguage: 'it', preferences, sequence: 2 })
       );
+    } finally {
+      gateway.close();
+    }
+  });
+
+  it('keeps the focus when it carries preferences this server cannot read, without them', async () => {
+    const { gateway, preload, focus } = await setupTest();
+    try {
+      focus('it', { audioLanguage: 'it', allowHevc: true, laterSetting: 1 });
+      expect(preload.update).toHaveBeenLastCalledWith(
+        'user',
+        'session',
+        'client',
+        expect.objectContaining({ subtitleLanguage: 'it' })
+      );
+      expect(preload.update.mock.calls.at(-1)?.[3]).not.toHaveProperty('preferences');
     } finally {
       gateway.close();
     }

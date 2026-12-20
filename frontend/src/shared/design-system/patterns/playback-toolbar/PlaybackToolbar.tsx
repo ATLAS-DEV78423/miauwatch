@@ -18,6 +18,11 @@ export interface PlaybackToolbarProps {
   /** A SeekControl. */
   seek: ReactNode;
   /**
+   * Small, read-only details about what plays (the source's peers and speeds), on their own line
+   * at the end, above the seek bar: they take nothing from the controls row's width.
+   */
+  status?: ReactNode;
+  /**
    * The play/pause button, at the start of the seek row. The seek bar isn't a stop for the remote,
    * so the player makes Left/Right on this button seek.
    */
@@ -46,6 +51,7 @@ export function PlaybackToolbar({
   subtitle,
   busyLabel,
   seek,
+  status,
   primary,
   start,
   end,
@@ -82,6 +88,7 @@ export function PlaybackToolbar({
             )}
           </div>
         )}
+        {status && <div className={styles.status}>{status}</div>}
         <FocusGroup id={navId} layout="vertical">
           <div className={styles.seekRow}>
             {primary && (

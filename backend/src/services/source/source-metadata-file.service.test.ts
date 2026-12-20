@@ -43,6 +43,17 @@ describe('SourceMetadataFileService', () => {
     expect(download.getSourceMetadataFile).not.toHaveBeenCalled();
   });
 
+  it('only resolves beyond the sources service with WebTorrent on', () => {
+    expect(setupTest().service.resolvesBeyondSources()).toBe(false);
+    const withPeers = new SourceMetadataFileService(
+      {} as MediaLoadClientService,
+      new StatsService(),
+      { getOrThrow: jest.fn() } as unknown as ConfigService,
+      { webTorrentMetadata: true }
+    );
+    expect(withPeers.resolvesBeyondSources()).toBe(true);
+  });
+
   it('gets swarm stats from the media-load service', async () => {
     const swarmStats = jest.fn().mockResolvedValue({ broadcasters: 5, watchers: 1 });
     const service = new SourceMetadataFileService(
@@ -51,7 +62,11 @@ describe('SourceMetadataFileService', () => {
       { getOrThrow: jest.fn() } as unknown as ConfigService
     );
     await expect(service.getStats(hash)).resolves.toEqual({ broadcasters: 5, watchers: 1 });
-    expect(swarmStats).toHaveBeenCalledWith(hash);
+    expect(swarmStats).toHaveBeenCalledWith(hash, []);
+    // The magnet's own trackers go along
+    const tracker = 'udp://tracker.example:6969/announce';
+    await service.getStats(hash, `magnet:?xt=urn:btih:${hash}&tr=${encodeURIComponent(tracker)}`);
+    expect(swarmStats).toHaveBeenLastCalledWith(hash, [tracker]);
   });
 
   it('rejects metadata with a different info hash', async () => {

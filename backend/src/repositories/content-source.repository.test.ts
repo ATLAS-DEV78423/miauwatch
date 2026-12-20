@@ -11,6 +11,7 @@ import { MovieSource } from '@entities/movie-source.entity';
 import { Season } from '@entities/season.entity';
 import { TVShow } from '@entities/tvshow.entity';
 import { type ContentSourceInput, flatFileQuota } from '@repositories/content-source.repository';
+import { calculateStreamingScore } from '@utils/streaming-score.util';
 
 const UPPERCASE_HASH = 'ABCDEF1234567890ABCDEF1234567890ABCDEF12';
 
@@ -209,6 +210,29 @@ describe('ContentSourceRepository', () => {
 
     expect(queued.map(source => source.id)).toEqual([torrent.id]);
     expect(http.transport).toBe('http');
+  });
+
+  it('rescores a direct link stored as an unseeded source', async () => {
+    const { database, repository, factory } = await setupTest();
+    const movie = await factory.createTestMovie();
+    const [http] = await repository.upsertForMovie(movie.id, [
+      sourceInput({
+        hash: '0000000000000000000000000000000000000003',
+        magnetLink: '',
+        transport: 'http',
+        filename: 'a.mp4',
+        url: 'sealed',
+        quality: Quality.FHD,
+      }),
+    ]);
+    // As stored before direct links counted as available
+    await database.getRepository(ContentSource).update(http.id, { streamingScore: 30 });
+
+    expect(await repository.rescoreUnseededSources()).toBe(1);
+
+    const stored = await database.getRepository(ContentSource).findOneByOrFail({ id: http.id });
+    expect(stored.streamingScore).toBe(calculateStreamingScore(stored));
+    expect(stored.streamingScore).toBeGreaterThan(1000);
   });
 
   it('shares one source between a movie and an episode', async () => {

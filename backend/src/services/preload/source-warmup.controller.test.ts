@@ -254,6 +254,26 @@ describe('SourceWarmupController', () => {
     }
   });
 
+  it('does not let a caller that gave up pause the same slot another caller warmed since', async () => {
+    const { controller, driver } = setupTest();
+    try {
+      const aborted = await controller.warm(source(1), 'm:1', 'm:1');
+      // The replacement reuses the slot: same source, file, lease and generation
+      const replacement = await controller.warm(source(1), 'm:1', 'm:1');
+      expect(replacement.generation).toBe(aborted.generation);
+
+      await expect(controller.pause('m:1', aborted.generation, aborted.claim)).resolves.toBe(false);
+      expect(controller.getState()).toMatchObject({ sourceId: 1, state: 'warming' });
+      expect(driver.pauseSource).not.toHaveBeenCalled();
+      // Its own claim still pauses it
+      await expect(
+        controller.pause('m:1', replacement.generation, replacement.claim)
+      ).resolves.toBe(true);
+    } finally {
+      controller.close();
+    }
+  });
+
   it('treats another file of the same source as a different warmup', async () => {
     const { controller, driver } = setupTest();
     await controller.warm(source(1, 'Show.S01E01.mkv'), 'lease', 'e:1:1:1');

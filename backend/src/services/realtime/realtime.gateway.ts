@@ -13,6 +13,7 @@ import type {
   PreloadIntentRequest,
   ReachableIntent,
 } from '@mytypes/playable.types';
+import { preloadPreferencesSchema } from '@mytypes/playable.types';
 import type { PreloadPreparationSnapshot } from '@mytypes/preload.types';
 import type { ProgressRequest } from '@mytypes/progress.types';
 import type { AuthService } from '@services/auth/auth.service';
@@ -78,6 +79,7 @@ type Coordinate = [number, number];
 
 type FocusMessage = {
   type: 'focus';
+  preferences?: unknown;
   subtitleLanguage?: string;
   clientSequence: number;
   navigationRevision: number;
@@ -132,6 +134,7 @@ interface ClientState {
   sessionId: string;
   clientId: string;
   focused: MediaIntentRef | null;
+  preferences?: PreloadIntentRequest['preferences'];
   subtitleLanguage?: string;
   view: PreloadIntentRequest['view'];
   map: MapMessage | null;
@@ -414,6 +417,8 @@ export class RealtimeGateway {
         if (!this.isFocus(message)) return this.invalid(state, 'Invalid focus');
         if (message.clientSequence <= state.sequence) return;
         state.focused = message.media;
+        // Preferences this server can't read (a client newer than it) drop, not the focus
+        state.preferences = preloadPreferencesSchema.safeParse(message.preferences).data;
         state.subtitleLanguage = message.subtitleLanguage;
         state.view = message.view;
         state.sequence = Math.max(state.sequence, message.clientSequence);
@@ -553,6 +558,7 @@ export class RealtimeGateway {
       sequence,
       view: state.view,
       focused: state.focused,
+      ...(state.preferences ? { preferences: state.preferences } : {}),
       ...(state.subtitleLanguage ? { subtitleLanguage: state.subtitleLanguage } : {}),
       reachable: this.reachable(state.map),
     });
@@ -610,6 +616,7 @@ export class RealtimeGateway {
       type: 'playback-pieces',
       playbackId: update.playbackId,
       ranges: update.ranges,
+      ...(update.transfer ? { transfer: update.transfer } : {}),
     });
   }
 

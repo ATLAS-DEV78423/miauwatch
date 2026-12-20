@@ -6,6 +6,7 @@ import type { FC, ReactNode } from 'react';
 
 import * as styles from './settingsMenu.css';
 
+import DiagnosticsIcon from '~icons/mdi/chart-timeline-variant';
 import ConfigurationIcon from '~icons/mdi/cog-outline';
 import StorageIcon from '~icons/mdi/harddisk';
 import SourcesIcon from '~icons/mdi/layers-outline';
@@ -17,7 +18,7 @@ export const SETTINGS_PANEL_ATTRIBUTE = 'data-settings-panel';
 /** The rail item the panel lines up with. */
 export const SETTINGS_RAIL_ITEM_ATTRIBUTE = 'data-rail-settings';
 
-export type SettingsArea = 'configuration' | 'storage' | 'sources' | 'server';
+export type SettingsArea = 'configuration' | 'storage' | 'sources' | 'diagnostics' | 'server';
 
 /** Navigation ids of the panel's scope and areas. */
 const SETTINGS_MENU_NAV = {
@@ -29,6 +30,7 @@ const ICONS: Record<SettingsArea, ReactNode> = {
   configuration: <ConfigurationIcon />,
   storage: <StorageIcon />,
   sources: <SourcesIcon />,
+  diagnostics: <DiagnosticsIcon />,
   server: <ServerIcon />,
 };
 

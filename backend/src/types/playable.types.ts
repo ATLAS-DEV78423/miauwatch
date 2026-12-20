@@ -43,9 +43,27 @@ export const reachableIntentSchema = z
   })
   .strict();
 
+/** Selection preferences shared by focus and Watch. Delivery capabilities stay on Watch. */
+export const preloadPreferencesSchema = z
+  .object({
+    /** The chosen title language ranks ahead of the device languages. */
+    audioLanguage: z.string().min(1).max(35).optional(),
+    audioLanguages: z.array(z.string().min(1).max(35)).max(20).optional(),
+    allowHevc: z.boolean(),
+    /** Unset allows any video codec, subject to allowHevc. */
+    supportedVideoCodecs: z
+      .array(z.string().regex(/^[a-z0-9_]{1,32}$/))
+      .max(64)
+      .optional(),
+    /** Highest average bitrate the client can sustain. */
+    maxBitrateKbps: z.number().int().min(500).max(1_000_000).optional(),
+  })
+  .strict();
+
 export const preloadIntentRequestSchema = z
   .object({
     sequence: z.number().int().nonnegative().safe(),
+    preferences: preloadPreferencesSchema.optional(),
     subtitleLanguage: z
       .string()
       .regex(/^[a-z]{2,3}$/i)

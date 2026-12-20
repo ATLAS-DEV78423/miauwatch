@@ -15,6 +15,11 @@ export type WarmState =
 
 export interface WarmSlot {
   generation: number;
+  /**
+   * Which `warm` call this answer went to. A reused slot keeps its generation, so a caller giving
+   * up pauses with its claim: once another caller warmed the slot since, the pause is ignored.
+   */
+  claim?: number;
   leaseKey: string;
   playableKey: string;
   sourceId: number;
@@ -69,6 +74,8 @@ export class SourceWarmupController {
   private slot: WarmSlot | null = null;
   private preparationAbort: AbortController | null = null;
   private generation = 0;
+  /** The latest `warm` call's claim; see `WarmSlot.claim`. */
+  private claim = 0;
   private transition: Promise<void> = Promise.resolve();
   private readinessTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly changeListeners = new Set<(slot: WarmSlot | null) => void>();
@@ -114,7 +121,9 @@ export class SourceWarmupController {
     } = {}
   ): Promise<WarmSlot> {
     const { source, filePath } = target;
-    return this.withTransition(async () => {
+    let claim = 0;
+    const slot = await this.withTransition(async (): Promise<WarmSlot> => {
+      claim = ++this.claim;
       if (this.driver.hasActivePlayback()) {
         if (this.slot) {
           if (
@@ -230,14 +239,24 @@ export class SourceWarmupController {
         throw error;
       }
     });
+    return { ...slot, claim };
   }
 
-  async pause(leaseKey: string, expectedGeneration?: number): Promise<boolean> {
+  /**
+   * Pause the slot `leaseKey` warms. With `expectedGeneration` only that slot; with
+   * `expectedClaim` only while no other `warm` call has claimed it since.
+   */
+  async pause(
+    leaseKey: string,
+    expectedGeneration?: number,
+    expectedClaim?: number
+  ): Promise<boolean> {
     return this.withTransition(async () => {
       if (!this.slot || this.slot.leaseKey !== leaseKey) return false;
       if (expectedGeneration !== undefined && this.slot.generation !== expectedGeneration) {
         return false;
       }
+      if (expectedClaim !== undefined && this.claim !== expectedClaim) return false;
       const paused = this.driver.isPlaybackActive(this.slot.sourceId)
         ? false
         : await this.driver.pauseSource(this.slot.sourceId);

@@ -35,6 +35,8 @@ function host(
     slowProbe?: number;
     size?: number;
     redirectTo?: string;
+    /** After the probe, range requests are answered with the whole file of this size (200). */
+    wholeFileOf?: number;
   } = {}
 ) {
   const seen: Seen[] = [];
@@ -57,6 +59,10 @@ function host(
           }),
           { status: 206, headers: { 'content-range': `bytes 0-15/${FILE.length}` } }
         );
+      if (options.wholeFileOf && request.headers.get('range') !== 'bytes=0-0') {
+        const whole = FILE.slice(0, options.wholeFileOf);
+        return new Response(whole, { headers: { 'content-length': String(whole.length) } });
+      }
       const body = options.size ? FILE.slice(0, options.size) : FILE;
       const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers.get('range') ?? '');
       if (!range || options.ranges === false)
@@ -306,6 +312,148 @@ describe('HttpTorrent', () => {
     stall = false;
     await done;
     expect(download.progress).toBe(1);
+  });
+
+  it('keeps a run alive while the store is slow to write, however long', async () => {
+    const server = host();
+    stops.push(server.stop);
+    const { download } = torrent(
+      { url: `${server.url}/file`, headers: {} },
+      {
+        stallMs: 50,
+        openStore: (pieceLength, length) => {
+          const store = new EncryptedChunkStore(pieceLength, {
+            path: dir,
+            files: [{ path: 'Episode 01.mp4', length, offset: 0 }],
+            length,
+            encryptionKey: 'test-key',
+            encryptionVersion: 2,
+            filenameSalt: 'a'.repeat(64),
+            contentSalt: 'b'.repeat(64),
+          });
+          const put = store.put.bind(store);
+          store.put = ((index, data, callback) =>
+            setTimeout(() => put(index, data, callback), 100)) as typeof store.put;
+          return store;
+        },
+      }
+    );
+    await download.attach();
+    const done = until(download, 'done');
+    download.files[0]!.select();
+    await done;
+    // One run for the whole file: the slow writes were not taken for a stalled host.
+    expect(server.seen.map(request => request.range)).toEqual([
+      'bytes=0-0',
+      `bytes=0-${FILE.length - 1}`,
+    ]);
+  });
+
+  it('stops scheduling once a run fails before its first wait', async () => {
+    let link: HttpLink | undefined = {
+      url: 'https://cdn.invalid/list.m3u8',
+      headers: {},
+      format: 'hls',
+    };
+    let reads = 0;
+    const hls = {
+      layout: async () => ({ length: FILE.length, segments: [], subtitles: [] }),
+      read: () => {
+        reads++;
+        return (async function* () {})();
+      },
+    };
+    const { download } = torrent(link, {
+      link: () => link,
+      hls: hls as unknown as HttpTorrentOptions['hls'],
+    });
+    await download.attach();
+    link = undefined;
+    const closed = new Promise(resolve => download.once('close', resolve));
+    download.files[0]!.select();
+    await closed;
+    expect(download.destroyed).toBe(true);
+    expect(reads).toBe(0);
+  });
+
+  it('refuses a whole-file answer of another size without storing it', async () => {
+    const server = host({ wholeFileOf: FILE.length - 1 });
+    stops.push(server.stop);
+    const { download } = torrent({ url: `${server.url}/file`, headers: {} });
+    await download.attach();
+    const failed = until(download, 'error');
+    download.files[0]!.select();
+    expect(((await failed) as ErrorWithStatus).status).toBe('source_changed');
+    expect(download.bitfield.get(0)).toBe(false);
+  });
+
+  it('fetches a reclaimed piece again', async () => {
+    const server = host();
+    stops.push(server.stop);
+    const { download, store } = torrent({ url: `${server.url}/file`, headers: {} });
+    await download.attach();
+    const done = until(download, 'done');
+    download.files[0]!.select();
+    await done;
+    const requests = server.seen.length;
+
+    download._markUnverified(1);
+    expect(download.done).toBe(false);
+    expect(download.bitfield.get(1)).toBe(false);
+    const refetched = until(download, 'done');
+    download.select(1, 1);
+    await refetched;
+
+    expect(server.seen.length).toBe(requests + 1);
+    expect(server.seen.at(-1)!.range).toBe(
+      `bytes=${HTTP_PIECE_LENGTH}-${2 * HTTP_PIECE_LENGTH - 1}`
+    );
+    expect(
+      Buffer.compare(
+        await readPiece(store.value!, 1),
+        Buffer.from(FILE.subarray(HTTP_PIECE_LENGTH, 2 * HTTP_PIECE_LENGTH))
+      )
+    ).toBe(0);
+  });
+
+  it('reports a deadline hit while resolving the host as a timeout', async () => {
+    const { download } = torrent(
+      { url: 'https://cdn.invalid/file', headers: {} },
+      { allowInternal: false, resolve: () => new Promise(() => undefined) }
+    );
+    const error = await download.attach(AbortSignal.timeout(30)).catch(error => error);
+    // The attacher turns this into `add_torrent_timeout`, as for a torrent.
+    expect(error).toBeInstanceOf(DOMException);
+    expect(error.name).toBe('TimeoutError');
+  });
+
+  it('reports the refused link, not a newer one sent while its run was out', async () => {
+    let refuse = false;
+    const server = host({ refuse: () => refuse });
+    stops.push(server.stop);
+    const old: HttpLink = { url: `${server.url}/old`, headers: {} };
+    const fresh: HttpLink = { url: `${server.url}/fresh`, headers: {} };
+    let current: HttpLink | undefined = old;
+    const refusedLinks: HttpLink[] = [];
+    const { download } = torrent(old, {
+      link: () => current,
+      // As the attacher does: forget the link only if it is still the one refused.
+      onLinkRefused: refused => {
+        refusedLinks.push(refused);
+        if (current === refused) current = undefined;
+      },
+    });
+    await download.attach();
+    refuse = true;
+    const failed = until(download, 'error');
+    download.files[0]!.select();
+    // The run has taken the old link; the host sends a new one before the refusal comes back.
+    await Promise.resolve();
+    await Promise.resolve();
+    current = fresh;
+    await failed;
+    expect(refusedLinks).toEqual([old]);
+    expect(current).toBe(fresh);
   });
 });
 
@@ -616,10 +764,18 @@ describe('HttpTorrent HLS range dispatch', () => {
     let failedOnce = false;
     const reader = {
       layout: async () => layout,
-      // fetchRun must dispatch every span through readSegments; the old whole-layout
-      // read (video segments only) is refused so a regression fails fast and visibly.
-      read: async function* (): AsyncGenerator<Uint8Array> {
-        throw new LinkRefusedError('whole-layout read is not used for dispatch');
+      forget: () => {},
+      // The video span goes through `read` (which interleaves audio renditions when the layout
+      // has them; this one has none, so it reads the video's segments) and each sidecar span
+      // through `readSegments`. A video read past the video's end fails fast and visibly.
+      read: (
+        whole: HlsLayout,
+        link: HttpLink,
+        start: number,
+        end: number
+      ): AsyncGenerator<Uint8Array> => {
+        if (end >= whole.length) throw new LinkRefusedError('video read past the video');
+        return reader.readSegments(whole.segments, link, start, end);
       },
       readSegments: async function* (
         segments: HlsSegment[],

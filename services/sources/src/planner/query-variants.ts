@@ -143,7 +143,14 @@ export function variantsFor(
     );
     return titles.slice(0, limit).flatMap(title => [...wordSets].map(words => `${title} ${words}`));
   };
-  if (request.language) {
+  // A provider serving only that language (an Italian addon for Italian) is searched as for the
+  // title itself, ids included: everything it has is in the language, and the title's own search
+  // may have run before it was added.
+  const servesLanguage =
+    !!request.language &&
+    !!provider.targetLanguages?.length &&
+    provider.targetLanguages.every(language => language === request.language);
+  if (request.language && !servesLanguage) {
     // Ids find the title's releases whatever their language, which its own search already did
     if (caps.includes('q')) {
       result.push(...languageVariants(kind, request, request.language));

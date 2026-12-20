@@ -72,14 +72,28 @@ function sanitizeWebVtt(input: string): string {
   return `WEBVTT\n\n${validCues.map(block => sanitizeCueText(block)).join('\n\n')}\n`;
 }
 
+/** WebVTT spans whose classes and annotations (a voice's name, a language) carry no styling we keep. */
+const annotatedTags = new Set(['c', 'v', 'lang']);
+
 function sanitizeCueText(text: string): string {
-  return text
-    .replace(/&(?!amp;|lt;|gt;|nbsp;|lrm;|rlm;)/gi, '&amp;')
-    .replace(/<([^>]+)>/g, (match, content: string) => {
-      const tag = content.trim().toLowerCase();
-      if (safeTags.has(tag.replace(/^\//, ''))) return `<${tag}>`;
-      return `&lt;${content}&gt;`;
-    });
+  return (
+    text
+      .replace(/&(?!amp;|lt;|gt;|nbsp;|lrm;|rlm;)/gi, '&amp;')
+      // A lone `<` (no tag) is escaped too: a player reads to the next `>` as a tag.
+      .replace(/<([^<>]+)>|</g, (match, content: string | undefined) => {
+        if (content === undefined) return '&lt;';
+        // A cue timestamp (karaoke) or a WebVTT tag: optional `/`, a name, `.classes`, annotation.
+        if (/^(?:\d+:)?\d{2}:\d{2}\.\d{3}$/.test(content)) return '';
+        const tag = /^(\/?)([a-z]+)(?:\.[\w.-]*)?(?:\s[^]*)?$/i.exec(content);
+        if (tag) {
+          const name = tag[2].toLowerCase();
+          // Kept bare: classes and annotations are provider text, not markup we render.
+          if (safeTags.has(name)) return `<${tag[1]}${name}>`;
+          if (annotatedTags.has(name)) return '';
+        }
+        return `&lt;${content}&gt;`;
+      })
+  );
 }
 
 function parseSrtTime(value: string): number | null {

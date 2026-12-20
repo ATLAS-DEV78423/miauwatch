@@ -11,6 +11,7 @@ const routes: Record<string, AppRoute> = {
   search: { type: 'search' },
   configuration: { type: 'configuration' },
   storage: { type: 'storage' },
+  diagnostics: { type: 'diagnostics' },
   sources: { type: 'sources' },
   qr: { type: 'qrApproval', approvalToken: 'abc' },
   missing: { type: 'notFound', pathname: '/nope' },
@@ -62,6 +63,7 @@ describe('resolveScreen', () => {
     ['configuration', 'home', 'configuration'],
     ['storage', 'home', 'storage'],
     ['sources', 'home', 'sources'],
+    ['diagnostics', 'home', 'diagnostics'],
     ['missing', 'home', 'notFound'],
   ])('%s while %s → %s', (route, appState, kind) => {
     expect(resolve(route, appState).kind).toBe(kind);
@@ -72,12 +74,15 @@ describe('resolveScreen', () => {
       expect(resolve('qr', appState)).toEqual({ kind: 'qrApproval', approvalToken: 'abc' });
   });
 
-  it.each(['configuration', 'storage', 'sources'])('sends non-admins from %s to Home', route => {
-    expect(resolve(route, 'home', { isAdmin: false })).toEqual({
-      kind: 'redirect',
-      to: { type: 'home' },
-    });
-  });
+  it.each(['configuration', 'storage', 'sources', 'diagnostics'])(
+    'sends non-admins from %s to Home',
+    route => {
+      expect(resolve(route, 'home', { isAdmin: false })).toEqual({
+        kind: 'redirect',
+        to: { type: 'home' },
+      });
+    }
+  );
 
   it('keeps the required wizard open until it is dismissed, even once configured', () => {
     expect(resolve('home', 'home', { requiredConfigActive: true }).kind).toBe('requiredConfig');

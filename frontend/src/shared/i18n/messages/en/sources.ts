@@ -77,6 +77,7 @@ export const sources = {
   'sources.kind.torznab': 'Your own Jackett or Prowlarr source',
   'sources.kind.stremio': 'Stremio addon',
   'sources.kind.http': 'External source',
+  'sources.kind.script': 'Script source',
   'sources.disabledUsage': 'Disabled',
   'sources.usageBudget': '{today} / {budget} requests today',
   'sources.usage': '{today} requests today',

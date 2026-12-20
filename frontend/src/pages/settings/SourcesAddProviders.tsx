@@ -18,6 +18,7 @@ import {
   FilterChip,
   FormSection,
   Heading,
+  Link,
   Message,
   PasswordField,
   ProgressSpinner,
@@ -31,6 +32,7 @@ import { t as translate } from '@shared/i18n';
 import { FocusGroup } from '@shared/navigation';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
+import { STREMIO_ADDONS_URL } from './sources/addons';
 import { errorMessage } from './sources/errors';
 import { ADD_SOURCE_NAV as NAV } from './sources/navIds';
 import * as styles from './sources/sources.css';
@@ -601,6 +603,13 @@ export default function SourcesAddProviders({ onNotice }: SourcesAddProvidersPro
           title={t('indexers.stremioTitle')}
           description={t('indexers.stremioDescription')}
         />
+        {STREMIO_ADDONS_URL && (
+          <div>
+            <Link navId={NAV.stremioBrowse} href={STREMIO_ADDONS_URL} variant="standalone" external>
+              {t('config.sources.stremio.browse')}
+            </Link>
+          </div>
+        )}
       </div>
 
       <div className={styles.setupPart}>

@@ -19,6 +19,7 @@ import { useT } from '@shared/i18n';
 import { useOptionalNavigation } from '@shared/navigation';
 import { useEffect, useState } from 'react';
 
+import { ProviderSearchChart } from './diagnostics/ActivityCharts';
 import { AdvancedSetup } from './sources/AdvancedSetup';
 import { errorMessage } from './sources/errors';
 import { HowItWorks } from './sources/HowItWorks';
@@ -65,6 +66,8 @@ export default function SourcesPage({ onDismiss }: SourcesPageProps) {
   const [testProvider] = useTestProviderMutation();
   const [removeProvider] = useRemoveProviderMutation();
   const [expanded, setExpanded] = useState<string | null>(null);
+  /** The source whose search charts are open under its row. */
+  const [activity, setActivity] = useState<string | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [revealRequest, setRevealRequest] = useState(0);
   const [notice, setNotice] = useState('');
@@ -224,6 +227,8 @@ export default function SourcesPage({ onDismiss }: SourcesPageProps) {
                   )
                 }
                 onTest={() => void test(provider)}
+                activityOpen={activity === provider.id}
+                onActivity={() => setActivity(activity === provider.id ? null : provider.id)}
                 onSettings={() => setExpanded(expanded === provider.id ? null : provider.id)}
                 onMove={offset => move(provider, offset)}
                 onRemove={
@@ -237,14 +242,21 @@ export default function SourcesPage({ onDismiss }: SourcesPageProps) {
                     : undefined
                 }
                 detail={
-                  expanded === provider.id && (
-                    <ProviderSettingsForm
-                      provider={provider}
-                      onSaved={message => {
-                        setNotice(message);
-                        setExpanded(null);
-                      }}
-                    />
+                  (expanded === provider.id || activity === provider.id) && (
+                    <>
+                      {activity === provider.id && (
+                        <ProviderSearchChart providerId={provider.id} name={provider.name} />
+                      )}
+                      {expanded === provider.id && (
+                        <ProviderSettingsForm
+                          provider={provider}
+                          onSaved={message => {
+                            setNotice(message);
+                            setExpanded(null);
+                          }}
+                        />
+                      )}
+                    </>
                   )
                 }
               />

@@ -185,6 +185,26 @@ describe('ClearanceJar', () => {
     expect(jar.get(url('https://other.invalid/'))).toBeNull();
   });
 
+  it('keeps a host-only cookie reported by its bare host off the subdomains', () => {
+    const jar = new ClearanceJar(() => 0);
+    jar.store(url('https://example.invalid/'), 'UA', [
+      { name: 'own', value: '1', domain: 'example.invalid' },
+      { name: 'wide', value: '2', domain: '.example.invalid' },
+    ]);
+    expect(jar.get(url('https://example.invalid/x'))?.cookie).toBe('own=1; wide=2');
+    expect(jar.get(url('https://cdn.example.invalid/x'))?.cookie).toBe('wide=2');
+  });
+
+  it('sends Secure cookies over https only', () => {
+    const jar = new ClearanceJar(() => 0);
+    jar.store(url('https://site.invalid/'), 'UA', [
+      { name: 'cf_clearance', value: 'ok', secure: true },
+      { name: 'plain', value: '1' },
+    ]);
+    expect(jar.get(url('https://site.invalid/'))?.cookie).toBe('cf_clearance=ok; plain=1');
+    expect(jar.get(url('http://site.invalid/'))?.cookie).toBe('plain=1');
+  });
+
   it('drops cookies the solved host would not receive, and honours paths and expiry', () => {
     let now = 0;
     const jar = new ClearanceJar(() => now);
@@ -202,7 +222,7 @@ describe('ClearanceJar', () => {
   it('forgets every solve covering a challenged host', () => {
     const jar = new ClearanceJar(() => 0);
     jar.store(url('https://a.example.invalid/'), 'UA', [
-      { name: 'c', value: '1', domain: 'example.invalid' },
+      { name: 'c', value: '1', domain: '.example.invalid' },
     ]);
     jar.invalidate(url('https://b.example.invalid/'));
     expect(jar.get(url('https://a.example.invalid/'))).toBeNull();

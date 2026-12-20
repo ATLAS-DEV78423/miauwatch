@@ -243,6 +243,38 @@ describe('AudioHuntService', () => {
     });
   });
 
+  it('passes over a file with the language that cannot play here', async () => {
+    const file = (videoCodec: string, audioCodec: string): ProbeResult => ({
+      format: { duration: '1200', format_name: 'matroska' },
+      streams: [
+        { codec_type: 'video', codec_name: videoCodec },
+        { codec_type: 'audio', codec_name: 'aac', tags: { language: 'eng' } },
+        { codec_type: 'audio', codec_name: audioCodec, tags: { language: 'ita' } },
+      ],
+    });
+    const { service, probeFile } = huntWith([{ id: 1 }, { id: 2 }], {});
+    // Source 1: AV1 with Italian DTS, which the TV doesn't decode and nothing converts (audio
+    // conversion needs H.264 video). Source 2: H.264 with Italian AC-3.
+    probeFile.mockImplementation(async ({ source }) =>
+      source.id === 1 ? file('av1', 'dts') : file('h264', 'ac3')
+    );
+    const found = await service.hunt(
+      request({
+        key: 'm:1:it',
+        // A session's preferences carry the client's audio codecs too
+        preferences: {
+          quality: 'auto',
+          allowHevc: true,
+          audioLanguage: 'it',
+          supportedAudioCodecs: ['aac', 'ac3'],
+          nativeAudioTracks: true,
+        } as ReturnType<typeof request>['preferences'],
+      })
+    );
+    expect(found?.id).toBe(2);
+    expect(probeFile.mock.calls.map(([target]) => target.source.id)).toEqual([1, 2]);
+  });
+
   it('remembers the first candidate even when its probe finishes last', async () => {
     const { service, probeFile } = huntWith([{ id: 1 }, { id: 2 }], { 2: ['ja'] });
     probeFile.mockImplementationOnce(async () => {

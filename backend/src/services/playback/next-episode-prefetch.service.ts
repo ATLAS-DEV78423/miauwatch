@@ -1,6 +1,11 @@
 import { logger } from '@logger';
 
 import type { PlayableRef } from '@mytypes/playable.types';
+import {
+  type SourceJourneyHandle,
+  type SourceJourneyRecorder,
+  withJourney,
+} from '@services/diagnostics/source-journey.recorder';
 import type { MediaLoadClientService } from '@services/media-load/media-load-client.service';
 import type {
   PlayablePreparationService,
@@ -109,6 +114,8 @@ export interface NextEpisodePrefetchDependencies {
   remux?: Pick<TvRemuxService, 'requestAhead'>;
   /** How long a finished prefetch keeps answering for its episode: a streaming key's lifetime. */
   ttlMs: number;
+  /** Records each prefetch as a `next_episode` journey, for the episode's Watch to link to. */
+  journeys?: Pick<SourceJourneyRecorder, 'begin'>;
 }
 
 /**
@@ -160,6 +167,8 @@ interface PrefetchJob {
   remuxAsked?: Promise<void>;
   /** The file this job's own handoff admitted. */
   admitted?: PlaybackTarget;
+  /** The journey recording it; a job replacing another for a new language continues it. */
+  journey?: SourceJourneyHandle;
   done: Promise<void>;
 }
 
@@ -233,12 +242,41 @@ export class NextEpisodePrefetchService {
       slot,
       done: Promise.resolve(),
     };
+    const journey = this.deps.journeys?.begin('next_episode', playable, request.userId);
+    if (journey) job.journey = journey;
+    journey?.event('lookup', {
+      status: 'next_episode',
+      reason: running ? 'language_changed' : 'trigger',
+      data: {
+        audioLanguage: preferences.audioLanguage ?? null,
+        allowHevc: preferences.allowHevc ?? null,
+        remux: request.remux,
+        preparedSourceId: request.preparedSourceId ?? null,
+      },
+    });
     this.jobs.set(key, job);
-    job.done = this.run(job).catch(error => {
+    job.done = withJourney(journey, () => this.run(job)).catch(error => {
       // A failed prefetch does not answer for the episode: asking again retries it.
-      if (this.jobs.get(key) === job) this.jobs.delete(key);
+      if (this.jobs.get(key) === job) {
+        this.jobs.delete(key);
+        job.journey?.finish('failed', prefetchFailure(error));
+      }
       logger.warn('NextEpisodePrefetch', `Prefetching ${playableKey} failed`, error);
     });
+  }
+
+  /**
+   * End the journey of a job that stopped before its outcome: let go (expired), replaced by one
+   * for another language (which continues the journey), or dropped to be asked for again.
+   */
+  private stopped(job: PrefetchJob): void {
+    const journey = job.journey;
+    if (!journey) return;
+    const replacing = this.jobs.get(job.key);
+    if (replacing && replacing !== job) {
+      if (replacing.journey?.id !== journey.id) journey.finish('abandoned', 'replaced');
+    } else if (Date.now() >= job.expiresAt) journey.finish('abandoned', 'expired');
+    else if (!replacing) journey.finish('failed', 'unsettled');
   }
 
   private current(job: PrefetchJob): boolean {
@@ -248,29 +286,50 @@ export class NextEpisodePrefetchService {
   private async run(job: PrefetchJob): Promise<void> {
     const language = job.preferences.audioLanguage;
     const selection = language ? await this.findLanguage(job, language) : undefined;
-    if (!this.current(job)) return;
+    if (!this.current(job)) return this.stopped(job);
+    if (selection)
+      job.journey?.event('selection', {
+        status: 'language',
+        reason: !selection.target
+          ? 'no_language_match'
+          : selection.matched
+            ? 'language_confirmed'
+            : 'language_fallback',
+        sourceId: selection.target?.source.id ?? null,
+        data: { audioLanguage: language },
+      });
     let target = selection
       ? selection.target
       : await this.firstPlayable(job, [], job.preparedSourceId);
-    if (!this.current(job)) return;
+    if (!this.current(job)) return this.stopped(job);
     if (!target) {
       this.emit(job, { state: 'exhausted' });
+      job.journey?.finish('failed', 'exhausted');
       if (this.jobs.get(job.key) === job) this.jobs.delete(job.key);
       return;
     }
-    if (!(await this.download(job, target))) return;
+    if (!(await this.download(job, target))) return this.stopped(job);
     // Everything the session started on it would wait for is done now, while it downloads:
     // probed while peers are around (ffprobe reads the container index, often at the end of the
     // file), its subtitles listed, and the choice between converting it and another source made.
     const known = await this.prepareFile(job, target);
-    if (!this.current(job)) return;
+    if (!this.current(job)) return this.stopped(job);
     const conversion =
       known && selection?.matched !== false ? await this.avoidConversion(job, target) : null;
-    if (!this.current(job)) return;
+    if (!this.current(job)) return this.stopped(job);
+    job.journey?.event('delivery', {
+      status: 'prefetch',
+      reason: conversion?.state ?? (known ? 'language_fallback' : 'not_probed'),
+      sourceId: target.source.id,
+      data: {
+        probed: known !== null,
+        ...(conversion?.state === 'switched' ? { switchedTo: conversion.target.source.id } : {}),
+      },
+    });
     if (conversion?.state === 'switched') {
       target = conversion.target;
       await this.prepareFile(job, target);
-      if (!this.current(job)) return;
+      if (!this.current(job)) return this.stopped(job);
     }
     // Only a file kept as it is was settled: a stand-in's own delivery is checked by the session
     // that plays it (it may not play as it is either), and an incomplete search is made again.
@@ -287,6 +346,15 @@ export class NextEpisodePrefetchService {
       sourceId: target.source.id,
       ...(selection ? { hasAudioLanguage: selection.matched } : {}),
     });
+    job.journey?.finish(
+      'ready',
+      selection?.matched === false
+        ? 'language_fallback'
+        : conversion?.state === 'kept'
+          ? 'settled'
+          : 'downloading',
+      target.source.id
+    );
     // Not kept either: asking again for the episode finishes the search (the download stays).
     if (conversion?.state === 'incomplete' && this.jobs.get(job.key) === job)
       this.jobs.delete(job.key);
@@ -558,6 +626,12 @@ export class NextEpisodePrefetchService {
       }
       slot.downloading = target;
       job.admitted = target;
+      job.journey?.activated(target.source.id);
+      job.journey?.event('activation', {
+        status: 'prefetch',
+        reason: 'admitted',
+        sourceId: target.source.id,
+      });
       // The episode's session opens on what is downloading, whichever job admitted it.
       this.deps.sessions.notePrefetched(
         job.userId,
@@ -605,4 +679,14 @@ export class NextEpisodePrefetchService {
       }
     }
   }
+}
+
+/** The reason code of a prefetch that threw. */
+function prefetchFailure(error: unknown): string {
+  const message = error instanceof Error ? error.message : '';
+  if (/no room/i.test(message)) return 'insufficient_storage';
+  if (/could not be checked/i.test(message)) return 'file_unresolved';
+  if (/fenced/i.test(message)) return 'network_fenced';
+  if (/audio inspection unavailable/i.test(message)) return 'no_audio_inspection';
+  return 'error';
 }

@@ -3,6 +3,7 @@ import {
   type CardigannCatalogQuery,
   type CardigannSyncStatus,
   type HttpLink,
+  type ProviderSearchHour,
   type ProviderView,
   type RepositoryView,
   sources,
@@ -11,6 +12,7 @@ import {
 } from '@miauwatch/service-contracts';
 
 import type { ConfigurationService } from '@services/configuration/configuration.service';
+import { recordSearch } from '@services/diagnostics/search-journey';
 import { RemoteService } from '@services/remote/remote-service';
 
 /** Backend access to source websites is exclusively mediated by this service. */
@@ -30,15 +32,23 @@ export class SourcesClientService extends RemoteService<typeof sources> {
    * their links and stores no URL.
    */
   search(request: SourceSearchRequest, signal?: AbortSignal): AsyncIterable<SourceSearchItem> {
-    return this.client.search(
-      { ...request, acceptHttp: request.transport ? request.transport === 'http' : true },
-      { signal }
+    return recordSearch(
+      request,
+      this.client.search(
+        { ...request, acceptHttp: request.transport ? request.transport === 'http' : true },
+        { signal }
+      )
     );
   }
 
   /** The current link of an http source, from its sealed reference (`ContentSource.url`). */
   resolveHttp(ref: string): Promise<HttpLink> {
     return this.client.resolveHttp({ ref });
+  }
+
+  /** A fresh link for an http source whose link expired: its provider is asked again. */
+  renewHttp(ref: string): Promise<HttpLink> {
+    return this.client.renewHttp({ ref });
   }
 
   async torrentFile(hash: string, fileRef?: string): Promise<Buffer | null> {
@@ -48,6 +58,11 @@ export class SourcesClientService extends RemoteService<typeof sources> {
 
   providers(): Promise<ProviderView[]> {
     return this.client.providers();
+  }
+
+  /** Hourly search counts from `since` (epoch ms), of one provider or all (rejects `unsupported` before 1.10). */
+  searchHistory(since: number, providerId?: string): Promise<ProviderSearchHour[]> {
+    return this.client.searchHistory({ since, ...(providerId ? { providerId } : {}) });
   }
 
   updateProvider(input: {

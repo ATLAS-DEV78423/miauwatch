@@ -6,6 +6,7 @@ const BY_KIND: Record<ProviderView['kind'], MessageKey> = {
   torznab: 'sources.kind.torznab',
   stremio: 'sources.kind.stremio',
   http: 'sources.kind.http',
+  script: 'sources.kind.script',
 };
 
 /** What the source says about itself, or a plain description of its kind. */

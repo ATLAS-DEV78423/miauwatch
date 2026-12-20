@@ -1,5 +1,3 @@
-import type { Torrent } from 'webtorrent';
-
 import { ErrorWithStatus } from '../../lib/errors';
 import { logger } from '../../lib/logger';
 import type { StorageService } from '../../storage/storage.service';
@@ -30,7 +28,8 @@ import { assertFileInLayout, isFileStored, withSourceFilenameSalt } from './layo
 import type { PlaybackBandwidth } from './playback-bandwidth';
 import type { PlaybackState } from './playback-state';
 import type { TorrentAttacher } from './torrent-attacher';
-import type { GreedyDownload, StreamSelectingTorrent } from './types';
+import type { Download } from './types';
+import type { GreedyDownload } from './types';
 
 /**
  * Pieces a stream keeps selected from its read position: READAHEAD_SECONDS at the file's average
@@ -91,13 +90,13 @@ export const streamHeaders = (
 export class ReadaheadWindow {
   private range: [number, number] | null = null;
   /** The torrent the current range is selected on. */
-  private applied: StreamSelectingTorrent | null = null;
+  private applied: Download | null = null;
   /** A move found no torrent, or the network fenced: the next selection is prioritized. */
   private behind = false;
-  private readonly torrent: () => StreamSelectingTorrent | null | undefined;
+  private readonly torrent: () => Download | null | undefined;
 
   constructor(
-    torrent: StreamSelectingTorrent | null | (() => StreamSelectingTorrent | null | undefined),
+    torrent: Download | null | (() => Download | null | undefined),
     private readonly pieces: number,
     /** Last piece of the file; the window never selects past it. */
     private readonly lastPiece: number,
@@ -317,7 +316,7 @@ export class FileStreamer {
       speculative,
       // Viewers keep the next READAHEAD_SECONDS selected; inspection reads only want headers.
       readahead: new ReadaheadWindow(
-        () => this.readyTorrent(stream.storage) as StreamSelectingTorrent | undefined,
+        () => this.readyTorrent(stream.storage),
         speculative
           ? 0
           : readaheadPieceCount(file.length, this.durationOf(target), layout.pieceLength),
@@ -401,7 +400,7 @@ export class FileStreamer {
    * The source's attached torrent once it is ready. One still starting has no pieces to select or
    * verify yet: reads wait for the background claim meanwhile, which settles once it is ready.
    */
-  private readyTorrent(storage: Storage): Torrent | undefined {
+  private readyTorrent(storage: Storage): Download | undefined {
     const torrent = this.torrents.torrentAt(storage.location);
     return torrent?.ready && !torrent.destroyed ? torrent : undefined;
   }
@@ -708,17 +707,16 @@ export class FileStreamer {
    * file): a stream selection survives selection rebuilds, and critical pieces let faster peers
    * take over slow requests. Resolves once the piece is verified or the read aborts.
    */
-  private waitForPiece(torrent: Torrent, pieceIndex: number, signal: AbortSignal): Promise<void> {
+  private waitForPiece(torrent: Download, pieceIndex: number, signal: AbortSignal): Promise<void> {
     const lastPiece = Math.min(pieceIndex + READER_WINDOW_PIECES - 1, torrent.pieces.length - 1);
-    const streamTorrent = torrent as StreamSelectingTorrent;
-    streamTorrent._select(pieceIndex, lastPiece, READER_PRIORITY, undefined, true);
+    torrent._select(pieceIndex, lastPiece, READER_PRIORITY, undefined, true);
     torrent.critical(pieceIndex, lastPiece);
     return new Promise<void>((resolve, reject) => {
       const cleanup = () => {
         torrent.removeListener('verified', onVerified);
         torrent.removeListener('close', onClose);
         signal.removeEventListener('abort', onAbort);
-        if (!torrent.destroyed) streamTorrent._deselect(pieceIndex, lastPiece, true);
+        if (!torrent.destroyed) torrent._deselect(pieceIndex, lastPiece, true);
       };
       const onVerified = () => {
         if (torrent.bitfield?.get(pieceIndex)) {
@@ -747,7 +745,7 @@ export class FileStreamer {
    * the function that stops it.
    */
   private logPieceWait(
-    torrentOf: () => Torrent | undefined,
+    torrentOf: () => Download | undefined,
     sourceId: number,
     pieceIndex: number,
     waitStart: number
@@ -765,9 +763,7 @@ export class FileStreamer {
         };
       const wires = torrent.wires ?? [];
       const requesting = wires.filter(wire =>
-        (wire.requests as ReadonlyArray<{ piece: number } | null> | undefined)?.some(
-          request => request?.piece === pieceIndex
-        )
+        wire.requests?.some(request => request?.piece === pieceIndex)
       ).length;
       return {
         sourceId,

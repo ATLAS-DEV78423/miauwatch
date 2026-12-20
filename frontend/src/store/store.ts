@@ -1,5 +1,6 @@
 import { authApi } from '@features/auth/api/auth.api';
 import { configApi } from '@features/config/api/config.api';
+import { diagnosticsApi } from '@features/diagnostics/api/diagnostics.api';
 import { homeFeedMiddleware } from '@features/home-feed/homeFeed.middleware';
 import { homeFeedSlice } from '@features/home-feed/homeFeed.slice';
 import { listsApi } from '@features/media/api/lists.api';
@@ -39,6 +40,7 @@ export const store = configureStore({
     [setupApi.reducerPath]: setupApi.reducer,
     [sourcesApi.reducerPath]: sourcesApi.reducer,
     [storageApi.reducerPath]: storageApi.reducer,
+    [diagnosticsApi.reducerPath]: diagnosticsApi.reducer,
     [authSlice.name]: authSlice.reducer,
     [artworkSlice.name]: artworkSlice.reducer,
     [detailsNavigationSlice.name]: detailsNavigationSlice.reducer,
@@ -63,6 +65,7 @@ export const store = configureStore({
       setupApi.middleware,
       sourcesApi.middleware,
       storageApi.middleware,
+      diagnosticsApi.middleware,
       searchMiddleware,
       realtimeMiddleware,
       homeFeedMiddleware,

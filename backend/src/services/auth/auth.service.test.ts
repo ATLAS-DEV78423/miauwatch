@@ -381,6 +381,7 @@ describe('AuthService', () => {
         avatarVersion: null,
         languagePreferences: DEFAULT_LANGUAGE_PREFERENCES,
         watchOnce: false,
+        showSourceStats: false,
       });
 
       expect(mockRefreshTokenRepository.updateToken).toHaveBeenCalledWith(
@@ -496,6 +497,7 @@ describe('AuthService', () => {
             avatarVersion: null,
             languagePreferences: DEFAULT_LANGUAGE_PREFERENCES,
             watchOnce: false,
+            showSourceStats: false,
           },
         },
       ]);
@@ -551,6 +553,7 @@ describe('AuthService', () => {
             avatarVersion: null,
             languagePreferences: DEFAULT_LANGUAGE_PREFERENCES,
             watchOnce: false,
+            showSourceStats: false,
           },
         },
       ]);

@@ -18,6 +18,9 @@ export const preferences: Translation<typeof english> = {
   'preferences.watchOnce': 'Vienkartiniai atsisiuntimai',
   'preferences.watchOnceDescription':
     'Atsisiunčia visą failą prieš peržiūrą ir ištrina jį pasibaigus peržiūrai.',
+  'preferences.sourceStats': 'Šaltinio duomenys realiuoju laiku',
+  'preferences.sourceStatsDescription':
+    'Kol rodomas vaizdo įrašas, virš peržiūros juostos rodo šaltinio dalintojus, siuntėjus ir atsisiuntimo bei išsiuntimo greitį.',
   'preferences.audio': 'Garsas',
   'preferences.subtitles': 'Subtitrai',
   'preferences.moviesAndShows': 'Filmai ir serialai',

@@ -496,54 +496,63 @@ export class ConfigurationService {
       const transportsDefaultBefore = store.raw.get('SOURCE_ALLOWED_TRANSPORTS');
       const changedServices = new Set<ServiceName>();
       const invalidKeys: string[] = [];
-      for (const { key, value } of entries) {
-        try {
-          const result = await store.setValue(key, value);
-          if (result) {
-            const info = this._variablesInfo.get(key);
-            if (info) {
-              changedServices.add(info.serviceName);
+      /** A value was saved: listeners hear of it however the update ends. */
+      let saved = false;
+      try {
+        for (const { key, value } of entries) {
+          try {
+            const result = await store.setValue(key, value);
+            if (result) {
+              saved = true;
+              const info = this._variablesInfo.get(key);
+              if (info) {
+                changedServices.add(info.serviceName);
+              }
             }
+          } catch (error) {
+            logger.warn(
+              'Config',
+              `${key}: invalid value — ${error instanceof Error ? error.message : error}`
+            );
+            invalidKeys.push(key);
           }
-        } catch (error) {
-          logger.warn(
-            'Config',
-            `${key}: invalid value — ${error instanceof Error ? error.message : error}`
-          );
-          invalidKeys.push(key);
         }
-      }
-      if (invalidKeys.length > 0) {
-        return { success: false, invalidKeys };
-      }
-      if (vpnDefaultBefore !== store.raw.get('DISABLE_VPN_CHECK')) {
-        for (const { serviceName } of this.vpnCheckInheritors(store.raw))
-          changedServices.add(serviceName);
-      }
-      if (transportsDefaultBefore !== store.raw.get('SOURCE_ALLOWED_TRANSPORTS')) {
-        for (const { serviceName } of this.transportInheritors(store.raw))
-          changedServices.add(serviceName);
-      }
-
-      // Restart each affected service
-      const restarted: ServiceName[] = [];
-      const needsProcessRestart: ServiceName[] = [];
-
-      for (const serviceName of changedServices) {
-        if (services[serviceName].restartable === false) {
-          needsProcessRestart.push(serviceName);
-          continue;
+        if (invalidKeys.length > 0) {
+          return { success: false, invalidKeys };
         }
-        const instance = this._registeredServices.get(serviceName);
-        if (!instance) {
-          // Not yet initialized — persisted value will be used on next init
-          continue;
+        if (vpnDefaultBefore !== store.raw.get('DISABLE_VPN_CHECK')) {
+          for (const { serviceName } of this.vpnCheckInheritors(store.raw))
+            changedServices.add(serviceName);
         }
-        await instance.reload();
-        restarted.push(serviceName);
-      }
+        if (transportsDefaultBefore !== store.raw.get('SOURCE_ALLOWED_TRANSPORTS')) {
+          for (const { serviceName } of this.transportInheritors(store.raw))
+            changedServices.add(serviceName);
+        }
 
-      return { success: true, restarted, needsProcessRestart };
+        // Restart each affected service
+        const restarted: ServiceName[] = [];
+        const needsProcessRestart: ServiceName[] = [];
+
+        for (const serviceName of changedServices) {
+          if (services[serviceName].restartable === false) {
+            needsProcessRestart.push(serviceName);
+            continue;
+          }
+          const instance = this._registeredServices.get(serviceName);
+          if (!instance) {
+            // Not yet initialized — persisted value will be used on next init
+            continue;
+          }
+          await instance.reload();
+          restarted.push(serviceName);
+        }
+
+        return { success: true, restarted, needsProcessRestart };
+      } finally {
+        // As every other save does: listeners (the schedule coordinator) see the saved values,
+        // also when a later entry was invalid or a service failed to reload.
+        if (saved) this.notifyChanges();
+      }
     });
   }
 
