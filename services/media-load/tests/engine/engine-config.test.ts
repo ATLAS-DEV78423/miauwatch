@@ -33,3 +33,32 @@ describe('other flags', () => {
     expect(parseEngineSettings(rest, KEY).DISABLE_DISCOVERY).toBe(false);
   });
 });
+
+describe('MEDIA_LOAD_ALLOWED_TRANSPORTS', () => {
+  it('allows torrents by default and under torrent-only', () => {
+    expect(parseEngineSettings(defaults(), KEY).TORRENTS_ALLOWED).toBe(true);
+    expect(
+      parseEngineSettings({ ...defaults(), MEDIA_LOAD_ALLOWED_TRANSPORTS: 'torrent-only' }, KEY)
+        .TORRENTS_ALLOWED
+    ).toBe(true);
+  });
+
+  it('allows http sources by default and under http-only, and forbids them under torrent-only', () => {
+    expect(parseEngineSettings(defaults(), KEY).HTTP_ALLOWED).toBe(true);
+    expect(
+      parseEngineSettings({ ...defaults(), MEDIA_LOAD_ALLOWED_TRANSPORTS: 'http-only' }, KEY)
+        .HTTP_ALLOWED
+    ).toBe(true);
+    expect(
+      parseEngineSettings({ ...defaults(), MEDIA_LOAD_ALLOWED_TRANSPORTS: 'torrent-only' }, KEY)
+        .HTTP_ALLOWED
+    ).toBe(false);
+  });
+
+  it('forbids torrents under http-only', () => {
+    expect(
+      parseEngineSettings({ ...defaults(), MEDIA_LOAD_ALLOWED_TRANSPORTS: 'http-only' }, KEY)
+        .TORRENTS_ALLOWED
+    ).toBe(false);
+  });
+});

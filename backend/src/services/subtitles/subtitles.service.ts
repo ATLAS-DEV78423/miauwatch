@@ -3,14 +3,23 @@ import { mkdir, open, rename, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
 import { logger } from '@logger';
+import type { HttpSubtitle } from '@miauwatch/service-contracts';
 import parseTorrent from 'parse-torrent';
 
+import type { ContentSource } from '@entities/content-source.entity';
 import type { ConfigService } from '@mytypes/configuration';
 import type { PlaybackSessionService } from '@services/playback/playback-session.service';
 import type { StreamService } from '@services/playback/stream.service';
 import type { RequestService } from '@services/request/request.service';
+import { isHttpSource } from '@services/source/source-transport';
 import { isVideoFile } from '@services/source/video-files';
+import type { SourcesClientService } from '@services/sources-client/sources-client.service';
 
+import {
+  type ExternalSubtitleFetcher,
+  ExternalSubtitleRefusedError,
+  fetchExternalSubtitle,
+} from './external-subtitle-fetch';
 import type {
   ExtractedFont,
   SourceSubtitle,
@@ -45,7 +54,7 @@ export interface SubtitleFontInfo {
 
 export interface SubtitleCandidate {
   id: string;
-  provider: 'embedded' | 'opensubtitles' | 'torrent';
+  provider: 'embedded' | 'http-source' | 'opensubtitles' | 'torrent';
   fileId: number | string;
   language: string;
   languageLabel: string;
@@ -100,6 +109,8 @@ interface CandidateRecord {
   playableKey: string;
   expiresAt: number;
   local?: SourceSubtitle;
+  /** Resolved http-source track (secrets included) for the guarded fetch in CP2.2; never sent to clients. */
+  external?: HttpSubtitle;
 }
 
 function makeCandidateId(
@@ -141,6 +152,10 @@ export interface SubtitlesServiceOptions {
   playbackSessionService: PlaybackSessionService;
   streamService: StreamService;
   sourceSubtitles: SourceSubtitlesService;
+  /** Resolves http sources' sealed links; absent in constructions predating http subtitles. */
+  sourcesClient?: SourcesClientService;
+  /** Guarded provider fetch for http-source tracks; injectable in tests. */
+  externalSubtitleFetch?: ExternalSubtitleFetcher;
 }
 
 /** OpenSubtitles search and playback-bound subtitle delivery. */
@@ -165,6 +180,8 @@ export class SubtitlesService {
   private readonly playbackSessionService: PlaybackSessionService;
   private readonly streamService: StreamService;
   private readonly sourceSubtitles: SourceSubtitlesService;
+  private readonly sourcesClient?: SourcesClientService;
+  private readonly externalFetch: ExternalSubtitleFetcher;
 
   constructor({
     config,
@@ -172,12 +189,16 @@ export class SubtitlesService {
     playbackSessionService,
     streamService,
     sourceSubtitles,
+    sourcesClient,
+    externalSubtitleFetch,
   }: SubtitlesServiceOptions) {
     this.config = config;
     this.requestService = requestService;
     this.playbackSessionService = playbackSessionService;
     this.streamService = streamService;
     this.sourceSubtitles = sourceSubtitles;
+    this.sourcesClient = sourcesClient;
+    this.externalFetch = externalSubtitleFetch ?? fetchExternalSubtitle;
   }
 
   /** Populate the same search cache used by authorized playback requests. */
@@ -207,8 +228,14 @@ export class SubtitlesService {
     if (!resolved) throw new SubtitleAccessError('Playback source is unavailable');
     const { source } = resolved.target;
     const local: SubtitleCandidate[] = [];
+    // Both at once: a slow probe of the file doesn't hold back the provider's tracks.
+    const discovering = this.sourceSubtitles.discover(resolved.target);
+    const providing = this.httpCandidates(source, grant.playableKey);
+    // Each is awaited (and its failure reported) below; neither rejects unhandled meanwhile.
+    discovering.catch(() => {});
+    providing.catch(() => {});
     try {
-      for (const track of await this.sourceSubtitles.discover(resolved.target)) {
+      for (const track of await discovering) {
         const candidate: SubtitleCandidate = {
           id: makeCandidateId(track.provider, source.id, track.fileId, grant.playableKey),
           provider: track.provider,
@@ -240,6 +267,28 @@ export class SubtitlesService {
       logger.warn(
         'SubtitlesService',
         'Torrent subtitle discovery failed',
+        error instanceof Error ? error.message : error
+      );
+    }
+    try {
+      for (const { candidate, track } of await providing) {
+        this.candidates.set(candidate.id, {
+          candidate,
+          fileId: candidate.fileId,
+          external: track,
+          streamingKey,
+          userId,
+          sourceId: grant.sourceId,
+          playableKey: grant.playableKey,
+          expiresAt: grant.expiresAt.getTime(),
+        });
+        local.push(candidate);
+      }
+      this.prune();
+    } catch (error) {
+      logger.warn(
+        'SubtitlesService',
+        'HTTP subtitle discovery failed',
         error instanceof Error ? error.message : error
       );
     }
@@ -597,6 +646,27 @@ export class SubtitlesService {
             // Preserve the normal unavailable response for failed rediscovery.
           }
         }
+        if (!record) {
+          try {
+            const found = (await this.httpCandidates(source, grant.playableKey)).find(
+              item => item.candidate.id === candidateId
+            );
+            if (found) {
+              record = {
+                candidate: found.candidate,
+                fileId: found.candidate.fileId,
+                external: found.track,
+                streamingKey,
+                userId: grant.userId,
+                sourceId: source.id,
+                playableKey: grant.playableKey,
+                expiresAt: grant.expiresAt.getTime(),
+              };
+            }
+          } catch {
+            // Preserve the normal unavailable response for failed rediscovery.
+          }
+        }
         if (record) this.candidates.set(candidateId, record);
       }
     }
@@ -633,6 +703,7 @@ export class SubtitlesService {
       throw new SubtitleAccessError('Invalid subtitle position');
     if (format === 'ass' && !record.local?.styled)
       throw new SubtitleAccessError('Subtitle is unavailable as ASS');
+    if (record.external) return this.loadExternalTrack(record, resolved.target.source);
     const window = record.local?.provider === 'embedded' ? Math.floor(startSeconds / 60) * 60 : 0;
     const key = `${record.sourceId}:${record.playableKey}:${record.candidate.provider}:${record.fileId}:${format}${record.local?.provider === 'embedded' ? `:${window}` : ''}`;
     const cached = this.tracks.get(key);
@@ -879,6 +950,186 @@ export class SubtitlesService {
         },
       ];
     });
+  }
+
+  /**
+   * Provider tracks of an http source, resolved at playback time. The fileId is a sha1 of the
+   * source hash and the track's identity — provider id, language, label and URL pathname, each
+   * delimited (ingestion dedupes on the same id+language+label+pathname, so each kept track has
+   * its own fileId) — never the query, so re-signed URLs of one track keep one fileId.
+   */
+  private httpSubtitleCandidate(
+    source: Pick<ContentSource, 'hash' | 'id'>,
+    track: HttpSubtitle,
+    playableKey: string
+  ): SubtitleCandidate | null {
+    let pathname: string;
+    let filename: string;
+    try {
+      pathname = new URL(track.url).pathname;
+      const base = pathname.split('/').filter(Boolean).pop() ?? '';
+      try {
+        filename = decodeURIComponent(base);
+      } catch {
+        filename = base;
+      }
+    } catch {
+      return null;
+    }
+    const fileId = createHash('sha1')
+      .update(
+        [source.hash, track.id ?? '', track.language ?? '', track.label ?? '', pathname].join('\0')
+      )
+      .digest('hex');
+    const language = track.language ?? 'und';
+    return {
+      id: makeCandidateId('http-source', source.id, fileId, playableKey),
+      provider: 'http-source',
+      fileId,
+      language,
+      languageLabel: this.languageName(language),
+      release: track.label || filename || 'Subtitle',
+      hearingImpaired: /sdh/i.test(track.label ?? ''),
+      trusted: false,
+      match: 'file',
+      filenameSimilarity: null,
+      styled: false,
+    };
+  }
+
+  /** External candidates of an http source; none for torrent sources or without a resolver. */
+  private async httpCandidates(
+    source: Pick<ContentSource, 'hash' | 'id' | 'transport' | 'url'>,
+    playableKey: string
+  ): Promise<Array<{ candidate: SubtitleCandidate; track: HttpSubtitle }>> {
+    if (!isHttpSource(source) || !source.url || !this.sourcesClient) return [];
+    const link = await this.sourcesClient.resolveHttp(source.url);
+    return (link.subtitles ?? []).flatMap(track => {
+      const candidate = this.httpSubtitleCandidate(source, track, playableKey);
+      return candidate ? [{ candidate, track }] : [];
+    });
+  }
+
+  /**
+   * One http-source track as WebVTT, through the guarded fetch: the converted track is cached
+   * on disk by fileId (the OpenSubtitles pattern); an expired link (401/403/410) is renewed
+   * from its provider once and retried; a garbage body serves an empty track. Raw URLs/headers are never logged.
+   */
+  private async loadExternalTrack(
+    record: CandidateRecord,
+    source: Pick<ContentSource, 'hash' | 'id' | 'transport' | 'url'>
+  ): Promise<string> {
+    if (source.id !== record.sourceId)
+      throw new SubtitleAccessError('Playback source is unavailable');
+    const fileId = String(record.fileId);
+    if (!/^[a-f0-9]+$/.test(fileId)) throw new SubtitleAccessError('Subtitle is unavailable');
+    const directory = resolve(this.config.getOrThrow('DATA_DIR'), 'subtitles', 'http-sources');
+    const filename = resolve(directory, `${fileId}.vtt`);
+    try {
+      const file = await open(filename, 'r');
+      try {
+        if ((await file.stat()).size > MAX_TRACK_BYTES)
+          throw new Error('Stored subtitle file is too large');
+        return toWebVtt((await file.readFile('utf8')).trimEnd());
+      } finally {
+        await file.close();
+      }
+    } catch (error) {
+      // Never mask permission, corruption or storage failures with a fresh fetch.
+      if (
+        typeof error !== 'object' ||
+        error === null ||
+        !('code' in error) ||
+        error.code !== 'ENOENT'
+      )
+        throw error;
+    }
+
+    let body: string;
+    try {
+      body = await this.externalFetch(record.external!);
+    } catch (error) {
+      if (!(error instanceof ExternalSubtitleRefusedError))
+        throw new SubtitleAccessError('Subtitle is unavailable');
+      const fresh = await this.freshExternalTrack(source, record);
+      if (!fresh) throw new SubtitleAccessError('Subtitle is unavailable');
+      record.external = fresh;
+      try {
+        body = await this.externalFetch(fresh);
+      } catch {
+        // A second refusal (or any other failure of the fresh link) is a failed track.
+        throw new SubtitleAccessError('Subtitle is unavailable');
+      }
+    }
+
+    let converted: string;
+    try {
+      converted = toWebVtt(body);
+    } catch {
+      // A garbage or HTML error body is an empty track, not a broken player.
+      return 'WEBVTT\n\n';
+    }
+    // Escaping can grow a track past what the cache reader accepts: serve it, don't store it.
+    if (Buffer.byteLength(converted) > MAX_TRACK_BYTES) return converted;
+    try {
+      await mkdir(directory, { recursive: true, mode: 0o700 });
+      await this.storeFile(filename, converted);
+    } catch (error) {
+      logger.warn(
+        'SubtitlesService',
+        'HTTP subtitle cache write failed',
+        error instanceof Error ? error.message : error
+      );
+    }
+    return converted;
+  }
+
+  /**
+   * The track from a renewed link (its provider asked again: the sealed link only holds the
+   * expired URL), matched by its stable fileId; else, when the provider moved the file, by the
+   * one track with the same id, language and label that wasn't already another track of the
+   * sealed link (a sibling surviving the selection's removal is not the selection moved).
+   */
+  private async freshExternalTrack(
+    source: Pick<ContentSource, 'hash' | 'id' | 'transport' | 'url'>,
+    record: CandidateRecord
+  ): Promise<HttpSubtitle | undefined> {
+    if (!isHttpSource(source) || !source.url || !this.sourcesClient) return undefined;
+    let link;
+    try {
+      link = await this.sourcesClient.renewHttp(source.url);
+    } catch {
+      return undefined;
+    }
+    const tracks = link.subtitles ?? [];
+    const exact = tracks.find(
+      track =>
+        this.httpSubtitleCandidate(source, track, record.playableKey)?.fileId === record.fileId
+    );
+    if (exact) return exact;
+    const old = record.external;
+    // Language alone names no track: only an id or a label tells two tracks apart.
+    if (!old || (old.id === undefined && old.label === undefined)) return undefined;
+    let known: Set<string>;
+    try {
+      const sealed = await this.sourcesClient.resolveHttp(source.url);
+      known = new Set(
+        (sealed.subtitles ?? []).flatMap(track => {
+          const fileId = this.httpSubtitleCandidate(source, track, record.playableKey)?.fileId;
+          return fileId ? [String(fileId)] : [];
+        })
+      );
+    } catch {
+      return undefined;
+    }
+    const same = tracks.filter(
+      track =>
+        track.id === old.id &&
+        track.language === old.language &&
+        track.label === old.label &&
+        !known.has(String(this.httpSubtitleCandidate(source, track, record.playableKey)?.fileId))
+    );
+    return same.length === 1 ? same[0] : undefined;
   }
 
   private async getSelectedVideoFilename(metadata?: Buffer): Promise<string | undefined> {

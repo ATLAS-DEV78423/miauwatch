@@ -17,6 +17,20 @@ describe('source-filters', () => {
   });
 
   describe('filterStreamableSources', () => {
+    it('offers an http source without a .torrent once its file and link reference are known', () => {
+      const http = createMockContentSource({
+        file: undefined,
+        transport: 'http',
+        filename: 'a.mp4',
+        url: 'sealed',
+        hasVideo: null,
+      });
+      const fake = createMockContentSource({ ...http, hasVideo: false });
+      const nameless = createMockContentSource({ ...http, filename: undefined });
+      const unlinked = createMockContentSource({ ...http, url: undefined });
+      expect(filterStreamableSources([http, fake, nameless, unlinked])).toEqual([http]);
+    });
+
     const sourceWithFile1 = createMockContentSource({ file: Buffer.from('mock file 1 ') });
     const sourceWithFile2 = createMockContentSource({ file: Buffer.from('mock file 2 ') });
     const sourceWithFile3 = createMockContentSource({ file: Buffer.from('mock file 3 ') });

@@ -1,6 +1,5 @@
 import type { ContentSource } from '@entities/content-source.entity';
 import type { PlayableRef } from '@mytypes/playable.types';
-import type { EpisodeSourceRepository } from '@repositories/episode-source.repository';
 import type { MediaProbeRepository } from '@repositories/media-probe.repository';
 import type { MediaService } from '@services/media/media.service';
 import type { SourceService } from '@services/source/source.service';
@@ -42,7 +41,10 @@ export interface AudioSourcesResponse {
 
 type Searcher = Pick<
   SourceService,
-  'getSourcesForEpisodeWithOnDemandSearch' | 'getSourcesForMovie' | 'searchMovieSourcesInLanguage'
+  | 'getSourcesForEpisode'
+  | 'getSourcesForEpisodeWithOnDemandSearch'
+  | 'getSourcesForMovie'
+  | 'searchMovieSourcesInLanguage'
 >;
 
 /**
@@ -56,7 +58,6 @@ export class AudioSourcesService {
       'getMovieByMediaId' | 'getSeason' | 'getTVShowByMediaId'
     >,
     private readonly sources: Searcher,
-    private readonly episodeSources: Pick<EpisodeSourceRepository, 'findByEpisodeId'>,
     private readonly probes: Pick<MediaProbeRepository, 'findBySourceIds'>
   ) {}
 
@@ -103,7 +104,7 @@ export class AudioSourcesService {
           airDate: episode.airDate,
           language,
         })
-      : await this.episodeSources.findByEpisodeId(episode.id);
+      : await this.sources.getSourcesForEpisode(episode.id);
     return matches
       .filter(match => match.source && match.videoFilePath)
       .map(match => ({ source: match.source, filePath: match.videoFilePath ?? undefined }));

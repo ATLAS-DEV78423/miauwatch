@@ -44,19 +44,14 @@ function setup() {
     }),
   };
   const sources = {
+    getSourcesForEpisode: jest.fn(),
     getSourcesForMovie: jest.fn(),
     searchMovieSourcesInLanguage: jest.fn(),
     getSourcesForEpisodeWithOnDemandSearch: jest.fn(),
   };
-  const episodeSources = { findByEpisodeId: jest.fn() };
   const probes = { findBySourceIds: jest.fn().mockResolvedValue([]) };
-  const service = new AudioSourcesService(
-    media as never,
-    sources as never,
-    episodeSources as never,
-    probes as never
-  );
-  return { service, sources, episodeSources, probes };
+  const service = new AudioSourcesService(media as never, sources as never, probes as never);
+  return { service, sources, probes };
 }
 
 describe('AudioSourcesService', () => {
@@ -104,12 +99,12 @@ describe('AudioSourcesService', () => {
   });
 
   it("lists an episode's files, with the probe of its own file", async () => {
-    const { service, sources, episodeSources, probes } = setup();
+    const { service, sources, probes } = setup();
     const matches = [
       { source: source(5), videoFilePath: 'S01E02.mkv' },
       { source: source(6), videoFilePath: null },
     ];
-    episodeSources.findByEpisodeId.mockResolvedValue(matches);
+    sources.getSourcesForEpisode.mockResolvedValue(matches);
     probes.findBySourceIds.mockResolvedValue([
       probe(5, 'S01E01.mkv', ['eng']),
       probe(5, 'S01E02.mkv', ['ita']),
@@ -122,7 +117,7 @@ describe('AudioSourcesService', () => {
     } as const;
 
     const { sources: listed } = await service.list(episode);
-    expect(episodeSources.findByEpisodeId).toHaveBeenCalledWith(99);
+    expect(sources.getSourcesForEpisode).toHaveBeenCalledWith(99);
     expect(listed).toHaveLength(1);
     expect(listed[0]!.audioTracks?.[0]?.language).toBe('ita');
 

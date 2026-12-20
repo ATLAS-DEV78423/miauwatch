@@ -467,6 +467,16 @@ declare module 'webtorrent' {
     /** Mark piece range as critical (high priority) */
     critical(start: number, end: number): void;
 
+    /** Stream selections are independent of ordinary file and piece selections. */
+    _select(
+      start: number,
+      end: number,
+      priority: number,
+      notify: (() => void) | undefined,
+      stream: true
+    ): void;
+    _deselect(start: number, end: number, stream: true): void;
+
     // Fork additions (maury91/webtorrent): connection budget share and per-torrent throttling
     /** Share of the client's connection budget, relative to other torrents (minimum 1) */
     readonly priority?: number;

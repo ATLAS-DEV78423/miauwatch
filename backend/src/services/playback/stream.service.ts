@@ -8,6 +8,8 @@ import { playableFromKey } from '@mytypes/playable.types';
 import type { ContentSourceRepository } from '@repositories/content-source.repository';
 import type { EpisodeSourceRepository } from '@repositories/episode-source.repository';
 import type { MediaService } from '@services/media/media.service';
+import type { SourceService } from '@services/source/source.service';
+import { sourceAllowed } from '@services/source/source-transport';
 import { traced } from '@utils/tracing.util';
 
 import type { PlaybackTarget } from './playback-target';
@@ -26,7 +28,9 @@ export class StreamService {
   constructor(
     db: Database,
     private readonly mediaService: MediaService,
-    private readonly targets: Pick<PlaybackTargetService, 'forEpisode' | 'forMovie'>
+    private readonly targets: Pick<PlaybackTargetService, 'forEpisode' | 'forMovie'>,
+    /** The server transport setting, rechecked at grant resolution (grants outlive setting changes). */
+    private readonly sources?: Pick<SourceService, 'effectiveTransport'>
   ) {
     this.contentSourceRepository = db.getContentSourceRepository();
     this.episodeSourceRepository = db.getEpisodeSourceRepository();
@@ -41,6 +45,7 @@ export class StreamService {
   ): Promise<ResolvedPlayback | null> {
     const source = await this.getSourceById(grant.sourceId);
     if (!source) return null;
+    if (!sourceAllowed(source, this.sources?.effectiveTransport())) return null;
     const playable = playableFromKey(grant.playableKey);
     if (!playable || playable.kind !== grant.playableKind) return null;
 

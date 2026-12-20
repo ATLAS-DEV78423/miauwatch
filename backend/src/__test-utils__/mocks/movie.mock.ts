@@ -225,6 +225,7 @@ export function createMockContentSource(overrides: Partial<ContentSource> = {}):
     hash,
     magnetLink: overrides.magnetLink ?? generateMagnetLink(hash, title),
     url: overrides.url ?? sourceMetadata.url,
+    transport: overrides.transport ?? 'torrent',
     quality: overrides.quality ?? faker.helpers.arrayElement([Quality.FHD, Quality.HD, Quality.SD]),
     size: overrides.size ?? sourceMetadata.size,
     videoCodec:

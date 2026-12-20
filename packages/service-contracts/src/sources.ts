@@ -24,6 +24,64 @@ export interface SourceMediaRef {
   /** Treat as anime; the sources service also recognises anime from its own mapping. */
   isAnime?: boolean;
 }
+/**
+ * A provider-supplied subtitle track for an http source (since 1.9). Its `url` (and
+ * `headers`) are short-lived secrets like the media link's: sealed inside the `httpRef`,
+ * resolved at playback time, never persisted raw or sent to the client.
+ */
+export interface HttpSubtitle {
+  /** Provider-side id when it gives one (Stremio subtitle id). */
+  id?: string;
+  /** ISO/BCP47 language code when known; absent renders as undetermined. */
+  language?: string;
+  label?: string;
+  format: 'vtt' | 'srt';
+  url: string;
+  headers?: Record<string, string>;
+}
+/** A skip window in seconds (since 1.9), resolved at playback like the media link. */
+export interface SkipWindow {
+  start: number;
+  end: number;
+}
+/**
+ * Where an http source's bytes are, and the headers its host wants (`Referer`, a clearance
+ * cookie). Short-lived: never stored, asked for again with `resolveHttp` when it stops working.
+ */
+export interface HttpLink {
+  url: string;
+  headers: Record<string, string>;
+  /** When the provider says the link stops working (ISO); absent when it doesn't say. */
+  expiresAt?: string;
+  /**
+   * What `url` names: one file (the default), or an HLS playlist (master or media) whose
+   * MPEG-TS segments are stored, concatenated, as one `.ts` file.
+   */
+  format?: 'file' | 'hls';
+  /**
+   * HLS: other origins serving the same segment paths, tried in order when a segment fails on
+   * its own host. Origins only (`https://host`); like any host but the link's own, they get the
+   * provider's headers without its cookies and authorization.
+   */
+  mirrors?: string[];
+  /**
+   * HLS: segments carry junk before the MPEG-TS data (a fake image header, so a CDN caches
+   * them); each is cut at its first run of TS sync bytes.
+   */
+  stripPrefixUntilTsSync?: boolean;
+  /**
+   * Provider-supplied subtitle tracks (since 1.9): resolved at playback time with the
+   * link, sealed inside the `httpRef`, never persisted raw or sent to the client.
+   */
+  subtitles?: HttpSubtitle[];
+  /**
+   * Provider-supplied intro/credits skip windows in seconds (since 1.9): resolved at
+   * playback time with the link, never persisted raw.
+   */
+  skip?: { intro?: SkipWindow; credits?: SkipWindow };
+}
+/** How a source's bytes are fetched: a swarm download, or a direct http link. */
+export type SourceTransport = 'torrent' | 'http';
 export interface SourceSearchRequest {
   media: SourceMediaRef;
   season?: number;
@@ -57,6 +115,17 @@ export interface SourceSearchRequest {
    * ignored.
    */
   preferProviders?: string[];
+  /**
+   * The caller handles http sources (since 1.7): candidates with `transport: 'http'` are sent
+   * only when this is set, so an older backend never takes one for a torrent.
+   */
+  acceptHttp?: boolean;
+  /**
+   * Ask only for this transport (since 1.8): providers that cannot serve it are not asked at
+   * all, and candidates of the other transport are dropped. Absent means either (background
+   * searches collect both for the shared pool).
+   */
+  transport?: SourceTransport;
   /** Audio preference for ranking only. Unlike language it does not change the queries. */
   audioLanguage?: string;
   /** Leading preferred providers with evidence from this show, ahead of language defaults. */
@@ -65,8 +134,20 @@ export interface SourceSearchRequest {
 export type MatchedBy = 'imdb' | 'tmdb' | 'tvdb' | 'anidb' | 'anilist' | 'kitsu' | 'title';
 export type Accuracy = 'high' | 'medium' | 'low';
 export interface SourceCandidate {
-  hash: string; // lowercase 40-hex (v1) or 64-hex (v2), validated
-  magnetLink: string; // built with merged trackers
+  /**
+   * Torrents: the info hash, lowercase 40-hex (v1) or 64-hex (v2), validated. Http sources: a
+   * 40-hex key the service derives from the provider, file name and size, so the same file keeps
+   * one identity across searches; it is not an info hash and names no swarm.
+   */
+  hash: string;
+  /** Built with merged trackers; empty for an http source. */
+  magnetLink: string;
+  /** How the source is fetched (since 1.7); absent means a torrent. */
+  transport?: SourceTransport;
+  /** Http sources: the opaque reference `resolveHttp` turns into a link; never a raw URL. */
+  httpRef?: string;
+  /** Http sources: the file's name, as a torrent's file list would give it. */
+  filename?: string;
   releaseName: string;
   size: number; // bytes
   broadcasters: number; // seeders
@@ -256,7 +337,7 @@ export interface CardigannCatalog {
   sync: CardigannSyncStatus;
 }
 
-export const sources = contract('sources', '1.7', {
+export const sources = contract('sources', '1.9', {
   search: stream<SourceSearchRequest, SourceSearchItem, 'vpn_required'>(),
   /** Bytes of the .torrent (base64), or null. Tries fileRef → itorrents → torrage. */
   torrentFile: call<{ hash: string; fileRef?: string }, string | null, 'vpn_required'>(),
@@ -300,5 +381,16 @@ export const sources = contract('sources', '1.7', {
   }),
   /** Removes a provider the admin added themselves (not one owned by a repository). */
   removeProvider: call<{ id: string }, void, 'not_found' | 'bad_request'>({ since: 2 }),
+  /**
+   * The current link of an http source, from its candidate's `httpRef`. `not_found`: the
+   * reference can't be opened, or its provider is gone or no longer has the file.
+   */
+  resolveHttp: call<{ ref: string }, HttpLink, 'not_found' | 'vpn_required'>({ since: 7 }),
+  /**
+   * A fresh link for an http source whose link expired (since 1.9): the provider that found it
+   * is asked again for the same file. `not_found`: the reference predates renewal, the provider
+   * is gone, can't be asked now, or no longer lists the file.
+   */
+  renewHttp: call<{ ref: string }, HttpLink, 'not_found' | 'vpn_required'>({ since: 9 }),
 });
 export type Sources = typeof sources;

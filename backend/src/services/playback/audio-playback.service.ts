@@ -68,6 +68,10 @@ export interface AudioPlaybackPreferences {
   avoidAudioConversion?: boolean;
   /** Plays a TV remux (HLS) instead of converted audio, once one is ready (see TvRemuxService). */
   playsRemux?: boolean;
+  /** Plays an MPEG-TS file as it is (the TV's AVPlay); browsers can't. */
+  nativeMpegTs?: boolean;
+  /** Provider-supplied skip windows for this source; merged over chapter-derived ones. */
+  externalSkip?: ExternalSkip;
 }
 
 /**
@@ -168,6 +172,77 @@ const INTRO_CHAPTER =
   /^(?:intro|opening(?:\s+(?:song|theme|credits|titles))?|op\d*|title\s+sequence|main\s+titles)$/;
 /** Longer "intros" are mislabelled episode content and are not offered for skipping. */
 const MAX_INTRO_SECONDS = 5 * 60;
+/** Provider-supplied intros longer than this are mislabelled content, not an opening. */
+const MAX_EXTERNAL_INTRO_SECONDS = 600;
+
+/** Provider-supplied skip windows (from an http source's resolved link), in seconds. */
+export interface ExternalSkip {
+  introStartSeconds?: number;
+  introEndSeconds?: number;
+  creditsStartSeconds?: number;
+  creditsEndSeconds?: number;
+}
+
+type SkipFields = Pick<
+  PlaybackDelivery,
+  'creditsEndSeconds' | 'creditsStartSeconds' | 'introEndSeconds' | 'introStartSeconds'
+>;
+
+/**
+ * Provider skip windows over chapter-derived ones, per pair: a valid external intro replaces
+ * the chapter intro without touching credits, and vice versa. A pair that is invalid (negative,
+ * non-finite, unordered, starting at or past the duration, or an intro over 600s) is dropped
+ * whole, leaving the chapter pair standing. Ends are clamped to a known duration. Credits may
+ * be start-only: only `creditsStartSeconds` is set, as for chapters without a resume point.
+ */
+export function mergeExternalSkip(
+  chapter: SkipFields,
+  external: ExternalSkip | undefined,
+  durationSeconds: number
+): SkipFields {
+  const result = { ...chapter };
+  if (!external) return result;
+  const knownDuration =
+    Number.isFinite(durationSeconds) && durationSeconds > 0 ? durationSeconds : undefined;
+  const finite = (value: number | undefined): value is number =>
+    value !== undefined && Number.isFinite(value);
+
+  if (finite(external.introStartSeconds) && finite(external.introEndSeconds)) {
+    const start = external.introStartSeconds;
+    const end = knownDuration
+      ? Math.min(external.introEndSeconds, knownDuration)
+      : external.introEndSeconds;
+    if (
+      start >= 0 &&
+      external.introEndSeconds > start &&
+      external.introEndSeconds - start <= MAX_EXTERNAL_INTRO_SECONDS &&
+      (!knownDuration || start < knownDuration) &&
+      end > start
+    ) {
+      result.introStartSeconds = start;
+      result.introEndSeconds = end;
+    }
+  }
+
+  if (finite(external.creditsStartSeconds)) {
+    const start = external.creditsStartSeconds;
+    if (start >= 0 && (!knownDuration || start < knownDuration)) {
+      if (external.creditsEndSeconds === undefined) {
+        result.creditsStartSeconds = start;
+        delete result.creditsEndSeconds;
+      } else if (finite(external.creditsEndSeconds) && external.creditsEndSeconds > start) {
+        const end = knownDuration
+          ? Math.min(external.creditsEndSeconds, knownDuration)
+          : external.creditsEndSeconds;
+        if (end > start) {
+          result.creditsStartSeconds = start;
+          result.creditsEndSeconds = end;
+        }
+      }
+    }
+  }
+  return result;
+}
 
 function chapterTitle(chapter: { tags?: { title?: string } }): string {
   return (chapter.tags?.title ?? '').trim().toLowerCase();
@@ -237,13 +312,7 @@ export function explicitIntro(
   return { start, end };
 }
 
-function chapterFields(
-  probe: ProbeResult,
-  durationSeconds: number
-): Pick<
-  PlaybackDelivery,
-  'creditsEndSeconds' | 'creditsStartSeconds' | 'introEndSeconds' | 'introStartSeconds'
-> {
+function chapterFields(probe: ProbeResult, durationSeconds: number): SkipFields {
   const credits = explicitCredits(probe, durationSeconds);
   const intro = explicitIntro(probe, durationSeconds);
   return {
@@ -251,6 +320,33 @@ function chapterFields(
     ...(credits?.end !== undefined ? { creditsEndSeconds: credits.end } : {}),
     ...(intro ? { introStartSeconds: intro.start, introEndSeconds: intro.end } : {}),
   };
+}
+
+function isMpegTs(formatName: string | undefined): boolean {
+  return (formatName ?? '').split(',').some(format => format.trim().toLowerCase() === 'mpegts');
+}
+
+/**
+ * The profile, constraint and level bytes (hex) of an H.264 stream's \`avc1.\` codec string: from
+ * its \`avcC\` header (MP4, Matroska), or from the sequence parameter set at the head of Annex B
+ * extradata (MPEG-TS).
+ */
+export function avcCodecBytes(extradata: string | undefined): string | undefined {
+  const hex = extradata
+    ?.split('\n')
+    .map(line => line.match(/^[\da-f]{8}:\s+((?:[\da-f]{2,4} ?)+)/i)?.[1] ?? '')
+    .join('')
+    .replace(/\s/g, '')
+    .toLowerCase();
+  if (!hex) return undefined;
+  if (hex.startsWith('01')) return hex.length >= 8 ? hex.slice(2, 8) : undefined;
+  // Annex B: a start code, then a NAL unit of type 7 (SPS): its next three bytes.
+  for (let index = hex.indexOf('000001'); index >= 0; index = hex.indexOf('000001', index + 2)) {
+    if (index % 2) continue;
+    const header = Number.parseInt(hex.slice(index + 6, index + 8), 16);
+    if ((header & 0x1f) === 7 && hex.length >= index + 14) return hex.slice(index + 8, index + 14);
+  }
+  return undefined;
 }
 
 function nativeHevcContainer(formatName: string | undefined): 'matroska' | 'mp4' | undefined {
@@ -328,6 +424,11 @@ export function deliveryFromProbe(
   if (!video || !Number.isFinite(durationSeconds) || durationSeconds <= 0) {
     throw new AudioPlaybackError('The selected source has no usable video duration.', 422);
   }
+  const skipFields = mergeExternalSkip(
+    chapterFields(probe, durationSeconds),
+    preferences.externalSkip,
+    durationSeconds
+  );
   const supported = preferences.supportedAudioCodecs ?? ['aac', 'mp3', 'opus', 'vorbis', 'flac'];
   if (audio && !supported.includes(audio.codec ?? '') && preferences.nativeAudioTracks) {
     // A player that switches tracks itself plays a decodable track (e.g. the AC-3 beside a
@@ -353,12 +454,14 @@ export function deliveryFromProbe(
     video.codec_name === 'h264' &&
     (/1[0-6](?:le|be)$/.test(video.pix_fmt ?? '') ||
       /^High (?:10|4:2:2|4:4:4)/i.test(video.profile ?? ''));
-  const avc = video.extradata?.match(/00000000:\s+([\da-f ]+)/i)?.[1].replace(/\s/g, '');
-  const usableAvc =
-    video.codec_name === 'h264' && !highBitDepthAvc && !!avc?.startsWith('01') && avc.length >= 8;
+  const avc = avcCodecBytes(video.extradata);
+  const usableAvc = video.codec_name === 'h264' && !highBitDepthAvc && !!avc;
   const hevc = video.codec_name === 'hevc' ? hevcCodec(video.extradata) : undefined;
   const copyHevc = !!hevc && preferences.supportedMseVideoCodecs?.includes('hevc');
   const nativeContainer = nativeHevcContainer(probe.format?.format_name);
+  // MPEG-TS (an HLS source's segments): only clients saying so play it as a file; browsers get
+  // the video copied into fragmented MP4.
+  const playableContainer = !isMpegTs(probe.format?.format_name) || !!preferences.nativeMpegTs;
   const nativeVideo =
     !highBitDepthAvc &&
     (preferences.supportedVideoCodecs === undefined ||
@@ -368,13 +471,14 @@ export function deliveryFromProbe(
         ? preferences.allowHevc !== false
         : nativeContainer !== undefined &&
           preferences.nativeHevcContainers.includes(nativeContainer)));
-  let videoCodec = usableAvc ? `avc1.${avc!.slice(2, 8)}` : copyHevc ? hevc : undefined;
+  let videoCodec = usableAvc ? `avc1.${avc}` : copyHevc ? hevc : undefined;
   const wantsTranscode =
     (highBitDepthAvc && convertHevc) ||
     (video.codec_name === 'hevc' &&
       convertHevc &&
       !copyHevc &&
       (!nativeVideo ||
+        !playableContainer ||
         !compatible ||
         (defaultAudioTrackIndex !== (audioTracks.find(track => track.isDefault)?.index ?? 0) &&
           !preferences.nativeAudioTracks)));
@@ -400,7 +504,11 @@ export function deliveryFromProbe(
     compatible = !audio || supported.includes(audioCodec ?? '');
   }
   const direct =
-    nativeVideo && !transcodeVideo && compatible && (!selectionRequiresConversion || !videoCodec);
+    playableContainer &&
+    nativeVideo &&
+    !transcodeVideo &&
+    compatible &&
+    (!selectionRequiresConversion || !videoCodec);
   const audioCodecs: Record<string, string> = {
     aac: 'mp4a.40.2',
     mp3: 'mp4a.69',
@@ -424,12 +532,12 @@ export function deliveryFromProbe(
       videoCodec: video.codec_name === 'hevc' ? 'hevc' : 'h264',
       audioCodec,
       durationSeconds,
-      ...chapterFields(probe, durationSeconds),
+      ...skipFields,
       mimeType: '',
       audioTracks,
       defaultAudioTrackIndex,
     };
-  if (!nativeVideo && !copyHevc && !transcodeVideo)
+  if ((!nativeVideo || (!playableContainer && !videoCodec)) && !copyHevc && !transcodeVideo)
     throw new AudioConversionRequiredError(
       video.codec_name === 'hevc'
         ? 'This client cannot decode H.265 and video conversion is disabled.'
@@ -454,7 +562,7 @@ export function deliveryFromProbe(
     audioTracks,
     defaultAudioTrackIndex,
     durationSeconds,
-    ...chapterFields(probe, durationSeconds),
+    ...skipFields,
     mimeType: audio?.mimeType ?? `video/mp4; codecs="${videoCodec}, mp4a.40.2"`,
   };
 }
@@ -480,7 +588,7 @@ export function audioConversionArgs(
     '-protocol_whitelist',
     'http,tcp',
     '-format_whitelist',
-    'matroska,webm,mov,avi,asf,flv,ogg,mp3',
+    'matroska,webm,mov,avi,asf,flv,ogg,mp3,mpegts',
     '-ss',
     String(startSeconds),
     '-noaccurate_seek',
@@ -818,7 +926,7 @@ export class AudioPlaybackService {
         '-protocol_whitelist',
         'http,tcp',
         '-format_whitelist',
-        'matroska,webm,mov,avi,asf,flv,ogg,mp3',
+        'matroska,webm,mov,avi,asf,flv,ogg,mp3,mpegts',
         // Container headers carry everything inspected; the 5 MB default waits on extra pieces.
         '-probesize',
         String(PROBE_SIZE_BYTES),

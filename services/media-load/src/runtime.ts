@@ -3,6 +3,7 @@ import { join } from 'node:path';
 
 import type {
   EncryptedStorageLayout,
+  HttpLink,
   ImportedSource,
   PiecesUpdate,
   SourceDescriptor,
@@ -37,6 +38,7 @@ const RESTART_KEYS = [
   'CONTENT_CONNECTION_LIMIT',
   'CONTENT_CONNECTION_BUDGET',
   'DISABLE_DISCOVERY',
+  'TORRENTS_ALLOWED',
   'STATIC_TRACKERS',
   'BEST_TRACKERS_DOWNLOAD_URL',
   'BLACKLISTED_TRACKERS_DOWNLOAD_URL',
@@ -139,7 +141,11 @@ export class MediaLoadRuntime {
       else {
         const start = (async () => {
           try {
-            await this.start(next.DISABLE_DISCOVERY ? undefined : await resolveDhtBootstrap());
+            await this.start(
+              next.DISABLE_DISCOVERY || !next.TORRENTS_ALLOWED
+                ? undefined
+                : await resolveDhtBootstrap()
+            );
           } catch (error) {
             this.settings = previous;
             throw error;
@@ -160,12 +166,23 @@ export class MediaLoadRuntime {
     if (restartKeys.length)
       logger.warn('MediaLoad', `Restart the service to apply: ${restartKeys.join(', ')}`);
     const { downloads, storage } = this.running;
-    downloads.client.throttleDownload?.(Number(next.CONTENT_DOWNLOAD_LIMIT));
-    downloads.client.throttleUpload?.(Number(next.CONTENT_UPLOAD_LIMIT));
-    if (previous?.CONTENT_SEED_DURATION_SECONDS !== next.CONTENT_SEED_DURATION_SECONDS) {
-      await downloads.rescheduleSeedExpiry();
+    try {
+      if (previous?.HTTP_ALLOWED && !next.HTTP_ALLOWED) await downloads.stopHttpDownloads();
+      downloads.client.throttleDownload?.(Number(next.CONTENT_DOWNLOAD_LIMIT));
+      downloads.client.throttleUpload?.(Number(next.CONTENT_UPLOAD_LIMIT));
+      if (previous?.CONTENT_SEED_DURATION_SECONDS !== next.CONTENT_SEED_DURATION_SECONDS) {
+        await downloads.rescheduleSeedExpiry();
+      }
+      if (previous?.TORRENTS_ALLOWED !== next.TORRENTS_ALLOWED) {
+        await downloads.setTorrentAllowed(next.TORRENTS_ALLOWED);
+      }
+      await storage.reload();
+    } catch (error) {
+      // Not applied in full: put back the settings from before, so the host's retry compares
+      // against them and applies the changes again, instead of finding nothing changed.
+      if (this.settings === next) this.settings = previous;
+      throw error;
     }
-    await storage.reload();
     return { restartKeys };
   }
 
@@ -183,7 +200,14 @@ export class MediaLoadRuntime {
       const downloads = new DownloadService(storage, config, dhtBootstrap, {
         networkAllowed: this.networkAllowed(),
       });
-      const transfers = new TransferStats(downloads.client, database.getTransferRepository());
+      const transfers = new TransferStats(
+        {
+          get torrents() {
+            return downloads.allTorrents();
+          },
+        },
+        database.getTransferRepository()
+      );
       transfers.start();
       const remux = new RemuxService({
         repository: database.getRemuxRepository(),
@@ -233,7 +257,16 @@ export class MediaLoadRuntime {
       magnetLink: descriptor.magnetLink,
       size: descriptor.size || 0,
       ...(descriptor.file ? { file: Buffer.from(descriptor.file, 'base64') } : {}),
+      ...(descriptor.transport === 'http'
+        ? { transport: 'http' as const, filename: descriptor.filename || 'video' }
+        : {}),
     });
+  }
+
+  /** @throws ErrorWithStatus `unknown_source` when the host has not sent the descriptor. */
+  async putLink(sourceId: number, link: HttpLink): Promise<void> {
+    await this.source(sourceId);
+    this.running.downloads.putLink(sourceId, link);
   }
 
   /** @throws ErrorWithStatus `unknown_source` when the host has not sent the descriptor. */

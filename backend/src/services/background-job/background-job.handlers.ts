@@ -12,6 +12,7 @@ import type { WatchOnceCleanupService } from '@services/playback/watch-once-clea
 import type { ProgressService } from '@services/progress/progress.service';
 import type { SourceMetadataFileService } from '@services/source';
 import type { SourceService } from '@services/source/source.service';
+import { knowsFiles } from '@services/source/source-transport';
 import type { StorageCleanupService } from '@services/storage/storage-cleanup.service';
 import { byPlaybackRank } from '@utils/streaming-score.util';
 
@@ -269,12 +270,12 @@ export function registerBackgroundJobHandlers({
       );
       // Known fakes never become background downloads.
       let source = sources
-        .filter(candidate => candidate.file && candidate.hasVideo !== false)
+        .filter(candidate => knowsFiles(candidate) && candidate.hasVideo !== false)
         .sort(byPlaybackRank())[0];
       if (!source && sources[0]) {
         await sourceService.processSourceMetadata(sources[0].id);
         source = (await sourceService.getSourcesForMovie(media.local.id))
-          .filter(candidate => candidate.file && candidate.hasVideo !== false)
+          .filter(candidate => knowsFiles(candidate) && candidate.hasVideo !== false)
           .sort(byPlaybackRank())[0];
       }
       if (!source) {

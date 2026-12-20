@@ -8,6 +8,10 @@ export interface EngineSettings {
   CONTENT_CONNECTION_BUDGET: number;
   CONTENT_SEED_DURATION_SECONDS: number;
   DISABLE_DISCOVERY: boolean;
+  /** False in http-only mode: no torrent is attached, seeded or restored (see MEDIA_LOAD_ALLOWED_TRANSPORTS). */
+  TORRENTS_ALLOWED: boolean;
+  /** False in torrent-only mode: no http source is attached (see MEDIA_LOAD_ALLOWED_TRANSPORTS). */
+  HTTP_ALLOWED: boolean;
   STORAGE_PAD_FILE_SIZES: boolean;
   STATIC_TRACKERS: string[];
   BEST_TRACKERS_DOWNLOAD_URL: string;
@@ -40,6 +44,21 @@ export class InvalidSettingsError extends Error {
     super(`Invalid media load settings: ${keys.join(', ')}`);
   }
 }
+
+/**
+ * Which transports move bytes: both, unless the setting names only one; anything else names an
+ * invalid key.
+ */
+const transportsAllowed = (
+  value: string | undefined,
+  invalid: string[]
+): { torrents: boolean; http: boolean } => {
+  const setting = (value ?? '').trim().toLowerCase();
+  if (setting === 'http-only') return { torrents: false, http: true };
+  if (setting === 'torrent-only') return { torrents: true, http: false };
+  if (!['', 'all'].includes(setting)) invalid.push('MEDIA_LOAD_ALLOWED_TRANSPORTS');
+  return { torrents: true, http: true };
+};
 
 /**
  * Parse applied values (every schema key, defaults filled in by the host) into settings.
@@ -75,6 +94,7 @@ export const parseEngineSettings = (
     if (value === '') return fallback;
     return ['true', '1', 'yes'].includes(value);
   };
+  const transports = transportsAllowed(values.MEDIA_LOAD_ALLOWED_TRANSPORTS, invalid);
   const settings: EngineSettings = {
     CONTENT_DOWNLOAD_LIMIT: size('CONTENT_DOWNLOAD_LIMIT'),
     CONTENT_UPLOAD_LIMIT: size('CONTENT_UPLOAD_LIMIT'),
@@ -82,6 +102,8 @@ export const parseEngineSettings = (
     CONTENT_CONNECTION_BUDGET: integer('CONTENT_CONNECTION_BUDGET', 1),
     CONTENT_SEED_DURATION_SECONDS: integer('CONTENT_SEED_DURATION_SECONDS', 0),
     DISABLE_DISCOVERY: flag('DISABLE_DISCOVERY'),
+    TORRENTS_ALLOWED: transports.torrents,
+    HTTP_ALLOWED: transports.http,
     // On unless turned off: a value the host left out must not drop the padding.
     STORAGE_PAD_FILE_SIZES: flag('STORAGE_PAD_FILE_SIZES', true),
     STATIC_TRACKERS: (values.STATIC_TRACKERS ?? '')

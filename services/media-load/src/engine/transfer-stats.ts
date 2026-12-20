@@ -1,8 +1,8 @@
 import type { TransferState } from '@miauwatch/service-contracts';
-import type { Torrent } from 'webtorrent';
 
 import { logger } from '../lib/logger';
 import type { TransferRepository, TransferWindow } from '../storage/transfer.repository';
+import type { Download } from './download/types';
 
 type Live = Pick<TransferState, 'downloadSpeed' | 'peers' | 'uploadSpeed'>;
 
@@ -24,8 +24,8 @@ const IDLE: Live = { downloadSpeed: 0, uploadSpeed: 0, peers: 0 };
  */
 export class TransferStats {
   /** Byte counters of each torrent at the end of the previous window (they start at 0). */
-  private readonly counters = new WeakMap<Torrent, { received: number; uploaded: number }>();
-  private peerCounts = new Map<Torrent, { sum: number; count: number }>();
+  private readonly counters = new WeakMap<Download, { received: number; uploaded: number }>();
+  private peerCounts = new Map<Download, { sum: number; count: number }>();
   private live = new Map<number, Live>();
   private ticks = 0;
   private windowStart: number;
@@ -36,7 +36,7 @@ export class TransferStats {
   private readonly retentionMs: number;
 
   constructor(
-    private readonly client: { torrents: Torrent[] },
+    private readonly client: { torrents: Download[] },
     private readonly repository: TransferRepository,
     options: TransferStatsOptions = {}
   ) {

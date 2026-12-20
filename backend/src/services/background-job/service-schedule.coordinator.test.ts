@@ -6,7 +6,7 @@ import { configureFakerSeed } from '@__test-utils__/utils';
 
 import { ServiceScheduleCoordinator } from './service-schedule.coordinator';
 
-const setupTest = (ready: boolean, enabled = true) => {
+const setupTest = (ready: boolean, enabled = true, setting?: string) => {
   const jobs = {
     connect: jest.fn().mockResolvedValue(undefined),
     schedule: jest.fn().mockResolvedValue(undefined),
@@ -26,6 +26,7 @@ const setupTest = (ready: boolean, enabled = true) => {
     CATALOG_SEASON_SYNC_INTERVAL: 5,
   };
   const config = {
+    get: jest.fn((key: string) => (key === 'SOURCE_ALLOWED_TRANSPORTS' ? setting : undefined)),
     getOrThrow: jest.fn((key: string) => values[key]),
     subscribeChanges: jest.fn().mockReturnValue(jest.fn()),
   };
@@ -100,6 +101,22 @@ describe('ServiceScheduleCoordinator', () => {
     expect(jobs.schedule).toHaveBeenCalledWith(
       expect.objectContaining({ job: 'security.cleanup', intervalSeconds: 86400, runOnStart: true })
     );
+    await coordinator.stop();
+  });
+
+  it('does not schedule torrent-traffic seeds in http-only mode, and removes persisted ones', async () => {
+    const { coordinator, jobs } = setupTest(true, true, 'http-only');
+    await jest.advanceTimersByTimeAsync(0);
+
+    expect(jobs.schedule).not.toHaveBeenCalledWith(
+      expect.objectContaining({ job: 'source.stats' })
+    );
+    expect(jobs.schedule).not.toHaveBeenCalledWith(
+      expect.objectContaining({ job: 'source.metadata' })
+    );
+    expect(jobs.schedule).toHaveBeenCalledWith(expect.objectContaining({ job: 'source.discover' }));
+    expect(jobs.removeSchedule).toHaveBeenCalledWith('source.stats', 'source-stats-seed');
+    expect(jobs.removeSchedule).toHaveBeenCalledWith('source.metadata', 'source-metadata-seed');
     await coordinator.stop();
   });
 

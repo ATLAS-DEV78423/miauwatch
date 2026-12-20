@@ -405,6 +405,33 @@ describe('SourceService', () => {
       ]);
     });
 
+    it('searches an episode again when the server transport ceiling changes', async () => {
+      const { service, mockSourcesClient, mockContentSourceRepository, mockConfigService } =
+        withStats({
+          preferProviders: [],
+          exhaustive: false,
+        });
+      let ceiling = 'http-only';
+      mockConfigService.get.mockImplementation(((key: string) =>
+        key === 'SOURCE_ALLOWED_TRANSPORTS' ? ceiling : undefined) as never);
+      mockContentSourceRepository.upsertByHash.mockResolvedValue(createMockContentSource());
+      const getTVReleases = (
+        service as never as {
+          getTVReleases: (...args: unknown[]) => Promise<unknown>;
+        }
+      ).getTVReleases.bind(service);
+      const episode = { showImdbId: 'tt1', showTmdbId: 1, seasonNumber: 1, episodeNumber: 4 };
+
+      await getTVReleases({ ...episode });
+      await getTVReleases({ ...episode });
+      ceiling = 'torrent-only';
+      await getTVReleases({ ...episode });
+
+      expect(mockSourcesClient.search).toHaveBeenCalledTimes(2);
+      expect(mockSourcesClient.search.mock.calls[0][0].transport).toBe('http');
+      expect(mockSourcesClient.search.mock.calls[1][0].transport).toBe('torrent');
+    });
+
     it("asks a movie's best providers first, and credits each stored source", async () => {
       const { service, providerStats, mockSourcesClient, mockContentSourceRepository, mockMovie } =
         withStats({ preferProviders: ['ilcorsaronero'], exhaustive: false });
@@ -613,6 +640,38 @@ describe('SourceService', () => {
     });
   });
 
+  it('judges an http source by its file name, and leaves one without it unjudged', async () => {
+    const mocks = setupTest();
+    const availability = { recordFiles: jest.fn().mockResolvedValue(true) };
+    const service = new SourceService({
+      db: mocks.mockDatabase,
+      peers: mocks.mockPeers,
+      sourcesClient: mocks.mockSourcesClient as never,
+      magnetService: mocks.mockSourceMetadataFileService,
+      config: mocks.mockConfigService,
+      ...sourceServiceDependencies(),
+      availability: availability as never,
+    });
+    const http = createMockContentSource({
+      id: 31,
+      transport: 'http',
+      filename: 'Show S01E02.ts',
+      url: 'sealed',
+      size: 0,
+      hasVideo: null,
+      file: undefined,
+    });
+    mocks.mockContentSourceRepository.findById.mockResolvedValue(http);
+    expect(await service.verifySource(31)).toBe(true);
+    expect(availability.recordFiles).toHaveBeenCalledWith(31, [
+      { path: 'Show S01E02.ts', length: 1 },
+    ]);
+
+    mocks.mockContentSourceRepository.findById.mockResolvedValue({ ...http, filename: undefined });
+    expect(await service.verifySource(31)).toBeNull();
+    expect(availability.recordFiles).toHaveBeenCalledTimes(1);
+  });
+
   describe('episode availability', () => {
     const now = Date.parse('2026-10-19T12:00:00Z');
 
@@ -644,6 +703,188 @@ describe('SourceService', () => {
         })
       ).toEqual([]);
       expect(findByEpisodeId).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('admin transport ceiling', () => {
+    const withCeiling = (ceiling: string) => {
+      const mocks = setupTest();
+      mocks.mockConfigService.get.mockImplementation(((key: string) =>
+        key === 'SOURCE_ALLOWED_TRANSPORTS' ? ceiling : undefined) as never);
+      return mocks;
+    };
+    const httpStored = () => createMockContentSource({ id: 71, transport: 'http' });
+    const torrentStored = () => createMockContentSource({ id: 72 });
+
+    it('http-only ceiling: the on-demand search asks http and stored torrents are not offered', async () => {
+      const { service, mockMovie, mockSourcesClient, mockContentSourceRepository } =
+        withCeiling('http-only');
+      const httpSource = httpStored();
+      const torrentSource = torrentStored();
+      mockContentSourceRepository.findByMovieId
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValue([httpSource, torrentSource]);
+
+      const sources = await service.getSourcesForMovieWithOnDemandSearch(
+        { ...mockMovie, contentDirectoriesSearched: [] },
+        5_000
+      );
+
+      expect(mockSourcesClient.search.mock.calls[0][0].transport).toBe('http');
+      expect(sources).toEqual([httpSource]);
+    });
+
+    it('http-only ceiling: a background movie search asks http', async () => {
+      const { service, mockSourcesClient } = withCeiling('http-only');
+
+      await service.searchSourcesForMovies();
+
+      expect(mockSourcesClient.search.mock.calls[0][0].transport).toBe('http');
+      expect(mockSourcesClient.search.mock.calls[0][0].purpose).toBe('background');
+    });
+
+    it('torrent-only ceiling: searches and offers torrent only', async () => {
+      const { service, mockMovie, mockSourcesClient, mockContentSourceRepository } =
+        withCeiling('torrent-only');
+      const httpSource = httpStored();
+      const torrentSource = torrentStored();
+      mockContentSourceRepository.findByMovieId
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValue([httpSource, torrentSource]);
+
+      const sources = await service.getSourcesForMovieWithOnDemandSearch(
+        { ...mockMovie, contentDirectoriesSearched: [] },
+        5_000
+      );
+
+      expect(mockSourcesClient.search.mock.calls[0][0].transport).toBe('torrent');
+      expect(sources).toEqual([torrentSource]);
+    });
+
+    it("ceiling 'all': both transports are offered and a background search asks for both", async () => {
+      const { service, mockMovie, mockSourcesClient, mockContentSourceRepository } =
+        withCeiling('all');
+      const httpSource = httpStored();
+      const torrentSource = torrentStored();
+      mockContentSourceRepository.findByMovieId.mockResolvedValue([httpSource, torrentSource]);
+
+      expect(await service.getSourcesForMovie(mockMovie.id)).toEqual([httpSource, torrentSource]);
+
+      await service.searchSourcesForMovies();
+      expect(mockSourcesClient.search.mock.calls[0][0].transport).toBeUndefined();
+    });
+
+    it('exposes the ceiling-effective transport from the server setting alone', () => {
+      const httpOnly = withCeiling('http-only').service;
+      expect(httpOnly.effectiveTransport()).toBe('http');
+
+      const torrentOnly = withCeiling('torrent-only').service;
+      expect(torrentOnly.effectiveTransport()).toBe('torrent');
+
+      const unset = setupTest().service;
+      expect(unset.effectiveTransport()).toBeUndefined();
+      expect(withCeiling('all').service.effectiveTransport()).toBeUndefined();
+    });
+
+    it('http-only ceiling: an episode search asks http and stored torrent associations are not offered', async () => {
+      const { service, mockSourcesClient, mockContentSourceRepository, mockDatabase } =
+        withCeiling('http-only');
+      const association = {
+        episodeId: 5,
+        sourceId: 11,
+        matchKind: 'single',
+        source: { id: 11, transport: 'torrent', broadcasters: 0, languages: [], hasVideo: true },
+      };
+      const episodeSources = mockDatabase.getEpisodeSourceRepository() as never as {
+        findByEpisodeId: jest.Mock;
+        associate: jest.Mock;
+      };
+      episodeSources.findByEpisodeId
+        .mockResolvedValueOnce([association])
+        .mockResolvedValue([association]);
+      episodeSources.associate = jest.fn().mockResolvedValue(undefined);
+      mockContentSourceRepository.upsertByHash.mockResolvedValue(
+        createMockContentSource({ id: 11 })
+      );
+
+      const offered = await service.getSourcesForEpisodeWithOnDemandSearch({
+        episodeId: 5,
+        showImdbId: 'tt1234567',
+        seasonNumber: 1,
+        episodeNumber: 8,
+        airDate: '2020-01-01',
+      });
+
+      expect(mockSourcesClient.search.mock.calls[0][0].transport).toBe('http');
+      expect(offered).toEqual([]);
+    });
+
+    it('http-only ceiling: torrent stats scrapes and metadata fetches never run', async () => {
+      const {
+        service,
+        mockContentSourceRepository,
+        mockSourceMetadataFileService,
+        mockSourcesClient,
+      } = withCeiling('http-only');
+      mockContentSourceRepository.findById.mockResolvedValue({
+        ...torrentStored(),
+        hasVideo: null,
+        file: undefined,
+        magnetLink: 'magnet:?xt=urn:btih:abc',
+      });
+
+      await service.processSourceStats(72);
+      expect(mockSourceMetadataFileService.getStats).not.toHaveBeenCalled();
+
+      await service.processSourceMetadata(72);
+      expect(mockSourcesClient.torrentFile).not.toHaveBeenCalled();
+      expect(mockSourceMetadataFileService.getSourceMetadataFile).not.toHaveBeenCalled();
+    });
+
+    it('http-only ceiling: a torrent source is not verified from peers, an http one still is by name', async () => {
+      const mocks = withCeiling('http-only');
+      const availability = { recordFiles: jest.fn().mockResolvedValue(true) };
+      const service = new SourceService({
+        db: mocks.mockDatabase,
+        peers: mocks.mockPeers,
+        sourcesClient: mocks.mockSourcesClient as never,
+        magnetService: mocks.mockSourceMetadataFileService,
+        config: mocks.mockConfigService,
+        ...sourceServiceDependencies(),
+        availability: availability as never,
+      });
+      mocks.mockContentSourceRepository.findById.mockResolvedValue({
+        ...torrentStored(),
+        hasVideo: null,
+        file: undefined,
+        magnetLink: 'magnet:?xt=urn:btih:abc',
+      });
+      expect(await service.verifySource(72)).toBeNull();
+      expect(
+        mocks.mockSourceMetadataFileService.getPlaybackTorrentMetadataFile
+      ).not.toHaveBeenCalled();
+
+      mocks.mockContentSourceRepository.findById.mockResolvedValue({
+        ...httpStored(),
+        filename: 'Show S01E02.ts',
+        url: 'sealed',
+        size: 0,
+        hasVideo: null,
+      });
+      expect(await service.verifySource(71)).toBe(true);
+      expect(availability.recordFiles).toHaveBeenCalledTimes(1);
+    });
+
+    it('http-only ceiling: metadata and stats jobs are not seeded', async () => {
+      const { service, mockContentSourceRepository } = withCeiling('http-only');
+
+      await service.seedSourceMetadataJobs();
+      expect(mockContentSourceRepository.getNextSourcesToProcess).not.toHaveBeenCalled();
+
+      await service.seedSourceStatsJobs();
+      expect(mockContentSourceRepository.findSourceThatNeedsStatsUpdate).not.toHaveBeenCalled();
     });
   });
 

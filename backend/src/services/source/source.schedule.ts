@@ -1,7 +1,13 @@
 import type { ConfigService } from '@mytypes/configuration';
 import type { BackgroundJobSchedule } from '@services/background-job/background-job.types';
 
-export function sourceSchedules(config: ConfigService): BackgroundJobSchedule[] {
+import { effectiveTransportOf } from './source-transport';
+
+/** Schedules whose work is torrent traffic: not seeded at all in http-only mode. */
+const TORRENT_TRAFFIC_JOBS = new Set(['source.metadata', 'source.stats']);
+
+/** Every source schedule, for removal regardless of the current transport setting. */
+export function allSourceSchedules(config: ConfigService): BackgroundJobSchedule[] {
   return [
     {
       job: 'source.discover',
@@ -64,4 +70,15 @@ export function sourceSchedules(config: ConfigService): BackgroundJobSchedule[] 
       runOnStart: true,
     },
   ];
+}
+
+/**
+ * The source schedules to install: in http-only mode the torrent-traffic seeds (metadata
+ * fetches, tracker scrapes) are not scheduled at all. Execution gates in SourceService cover
+ * jobs already queued; the coordinator removes persisted schedules this omits.
+ */
+export function sourceSchedules(config: ConfigService): BackgroundJobSchedule[] {
+  const all = allSourceSchedules(config);
+  if (effectiveTransportOf(config.get?.('SOURCE_ALLOWED_TRANSPORTS')) !== 'http') return all;
+  return all.filter(schedule => !TORRENT_TRAFFIC_JOBS.has(schedule.job));
 }

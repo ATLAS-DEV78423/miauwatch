@@ -29,10 +29,21 @@ describe('availabilityOf', () => {
 });
 
 describe('SourceAvailabilityService', () => {
-  const setupTest = ({ changed = true, linkedSources = [{ hasVideo: false }] } = {}) => {
+  const setupTest = ({
+    changed = true,
+    linkedSources = [{ hasVideo: false }],
+    setting,
+    judgedTransport = 'torrent',
+  }: {
+    changed?: boolean;
+    linkedSources?: Array<{ hasVideo: boolean | null; transport?: string }>;
+    setting?: string;
+    judgedTransport?: string;
+  } = {}) => {
     const contentSources = {
       setHasVideo: jest.fn().mockResolvedValue(changed),
       findByMovieId: jest.fn().mockResolvedValue(linkedSources),
+      findById: jest.fn().mockResolvedValue({ transport: judgedTransport }),
       findQuality: jest.fn().mockResolvedValue({ quality: 'FHD', sourceType: 'BLURAY' }),
     };
     const movieQuery = {
@@ -55,7 +66,10 @@ describe('SourceAvailabilityService', () => {
             : undefined,
     } as unknown as Database;
     const notifications = { playableAvailable: jest.fn(), episodeAvailable: jest.fn() };
-    const service = new SourceAvailabilityService(database, notifications);
+    const config = {
+      get: jest.fn((key: string) => (key === 'SOURCE_ALLOWED_TRANSPORTS' ? setting : undefined)),
+    };
+    const service = new SourceAvailabilityService(database, notifications, config);
     const changes = jest.fn();
     service.onChange(changes);
     return { service, contentSources, notifications, changes, episodeSources };
@@ -168,5 +182,39 @@ describe('SourceAvailabilityService', () => {
       2: 'pending',
       3: 'pending',
     });
+  });
+
+  it('http-only: a verified torrent does not make a movie available', async () => {
+    const { service } = setupTest({
+      setting: 'http-only',
+      linkedSources: [
+        { hasVideo: true, transport: 'torrent' },
+        { hasVideo: null, transport: 'http' },
+      ],
+    });
+
+    await expect(service.forMovie({ id: 7, sourceSearchComplete: true })).resolves.toBe('pending');
+  });
+
+  it('http-only: a verified torrent does not make an episode available', async () => {
+    const { service, episodeSources } = setupTest({ setting: 'http-only' });
+    episodeSources.find.mockResolvedValue([
+      { episodeId: 1, source: { hasVideo: true, transport: 'torrent' } },
+    ]);
+
+    const availability = await service.forEpisodes([1]);
+
+    expect(availability.get(1)).toBe('pending');
+  });
+
+  it('http-only: a torrent source proving real does not notify waiting users', async () => {
+    const { service, notifications } = setupTest({
+      setting: 'http-only',
+      linkedSources: [{ hasVideo: true, transport: 'http' }],
+    });
+
+    await service.recordFiles(1, realFiles);
+
+    expect(notifications.playableAvailable).not.toHaveBeenCalled();
   });
 });

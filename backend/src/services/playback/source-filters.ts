@@ -1,6 +1,7 @@
 import { VideoCodec } from '@miauwatch/source-metadata-extractor';
 
 import type { ContentSource } from '@entities/content-source.entity';
+import { knowsFiles } from '@services/source/source-transport';
 import { byPlaybackRank } from '@utils/streaming-score.util';
 
 /**
@@ -11,7 +12,7 @@ import { byPlaybackRank } from '@utils/streaming-score.util';
  * @returns Filtered sources that can be streamed without delay
  */
 export function filterStreamableSources(sources: ContentSource[]): ContentSource[] {
-  return sources.filter(source => source.file && source.hasVideo !== false);
+  return sources.filter(source => knowsFiles(source) && source.hasVideo !== false);
 }
 
 /**

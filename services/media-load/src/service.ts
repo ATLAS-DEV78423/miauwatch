@@ -158,7 +158,7 @@ export function createMediaLoadService(options: MediaLoadServiceOptions = {}): {
         details: {
           vpn: vpn.state,
           engine: runtime.started ? engine().downloads.getStatus().status : 'stopped',
-          torrents: runtime.started ? engine().downloads.client.torrents.length : 0,
+          torrents: runtime.started ? engine().downloads.allTorrents().length : 0,
           scrapes: scrapes?.batcher.stats ?? null,
         },
       };
@@ -181,6 +181,8 @@ export function createMediaLoadService(options: MediaLoadServiceOptions = {}): {
     swarmStats: async ({ hash }, ctx) => {
       if (typeof hash !== 'string') return ctx.fail('invalid_hash', 'hash must be a string');
       return peerCall(ctx, async () => {
+        if (runtime.started && !engine().downloads.torrentsAllowed())
+          return ctx.fail('scrape_unavailable', 'Torrents are off (http-only mode)');
         try {
           return await batcher().scrape(hash);
         } catch (error) {
@@ -191,6 +193,7 @@ export function createMediaLoadService(options: MediaLoadServiceOptions = {}): {
     },
 
     putSource: ({ source }) => runtime.putSource(source),
+    putLink: ({ sourceId, link }, ctx) => engineCall(ctx, () => runtime.putLink(sourceId, link)),
     sourceMetadataFile: ({ link, hash, timeoutMs }, ctx) =>
       peerEngineCall(ctx, async () => ({
         file: (await engine().downloads.getSourceMetadataFile(link, hash, timeoutMs)).toString(

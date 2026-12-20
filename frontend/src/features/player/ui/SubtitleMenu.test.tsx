@@ -236,6 +236,33 @@ describe('SubtitleMenu', () => {
     expect(screen.getByRole('slider', { name: 'Subtitle timing adjustment' })).toBeInTheDocument();
   });
 
+  it('labels a track from this source with its own source label', () => {
+    renderMenu({
+      candidates: [candidate('http-en', 'en', 'http-source')],
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'English tracks' }));
+    const tracks = screen.getByRole('group', { name: 'Subtitle tracks' });
+    expect(within(tracks).getByRole('radio', { name: 'Track 1' })).toHaveAccessibleDescription(
+      'From this source · http-en release'
+    );
+  });
+
+  it('does not say nothing was found online when only a track from this source is at hand', async () => {
+    const { onSearch, rerender } = renderMenu({
+      candidates: [candidate('http-it', 'it', 'http-source')],
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Italian tracks' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Search online' }));
+    expect(onSearch).toHaveBeenCalledWith('it');
+    rerender({ searchingLanguage: 'it' });
+    rerender({ searchingLanguage: null });
+    // The provider answered, but a non-local track is at hand, so no note
+    await act(async () => undefined);
+    expect(
+      screen.queryByText('No more subtitles found online for this language.')
+    ).not.toBeInTheDocument();
+  });
+
   it('draws the sheet over the container it is given', () => {
     const container = document.createElement('div');
     document.body.append(container);

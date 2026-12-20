@@ -1,5 +1,4 @@
 import { rm } from 'fs/promises';
-import type { Torrent } from 'webtorrent';
 
 import EncryptedChunkStore from '../../chunk-stores/encrypted-chunk-store/encrypted-chunk-store';
 import { logger } from '../../lib/logger';
@@ -12,17 +11,14 @@ import { createEncryptedLayout, findEncryptedStore, isFileStored } from './layou
 import type { PlaybackBandwidth } from './playback-bandwidth';
 import type { SeedScheduler } from './seed-scheduler';
 import type { TorrentAttacher } from './torrent-attacher';
+import type { Download } from './types';
 
 /** Make WebTorrent treat a verified piece as missing again. */
-const unverifyPiece = (torrent: Torrent, index: number): void => {
-  const internals = torrent as unknown as {
-    _markUnverified?: (piece: number) => void;
-    _reservations?: unknown[];
-  };
-  if (internals._markUnverified) internals._markUnverified(index);
+const unverifyPiece = (torrent: Download, index: number): void => {
+  if (torrent._markUnverified) torrent._markUnverified(index);
   else torrent.bitfield.set(index, false);
   // A verified piece has no reservation list; request bookkeeping needs one to fetch it again.
-  if (internals._reservations) internals._reservations[index] = [];
+  if (torrent._reservations) torrent._reservations[index] = [];
 };
 
 /**
@@ -71,9 +67,9 @@ export class StorageHooks {
       return;
     }
 
-    const torrent = await this.torrents.client.get(hash);
+    const torrent = this.torrents.get(hash);
     if (torrent) {
-      await Promise.resolve(this.torrents.client.remove(torrent, { destroyStore: true }));
+      await this.torrents.remove(torrent, { destroyStore: true });
       logger.info('DownloadService', `Removed torrent for deleted storage: ${storage.location}`);
     }
     await rm(storage.location, { recursive: true, force: true });
@@ -108,11 +104,11 @@ export class StorageHooks {
           if (live.bitfield.get(piece)) unverifyPiece(live, piece);
         }
       }
-      (live as unknown as { done: boolean }).done = false;
+      live.done = false;
     }
 
     const store =
-      (live && findEncryptedStore((live as unknown as { store?: unknown }).store)) ??
+      (live && findEncryptedStore(live.store)) ??
       new EncryptedChunkStore(layout.pieceLength, {
         path: storage.location,
         name: layout.storeName,

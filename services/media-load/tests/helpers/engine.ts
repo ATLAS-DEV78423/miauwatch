@@ -94,6 +94,8 @@ export const TEST_SETTINGS: EngineSettings = {
   CONTENT_CONNECTION_BUDGET: 200,
   CONTENT_SEED_DURATION_SECONDS: 3600,
   DISABLE_DISCOVERY: false,
+  TORRENTS_ALLOWED: true,
+  HTTP_ALLOWED: true,
   STORAGE_PAD_FILE_SIZES: false,
   STATIC_TRACKERS: ['udp://tracker1.example.com:1337', 'udp://tracker2.example.com:1337'],
   BEST_TRACKERS_DOWNLOAD_URL: 'https://example.com/trackers_best.txt',

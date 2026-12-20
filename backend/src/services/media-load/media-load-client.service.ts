@@ -4,6 +4,7 @@ import {
   type ClaimKind,
   type ClaimRequest,
   type EncryptedStorageLayout,
+  type HttpLink,
   type ImportedSource,
   mediaLoad,
   type MediaLoadError,
@@ -46,6 +47,8 @@ const ENGINE_ERRORS = new Set<string>([
   'scrape_timeout',
   'scrape_unavailable',
   'invalid_hash',
+  'source_link_expired',
+  'source_changed',
 ] satisfies Array<MediaLoadError | 'invalid_hash' | 'scrape_timeout' | 'scrape_unavailable'>);
 
 const toEngineError = (error: unknown): unknown =>
@@ -63,7 +66,22 @@ export const sourceDescriptor = (source: ContentSource): SourceDescriptor => ({
   magnetLink: source.magnetLink,
   size: Number(source.size) || 0,
   ...(source.file?.length ? { file: Buffer.from(source.file).toString('base64') } : {}),
+  ...(source.transport === 'http'
+    ? { transport: 'http' as const, filename: source.filename ?? undefined }
+    : {}),
 });
+
+const isExpiredLink = (error: unknown) =>
+  error instanceof ContractError && error.code === 'source_link_expired';
+
+/** Fetches an http source's current link (from the sources service). */
+/**
+ * An http source's link: `renew` when one was already handed over, so the service lost or was
+ * refused it, and the stored link (the one it had) would be refused again.
+ */
+export type LinkResolver = (source: ContentSource, renew: boolean) => Promise<HttpLink>;
+/** Sources a link was handed over for, remembered for this many sources. */
+const MAX_LINKED_SOURCES = 1000;
 
 /** Hands the backend's recorded storage to the service; see `setStorageHandoff`. */
 export type StorageHandoff = (client: MediaLoadClientService) => Promise<void>;
@@ -119,6 +137,28 @@ export class MediaLoadClientService extends RemoteService<typeof mediaLoad> {
     await this.client.attach({
       securityKey: this.config.getOrThrow('SOURCE_SECURITY_KEY'),
     });
+  }
+
+  private linkResolver: LinkResolver | null = null;
+  /** Sources a link was handed to the service for (oldest first). */
+  private linked = new Set<number>();
+
+  /** How an http source's link is fetched when the service has none or its host refused it. */
+  setLinkResolver(resolver: LinkResolver): void {
+    this.linkResolver = resolver;
+  }
+
+  /** Fetches an http source's current link and hands it to the service. */
+  private async sendLink(source: ContentSource, renew: boolean): Promise<void> {
+    if (!this.linkResolver)
+      throw new ErrorWithStatus('No link resolver for http sources', 'source_link_expired');
+    const link = await this.linkResolver(source, renew);
+    // The service may forget the source while the link is resolved: describe it again then.
+    await this.withDescribed(source, () => this.client.putLink({ sourceId: source.id, link }));
+    this.linked.delete(source.id);
+    this.linked.add(source.id);
+    if (this.linked.size > MAX_LINKED_SOURCES)
+      this.linked.delete(this.linked.values().next().value!);
   }
 
   private handoff: StorageHandoff | null = null;
@@ -218,19 +258,35 @@ export class MediaLoadClientService extends RemoteService<typeof mediaLoad> {
     this.described.set(source.id, hasFile || (!force && Boolean(known)));
   }
 
-  /** Run a call that names `source`, describing it first (and again if the service forgot it). */
+  /**
+   * Run a call that names `source`, describing it first (and again if the service forgot it). An
+   * HTTP source may need both its stored link and, if already expired, one provider renewal.
+   */
   private async withSource<T>(source: ContentSource, run: () => Promise<T>): Promise<T> {
+    let nextLink: 'renew' | 'stored' | undefined = this.linked.has(source.id) ? 'renew' : 'stored';
+    try {
+      for (;;) {
+        try {
+          return await this.withDescribed(source, run);
+        } catch (error) {
+          if (source.transport !== 'http' || !nextLink || !isExpiredLink(error)) throw error;
+          await this.sendLink(source, nextLink === 'renew');
+          nextLink = nextLink === 'stored' ? 'renew' : undefined;
+        }
+      }
+    } catch (error) {
+      throw toEngineError(error);
+    }
+  }
+
+  private async withDescribed<T>(source: ContentSource, run: () => Promise<T>): Promise<T> {
     try {
       await this.describe(source);
       return await run();
     } catch (error) {
-      if (!isUnknownSource(error)) throw toEngineError(error);
-      try {
-        await this.describe(source, true);
-        return await run();
-      } catch (retryError) {
-        throw toEngineError(retryError);
-      }
+      if (!isUnknownSource(error)) throw error;
+      await this.describe(source, true);
+      return await run();
     }
   }
 

@@ -78,6 +78,19 @@ export const sourceConfigurationDefinition = serviceConfiguration({
       example: '48',
       transform: transforms.number({ min: 1 }),
     }),
+    SOURCE_ALLOWED_TRANSPORTS: variable({
+      label: 'Allowed transports',
+      description:
+        'The transports this server may search for and offer: http-only asks for and offers HTTP sources only (torrent is fully off), torrent-only torrent sources only. All (the default, also when unset) allows both.',
+      options: {
+        all: 'All transports: torrent and http sources',
+        'http-only': 'HTTP only: HTTP sources, no torrent connections',
+        'torrent-only': 'Torrent only: torrent sources, no http sources',
+      },
+      defaultValue: 'all',
+      required: false,
+      transform: transforms.enum({ values: ['all', 'http-only', 'torrent-only'] as const }),
+    }),
     LEAK_TOLERANCE: variable({
       description: 'How long before an episode airs to begin searching for sources',
       required: false,

@@ -136,6 +136,21 @@ export const createMediaLoadConfigSchema = (
           required: false,
           inputType: 'boolean',
         },
+        {
+          key: 'MEDIA_LOAD_ALLOWED_TRANSPORTS',
+          label: 'Allowed transports',
+          description:
+            "The transports this engine may move bytes for. Unset, it follows the backend's SOURCE_ALLOWED_TRANSPORTS. http-only attaches no torrent: active torrents are fenced and removed, seeding and startup restores do not run, and the DHT stays off; bytes already stored stay readable.",
+          options: {
+            all: 'All transports: torrent and http sources',
+            'http-only': 'HTTP only: HTTP sources, no torrent connections',
+            'torrent-only': 'Torrent only: torrent sources, no http sources',
+          },
+          example: 'all',
+          defaultValue: 'all',
+          required: false,
+          inputType: 'select',
+        },
         text({
           key: 'STORAGE_THRESHOLD',
           description:

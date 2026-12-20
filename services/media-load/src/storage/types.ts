@@ -9,11 +9,21 @@ export type { ClaimKind, EncryptedStorageLayout };
 /** A source as the backend described it (`putSource`); the engine fetches it by hash. */
 export interface ContentSource {
   id: number;
+  /** A torrent's info hash, or an http source's key. */
   hash: string;
+  /** Empty for an http source. */
   magnetLink: string;
   size: number;
   file?: Buffer;
+  /** Absent: a torrent. */
+  transport?: 'torrent' | 'http';
+  /** Http sources: the name of the single file the source is. */
+  filename?: string;
 }
+
+/** Whether a source is fetched over HTTP rather than BitTorrent. */
+export const isHttpSource = (source: Pick<ContentSource, 'transport'>): boolean =>
+  source.transport === 'http';
 
 /** One stored source: what is downloaded, where, and what it is charged. */
 export interface Storage {

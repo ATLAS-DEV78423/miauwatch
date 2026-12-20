@@ -1,3 +1,4 @@
+import type { HttpLink, SourceTransport } from '@miauwatch/service-contracts';
 import type { TrackerMetadata } from '@miauwatch/source-metadata-extractor';
 
 import type { HttpClient } from '../http/http-client';
@@ -50,6 +51,11 @@ export interface RawResult {
   hash?: string;
   magnet?: string;
   torrentUrl?: string;
+  /**
+   * A direct link to the file, for http sources (no torrent): fetched with `headers`, which the
+   * host may require (a Referer, a cookie). A result with a link names its file in `files[0]`.
+   */
+  link?: HttpLink;
   /** A page to resolve a download link from, for providers whose rows lack one. */
   detailsUrl?: string;
   size?: number;
@@ -81,6 +87,8 @@ export interface Provider {
   readonly name: string;
   readonly kind: 'cardigann' | 'torznab' | 'stremio' | 'http';
   readonly caps: ProviderCaps;
+  /** The transports this provider can serve; a transport search asks only those that can. */
+  readonly transports: SourceTransport[];
   readonly rate: { perMinute: number; minIntervalMs: number; dailyBudget: number | null };
   readonly requiresFlareSolverr: boolean;
   /** A sentence from the definition describing the indexer. */

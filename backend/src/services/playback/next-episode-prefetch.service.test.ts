@@ -440,6 +440,21 @@ describe('NextEpisodePrefetchService', () => {
     ]);
   });
 
+  it('prepares the next episode with no per-user mode', async () => {
+    const { start, preparation } = setupTest({
+      playable: [11],
+      ranking: [11],
+    });
+
+    start(10);
+    await settle();
+
+    expect(preparation.prepare).toHaveBeenCalledWith(
+      episode,
+      expect.objectContaining({ resolveOnly: true })
+    );
+  });
+
   it('does not replace confirmed English with a Japanese-only conversion alternative', async () => {
     const { start, sessions, downloads, events } = setupTest({
       audioLanguage: 'en',

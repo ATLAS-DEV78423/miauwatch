@@ -128,6 +128,7 @@ export function parseItems(xml: string): { results: RawResult[]; error: string |
 
 export class TorznabProvider implements Provider {
   readonly kind = 'torznab' as const;
+  readonly transports: Provider['transports'] = ['torrent'];
   readonly rate: Provider['rate'] = { perMinute: 30, minIntervalMs: 1000, dailyBudget: null };
   readonly requiresFlareSolverr = false;
   readonly maxPages = 1;

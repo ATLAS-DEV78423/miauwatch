@@ -99,7 +99,7 @@ export class SeedScheduler {
     await this.storageService.detachCompletedStorage(sourceId, async () => {
       const storage = await this.storageService.getStorageBySource(sourceId);
       const torrent = this.torrents.torrentAt(storage?.location);
-      if (torrent) await this.torrents.client.remove(torrent, { destroyStore: false });
+      if (torrent) await this.torrents.remove(torrent, { destroyStore: false });
     });
     this.cancel(sourceId);
     logger.info('DownloadService', `Stopped seeding source ${sourceId}; encrypted files retained`);

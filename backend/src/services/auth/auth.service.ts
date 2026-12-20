@@ -380,7 +380,12 @@ export class AuthService {
       .findByUserAndSession(userId, sessionId)
       .then(token =>
         token?.user && token.expiresAt > new Date()
-          ? { userId, sessionId, email: token.user.email, role: token.user.role }
+          ? {
+              userId,
+              sessionId,
+              email: token.user.email,
+              role: token.user.role,
+            }
           : null
       );
     const check: SessionCheck = { until: now + SESSION_CHECK_TTL_MS, session };

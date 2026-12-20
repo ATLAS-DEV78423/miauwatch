@@ -27,7 +27,13 @@ export class SourceRepository {
   /** Store or replace a descriptor. A descriptor without a file keeps a file stored earlier. */
   async put(source: ContentSource): Promise<void> {
     const descriptor = this.encryption.encryptString(
-      JSON.stringify({ hash: source.hash, magnetLink: source.magnetLink, size: source.size })
+      JSON.stringify({
+        hash: source.hash,
+        magnetLink: source.magnetLink,
+        size: source.size,
+        // A torrent's descriptor keeps its old shape.
+        ...(source.transport === 'http' ? { transport: 'http', filename: source.filename } : {}),
+      })
     );
     const file = isTorrentFile(source.file) ? this.encryption.encryptBuffer(source.file) : null;
     this.db

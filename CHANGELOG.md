@@ -58,6 +58,8 @@ Release notes for viewers and self-hosters. See the [detailed changelog](DETAILE
 - Regular episodes no longer play a special, spin-off or another show with the same episode number. Existing bad links are cleaned up on upgrade. An anime pack only satisfies a source search once it is known to contain the requested episode.
 - Anime specials and OVAs can match their anime database titles as well as their catalog titles, including names with words run together. Multi-episode entries also need the right episode number. Miauwatch searches for in-series specials by title and uses Kitsu IDs and Kitsu episode numbering with addons that support them, including when Kitsu splits a season.
 - When the player looks for a source that can play without conversion, it compares actual resolution when possible. A replacement can be at most one quality step lower, such as 720p for 1080p. The search takes at most 20 seconds.
+- Sources behind Cloudflare or DDoS-Guard checks are faster with FlareSolverr: once a site's check is passed, the server reuses it for later searches instead of opening a browser every time. Searches that send forms or data to such a site also work now.
+- Stremio addons that give direct download links or HLS streams instead of torrents (debrid services, file hosts, streaming sites) now play. The server downloads these files the same way as torrents, encrypted on disk; an HLS stream is kept as one video file.
 - A movie source search that finds sources the server already knows no longer fails when it runs right after the server starts.
 
 ### Samsung TV

@@ -118,14 +118,23 @@ function byName(languages: Iterable<string>, first: string): string[] {
   );
 }
 
+/** Where a track comes from, as shown under it. */
+function subtitlesProviderText(provider: SubtitleCandidateDto['provider']): string {
+  switch (provider) {
+    case 'embedded':
+      return translate('subtitles.embedded');
+    case 'torrent':
+      return translate('subtitles.files');
+    case 'http-source':
+      return translate('subtitles.source');
+    default:
+      return translate('subtitles.online');
+  }
+}
+
 /** A track as a choice: its number in the language (and SDH), with where it comes from under it. */
 function trackOption(candidate: SubtitleCandidateDto, index: number): RadioOption {
-  const source =
-    candidate.provider === 'embedded'
-      ? translate('subtitles.embedded')
-      : candidate.provider === 'torrent'
-        ? translate('subtitles.files')
-        : translate('subtitles.online');
+  const source = subtitlesProviderText(candidate.provider);
   return {
     value: candidate.id,
     label: [

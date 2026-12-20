@@ -1,5 +1,6 @@
 import type {
   ClaimRequest,
+  HttpLink,
   PlaybackHealth,
   StorageActivity,
   WarmupRangeProgress,
@@ -23,12 +24,14 @@ import { DownloadLifecycle, type StartDownloadOptions } from './download/downloa
 import { DownloadStatus } from './download/download-status';
 import { EngineStartup } from './download/engine-startup';
 import { FileStreamer } from './download/file-streamer';
+import { getTorrentPieceCount } from './download/layout';
 import { PlaybackBandwidth } from './download/playback-bandwidth';
 import { PlaybackState } from './download/playback-state';
 import { SeedScheduler } from './download/seed-scheduler';
 import { StorageHooks } from './download/storage-hooks';
-import { TorrentAttacher } from './download/torrent-attacher';
+import { TorrentAttacher, type TorrentAttacherOptions } from './download/torrent-attacher';
 import type {
+  Download,
   DownloadProgress,
   EngineStatus,
   GreedyDownload,
@@ -75,15 +78,19 @@ export class DownloadService {
   private readonly claimSweep: NodeJS.Timeout;
 
   constructor(
-    storageService: StorageService,
+    private readonly storageService: StorageService,
     config: EngineConfig,
     /** DHT bootstrap nodes (`ip:port`); see `resolveDhtBootstrap`. Default: the DHT's own. */
     dhtBootstrap?: string[],
-    { networkAllowed = true }: { networkAllowed?: boolean } = {}
+    {
+      networkAllowed = true,
+      http,
+    }: { networkAllowed?: boolean; http?: TorrentAttacherOptions['http'] } = {}
   ) {
     this.torrents = new TorrentAttacher(config, {
       dhtBootstrap,
       networkAllowed,
+      http,
       streamStats: () => ({
         activeStreams: this.playback.streamCount,
         activeSources: this.playback.activeSourceIds().length,
@@ -187,6 +194,47 @@ export class DownloadService {
     if (allowed) await this.startup.restoreIfPending();
   }
 
+  /** Whether torrents may move bytes at all (false in http-only mode). */
+  torrentsAllowed(): boolean {
+    return this.torrents.torrentsAllowed;
+  }
+
+  /**
+   * The transport cutoff. Off: every real torrent is fenced (trackers/peers stop now), its
+   * progress saved and removed from the client, seed timers cancelled and any waiting seeding
+   * restore dropped — stored pieces stay readable and http sources are untouched. On again:
+   * a seeding restore that waited runs; new claims attach torrents as before.
+   */
+  async setTorrentAllowed(allowed: boolean): Promise<void> {
+    if (allowed) {
+      await this.startup.restoreIfPending();
+      return;
+    }
+    this.startup.clearRestorePending();
+    this.torrents.fenceTorrents();
+    for (const torrent of [...this.torrents.client.torrents]) {
+      const sourceIds = [...(this.tracker.sourcesOf(torrent) ?? [])];
+      const [first] = sourceIds;
+      if (first !== undefined && torrent.bitfield?.buffer) {
+        await this.storageService
+          .updateDownloadProgress({
+            sourceId: first,
+            downloadedPieces: new Uint8Array(torrent.bitfield.buffer),
+            totalPieces: getTorrentPieceCount(torrent),
+            size: torrent.length,
+          })
+          .catch(() => undefined);
+      }
+      for (const sourceId of sourceIds) this.seeding.cancel(sourceId);
+      await this.torrents.remove(torrent, { destroyStore: false }).catch(() => undefined);
+    }
+  }
+
+  /** Stop HTTP transfers without deleting their stored pieces. */
+  async stopHttpDownloads(): Promise<void> {
+    await this.torrents.stopHttpDownloads();
+  }
+
   /** Apply the current seed duration to completed downloads without resetting playback claims. */
   rescheduleSeedExpiry(): Promise<void> {
     return this.seeding.rescheduleSeedExpiry();
@@ -263,6 +311,16 @@ export class DownloadService {
   }
 
   // Sources and torrents
+
+  /** Every attached download, torrents and http sources (see `TorrentAttacher.all`). */
+  allTorrents(): Download[] {
+    return this.torrents.all();
+  }
+
+  /** An http source's current link (see `TorrentAttacher.putLink`). */
+  putLink(sourceId: number, link: HttpLink): void {
+    this.torrents.putLink(sourceId, link);
+  }
 
   generateLink(hash: string, trackers: string[], name = ''): string {
     return this.torrents.generateLink(hash, trackers, name);

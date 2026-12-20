@@ -35,6 +35,7 @@ export const subtitles: Translation<typeof english> = {
   'subtitles.back': 'Atgal',
   'subtitles.moreLanguages': 'Daugiau kalbų',
   'subtitles.files': 'Iš failų',
+  'subtitles.source': 'Iš šio šaltinio',
   'subtitles.synchronize': 'Sinchronizuoti subtitrus',
   'subtitles.offsetValue': '{offset} s',
   'subtitles.count': '({count})',

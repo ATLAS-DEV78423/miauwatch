@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 
 import { defineService, type Service } from '@miauwatch/contract';
-import { sources } from '@miauwatch/service-contracts';
+import { type HttpLink, sources } from '@miauwatch/service-contracts';
 import { VpnGuard, vpnSettingsFrom } from '@miauwatch/vpn-guard';
 import { z } from 'zod';
 
@@ -10,9 +10,10 @@ import { AnimeResolver } from './anime/resolver';
 import { SourcesConfigService } from './config/config.service';
 import { openDatabase } from './db/database';
 import { TORRENTIO_ID, TORRENTIO_MANIFEST } from './db/migrations';
-import { Store } from './db/store';
+import { BudgetExceeded, ProviderCoolingDown, Store } from './db/store';
 import type { ResolveHost } from './http/destination';
-import { type Fetch, HttpClient } from './http/http-client';
+import { type Fetch, HttpClient, RateLimitError } from './http/http-client';
+import { httpLink } from './normalize/http-link';
 import { Planner } from './planner/planner';
 import { AdminError, ProviderAdmin } from './providers/admin';
 import { DefinitionIndex } from './providers/cardigann/definition-index';
@@ -20,6 +21,7 @@ import { DefinitionStore } from './providers/cardigann/definition-store';
 import { parseSources } from './providers/cardigann/sources';
 import { disableProviders, preloadProviders } from './providers/preload';
 import { Registry } from './providers/registry';
+import type { ProviderQuery, RawResult } from './providers/types';
 import { RepositoryService } from './repositories/repository.service';
 import { TorrentFileService } from './torrent-file/torrent-file.service';
 import { createSeal } from './util/seal';
@@ -62,8 +64,43 @@ const searchSchema = z
       .regex(/^[a-z]{2,3}$/)
       .optional(),
     exhaustive: z.boolean().optional(),
+    acceptHttp: z.boolean().optional(),
+    transport: z.enum(['torrent', 'http']).optional(),
   })
   .refine(r => r.media.kind === 'movie' || (r.season !== undefined && r.episode !== undefined));
+const httpRefSchema = z.object({ ref: z.string().min(1).max(32000) });
+const sealedLinkSchema = z.object({
+  // Only a reference sealed for an http source: a torrent's `fileRef` holds a URL with the
+  // provider's key or passkey, which must never come back in plain text.
+  kind: z.literal('http'),
+  provider: z.string(),
+  url: z.string(),
+  headers: z.record(z.string(), z.unknown()).optional(),
+  format: z.unknown().optional(),
+  mirrors: z.unknown().optional(),
+  stripPrefixUntilTsSync: z.unknown().optional(),
+  // Carried through opaquely like the fields above; `httpLink` re-validates them on resolve.
+  subtitles: z.unknown().optional(),
+  skip: z.unknown().optional(),
+  // What `renewHttp` asks the provider again; absent on refs sealed before renewal existed.
+  renew: z
+    .object({
+      query: z.object({ kind: z.enum(['movie', 'tv', 'anime']) }).passthrough(),
+      file: z.string(),
+      size: z.number(),
+    })
+    .optional(),
+});
+
+/** An http link's file location, stable across re-signing (only the query changes). */
+const linkPath = (url: string): string | null => {
+  try {
+    const parsed = new URL(url);
+    return parsed.origin + parsed.pathname;
+  } catch {
+    return null;
+  }
+};
 const fileSchema = z.object({
   hash: z.string().regex(/^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$/),
   fileRef: z.string().max(16000).optional(),
@@ -315,6 +352,77 @@ export function createSourcesService(options: SourcesServiceOptions): {
         if (!(await vpn.isProtected(signal)))
           return ctx.fail('vpn_required', 'Sources require a protected connection');
         return files.resolve(hash, fileRef, signal);
+      });
+    },
+    // The link sealed into the candidate, while its provider is still configured. Links are not
+    // re-fetched from the provider yet: one whose link expires is searched for again.
+    resolveHttp: async (input, ctx) => {
+      const parsed = httpRefSchema.safeParse(input);
+      if (!parsed.success) return ctx.fail('not_found', 'Invalid http source reference');
+      return track(async () => {
+        const signal = AbortSignal.any([ctx.signal, stopping.signal]);
+        if (!(await vpn.isProtected(signal)))
+          return ctx.fail('vpn_required', 'Sources require a protected connection');
+        let sealed: z.infer<typeof sealedLinkSchema>;
+        try {
+          sealed = sealedLinkSchema.parse(JSON.parse(codec.open(parsed.data.ref)));
+        } catch {
+          return ctx.fail('not_found', 'Invalid http source reference');
+        }
+        const provider = (await registry.providers()).find(p => p.id === sealed.provider);
+        const link = provider ? httpLink(sealed.url, sealed.headers, sealed) : null;
+        if (!link) return ctx.fail('not_found', 'The http source is no longer available');
+        return link;
+      });
+    },
+    // The link renewed: the provider that found it is asked again, live, for the same query, and
+    // the same file is picked from its answer (same location, else same name and size).
+    renewHttp: async (input, ctx) => {
+      const parsed = httpRefSchema.safeParse(input);
+      if (!parsed.success) return ctx.fail('not_found', 'Invalid http source reference');
+      return track(async () => {
+        const signal = AbortSignal.any([ctx.signal, stopping.signal]);
+        if (!(await vpn.isProtected(signal)))
+          return ctx.fail('vpn_required', 'Sources require a protected connection');
+        let sealed: z.infer<typeof sealedLinkSchema>;
+        try {
+          sealed = sealedLinkSchema.parse(JSON.parse(codec.open(parsed.data.ref)));
+        } catch {
+          return ctx.fail('not_found', 'Invalid http source reference');
+        }
+        const provider = (await registry.providers()).find(p => p.id === sealed.provider);
+        if (!provider || !sealed.renew)
+          return ctx.fail('not_found', 'The http source can not be renewed');
+        let results: RawResult[];
+        try {
+          results = await planner.renew(provider, sealed.renew.query as ProviderQuery, signal);
+        } catch (error) {
+          if (signal.aborted) throw error;
+          // Out of budget, rate-limited or cooling down is not the provider failing (as in a search).
+          if (
+            !(
+              error instanceof BudgetExceeded ||
+              error instanceof RateLimitError ||
+              error instanceof ProviderCoolingDown
+            )
+          )
+            store.failure(provider.id, error);
+          return ctx.fail('not_found', 'The http source can not be renewed');
+        }
+        const { file, size } = sealed.renew;
+        const path = linkPath(sealed.url);
+        const withLink = results.filter((r): r is RawResult & { link: HttpLink } => !!r.link);
+        const sameFile = (r: RawResult) =>
+          (r.files?.[0] ?? r.title) === file && Math.max(0, Number(r.size) || 0) === size;
+        // The same file (name and size): at the same location first, else moved. A generic
+        // `/stream?file=…` path names no file on its own. Ambiguous is not found.
+        const same = withLink.filter(sameFile);
+        const atPath = path === null ? [] : same.filter(r => linkPath(r.link.url) === path);
+        const pool = atPath.length ? atPath : same;
+        const match = pool.length === 1 ? pool[0] : undefined;
+        const link = match ? httpLink(match.link.url, match.link.headers, match.link) : null;
+        if (!link) return ctx.fail('not_found', 'The http source is no longer available');
+        return link;
       });
     },
   });

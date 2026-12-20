@@ -1,4 +1,10 @@
 export {
+  isInternalHost,
+  publicAddress,
+  type ResolveHost,
+  resolveHost,
+} from './public-destination.js';
+export {
   detectGluetun,
   GLUETUN_HEALTH_URL,
   type GluetunState,

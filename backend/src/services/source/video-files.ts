@@ -3,7 +3,7 @@
  * media-load service.
  */
 
-const VIDEO_EXTENSION = /\.(?:mp4|mkv|avi|mov|wmv|flv|webm|m4v)$/i;
+const VIDEO_EXTENSION = /\.(?:mp4|mkv|avi|mov|wmv|flv|webm|m4v|ts|m2ts)$/i;
 
 /** Video container by extension, ignoring case (releases ship `Movie.MKV` too). */
 export const isVideoFile = (filename: string) => VIDEO_EXTENSION.test(filename);

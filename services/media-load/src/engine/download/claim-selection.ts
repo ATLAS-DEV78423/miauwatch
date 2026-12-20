@@ -1,5 +1,4 @@
 import type { ClaimRequest } from '@miauwatch/service-contracts';
-import type { Torrent } from 'webtorrent';
 
 import { logger } from '../../lib/logger';
 import type { StorageService } from '../../storage/storage.service';
@@ -13,7 +12,7 @@ import {
 } from './constants';
 import { getTorrentPieceCount, prefixPieces } from './layout';
 import type { TorrentAttacher } from './torrent-attacher';
-import type { StreamSelectingTorrent } from './types';
+import type { Download } from './types';
 
 /** A claim request as stored: its range resolved and its lifetime turned into an expiry. */
 export const claimInput = (claim: ClaimRequest): ClaimInput => {
@@ -28,7 +27,7 @@ export const claimInput = (claim: ClaimRequest): ClaimInput => {
 };
 
 /** File and piece selections are independent in WebTorrent; clear both. */
-export const clearSelection = (torrent: Torrent): void => {
+export const clearSelection = (torrent: Download): void => {
   torrent.files?.forEach(file => file.deselect());
   const pieceCount = torrent.pieces?.length ?? 0;
   if (pieceCount > 0) torrent.deselect?.(0, pieceCount - 1);
@@ -50,7 +49,7 @@ export class ClaimSelection {
    */
   private readonly tailSelections = new Map<
     number,
-    { torrent: StreamSelectingTorrent; tails: Array<{ range: [number, number]; tag: () => void }> }
+    { torrent: Download; tails: Array<{ range: [number, number]; tag: () => void }> }
   >();
 
   constructor(
@@ -173,7 +172,7 @@ export class ClaimSelection {
           );
           // Called by WebTorrent as the tail downloads; it is what tells this selection apart.
           const tag = () => undefined;
-          (torrent as StreamSelectingTorrent)._select(
+          torrent._select(
             tail.firstPiece,
             tail.lastPiece,
             want.priority + TAIL_PRIORITY_BOOST,
@@ -183,8 +182,7 @@ export class ClaimSelection {
           tails.push({ range: [tail.firstPiece, tail.lastPiece], tag });
         }
       }
-      if (tails.length)
-        this.tailSelections.set(sourceId, { torrent: torrent as StreamSelectingTorrent, tails });
+      if (tails.length) this.tailSelections.set(sourceId, { torrent, tails });
     }).finally(() => this.onSelectionChanged());
   }
 

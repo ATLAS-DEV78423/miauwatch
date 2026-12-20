@@ -153,7 +153,11 @@ describe('auth routes account creation', () => {
     app.use('*', async (c, next) => {
       c.set('sessionInfo', {
         sessionId: 'admin-session',
-        user: { id: 'admin-1', email: 'admin@example.com', role: UserRole.ADMIN },
+        user: {
+          id: 'admin-1',
+          email: 'admin@example.com',
+          role: UserRole.ADMIN,
+        },
       });
       await next();
     });

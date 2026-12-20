@@ -2,6 +2,7 @@ import { access, constants, mkdir } from 'fs/promises';
 
 import { logger } from '../../lib/logger';
 import type { StorageService } from '../../storage/storage.service';
+import { isHttpSource } from '../../storage/types';
 import type { EngineConfig } from '../engine-config';
 import type { ClaimSelection } from './claim-selection';
 import type { CompletionTracker } from './completion-tracker';
@@ -48,6 +49,16 @@ export class EngineStartup {
   /** The network was just blocked; a restore pass running now must not count as complete. */
   noteNetworkBlocked(): void {
     this.networkBlocks++;
+  }
+
+  /** Torrents were turned off: a restore that waited must not resurrect seeding later. */
+  clearRestorePending(): void {
+    this.restorePending = false;
+  }
+
+  /** Whether torrents may move bytes at all (false in http-only mode). */
+  private torrentsAllowed(): boolean {
+    return this.config.getOrThrow('TORRENTS_ALLOWED') !== false;
   }
 
   async init(): Promise<void> {
@@ -112,6 +123,7 @@ export class EngineStartup {
 
   /** The network is allowed again: run a seeding restore that waited for it. */
   async restoreIfPending(): Promise<void> {
+    if (!this.torrentsAllowed()) return;
     if (this.restorePending && this._initStatus.status === 'ready') {
       this.restorePending = false;
       await this.restoreCompletedDownloads().catch(error =>
@@ -121,6 +133,12 @@ export class EngineStartup {
   }
 
   private async restoreCompletedDownloads(): Promise<void> {
+    // Torrents off (http-only): nothing restores, and nothing is left pending for later. An http
+    // source's window still ends: it is scheduled (or ended) here, as the restore would.
+    if (!this.torrentsAllowed()) {
+      await this.endHttpWindows();
+      return;
+    }
     // Seeding reaches peers: wait for a protected connection (`setNetworkAllowed`).
     if (!this.torrents.isNetworkAllowed) {
       this.restorePending = true;
@@ -168,6 +186,21 @@ export class EngineStartup {
     }
   }
 
+  /** Schedules the end of every completed http source's window, and ends those already over. */
+  private async endHttpWindows(): Promise<void> {
+    const completed = (await this.storageService.getStoragesWithCompletion()) ?? [];
+    for (const storage of completed) {
+      if (storage.localOnly || !storage.contentSource || !isHttpSource(storage.contentSource))
+        continue;
+      if (this.seeding.seedDeadline(storage.videoCompletedAt!) <= Date.now())
+        await this.seeding.detachOrRetry(
+          storage.sourceId,
+          `Could not detach expired source ${storage.sourceId}`
+        );
+      else this.seeding.scheduleSeedExpiry(storage);
+    }
+  }
+
   /** Under the source lock: attach a completed source again if it should still seed. */
   private async restoreSeeding(sourceId: number): Promise<void> {
     const current = await this.storageService.getStorageBySource(sourceId);
@@ -180,6 +213,12 @@ export class EngineStartup {
     ) {
       return;
     }
+    // An http source has no swarm to seed to: nothing to attach, but its window still ends.
+    if (isHttpSource(current.contentSource)) {
+      this.seeding.scheduleSeedExpiry(current);
+      return;
+    }
+    if (!this.torrentsAllowed()) return;
     const torrent = await this.torrents.addTorrentWithLock(current.contentSource, current);
     const savedLayout =
       current.encryptedLayout ?? createEncryptedLayout(torrent, current.contentSource.hash);

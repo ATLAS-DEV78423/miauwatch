@@ -23,6 +23,7 @@ import type {
 import type { SourceWarmupController } from '@services/preload/source-warmup.controller';
 import { findResumeFraction } from '@services/progress/resume-fraction';
 import type { SourceHealthService } from '@services/source/source-health.service';
+import type { SourcesClientService } from '@services/sources-client/sources-client.service';
 import { viewerLanguages } from '@utils/release-language.util';
 import { probedLanguages } from '@utils/stream-language.util';
 
@@ -38,6 +39,7 @@ import {
   type AudioPlaybackPreferences,
   type AudioPlaybackService,
   type AudioStreamStage,
+  type ExternalSkip,
   type PlaybackDelivery,
   type ProbeResult,
 } from './audio-playback.service';
@@ -159,6 +161,11 @@ const MAX_CONVERSION_ALTERNATIVES = 3;
 const STAND_IN_PROBE_MS = 10_000;
 /** How long the whole look for a stand-in may take before the source is converted instead. */
 const STAND_IN_SEARCH_MS = 20_000;
+/**
+ * How long resolving provider skip times may stall session creation. The normal resolve is an
+ * in-memory unseal in the sources service; past this, chapters stand and playback proceeds.
+ */
+const SKIP_RESOLVE_TIMEOUT_MS = 2_000;
 
 interface LiveSession {
   /** Hash of the session's streaming key, to tell which playback a stream request serves. */
@@ -292,6 +299,8 @@ export interface PlaybackSessionServiceOptions {
   users?: Pick<UserRepository, 'findWatchOnceById'>;
   /** Looks for a source with the viewer's audio language when the chosen one lacks it. */
   audioHunt?: Pick<AudioHuntService, 'hunt'>;
+  /** Resolves an http source's link for its provider-supplied skip times. */
+  sourcesClient?: Pick<SourcesClientService, 'resolveHttp'>;
 }
 
 /** The source a viewer's next episode is downloading on; see `notePrefetched`. */
@@ -373,6 +382,7 @@ export class PlaybackSessionService {
   private readonly watchOnce?: WatchOnceService;
   private readonly users?: Pick<UserRepository, 'findWatchOnceById'>;
   private readonly audioHunt?: Pick<AudioHuntService, 'hunt'>;
+  private readonly sourcesClient?: Pick<SourcesClientService, 'resolveHttp'>;
 
   constructor({
     db,
@@ -389,6 +399,7 @@ export class PlaybackSessionService {
     watchOnce,
     users,
     audioHunt,
+    sourcesClient,
   }: PlaybackSessionServiceOptions) {
     this.preparation = preparation;
     this.warmup = warmup;
@@ -402,6 +413,7 @@ export class PlaybackSessionService {
     this.watchOnce = watchOnce;
     this.users = users;
     this.audioHunt = audioHunt;
+    this.sourcesClient = sourcesClient;
     this.grants = db.getPlaybackGrantRepository();
     this.ttlMs = config.getOrThrow('STREAM_TOKEN_EXPIRATION');
     sourceHealth?.onFailed(sourceId => this.failOver(sourceId));
@@ -512,6 +524,42 @@ export class PlaybackSessionService {
   prebufferTarget(key: string) {
     const item = this.buffers.get(this.hash(key));
     return item && item.expiresAt > Date.now() ? item : undefined;
+  }
+
+  /**
+   * Provider-supplied skip times for an http source, from its resolved link. Undefined for
+   * torrent sources and whenever the resolve fails or stalls past
+   * `SKIP_RESOLVE_TIMEOUT_MS`: skip metadata never blocks playback, so the chapter-derived
+   * windows stand. The returned promise is what `create()` caches per source, so a timed-out
+   * resolve is never re-waited. The sealed reference is never logged.
+   */
+  private async resolveExternalSkip(source: ContentSource): Promise<ExternalSkip | undefined> {
+    if (source.transport !== 'http' || !source.url || !this.sourcesClient) return undefined;
+    try {
+      const link = await beforeDeadline(
+        this.sourcesClient.resolveHttp(source.url),
+        Date.now() + SKIP_RESOLVE_TIMEOUT_MS
+      );
+      if (!link.skip?.intro && !link.skip?.credits) return undefined;
+      const externalSkip: ExternalSkip = {
+        ...(link.skip.intro
+          ? { introStartSeconds: link.skip.intro.start, introEndSeconds: link.skip.intro.end }
+          : {}),
+        ...(link.skip.credits
+          ? {
+              creditsStartSeconds: link.skip.credits.start,
+              creditsEndSeconds: link.skip.credits.end,
+            }
+          : {}),
+      };
+      return Object.keys(externalSkip).length ? externalSkip : undefined;
+    } catch {
+      logger.warn(
+        'PlaybackSessionService',
+        `Could not resolve skip times for source ${source.id}; using chapter values`
+      );
+      return undefined;
+    }
   }
 
   async create(
@@ -704,6 +752,22 @@ export class PlaybackSessionService {
         }
       }
     };
+    // Provider skip times are resolved per selected source, once per create: retries and
+    // stand-ins re-resolve for their own source, the pending delivery reuses the cached one.
+    const skipCache = new Map<number, Promise<ExternalSkip | undefined>>();
+    const withSkip = async (
+      source: ContentSource | null | undefined,
+      prefs: AudioPlaybackPreferences & PlaybackPreferences
+    ) => {
+      if (!source) return prefs;
+      let cached = skipCache.get(source.id);
+      if (!cached) {
+        cached = this.resolveExternalSkip(source);
+        skipCache.set(source.id, cached);
+      }
+      const externalSkip = await cached;
+      return externalSkip ? { ...prefs, externalSkip } : prefs;
+    };
     let prepared: Awaited<ReturnType<typeof prepare>>;
     let storage: Awaited<ReturnType<MediaLoadClientService['getStorageState']>> | null | undefined;
     let streamingKey: string;
@@ -733,7 +797,10 @@ export class PlaybackSessionService {
         try {
           // Only a finished probe is consulted: an unknown file streams directly at once and
           // is probed in the background (see deliverWhenProbed).
-          const known = await this.audioPlaybackService?.knownDelivery(target, preferences);
+          const known = await this.audioPlaybackService?.knownDelivery(
+            target,
+            await withSkip(source, preferences)
+          );
           if (known === null) pendingTarget = target;
           else delivery = known;
           break;
@@ -849,7 +916,7 @@ export class PlaybackSessionService {
           if (prepared.state === 'ready' || prepared.state === 'warming')
             await this.warmup?.promote(target, this.playableKey(playable), ownerKey);
           const known = await this.audioPlaybackService
-            .knownDelivery(target, preferences)
+            .knownDelivery(target, await withSkip(prepared.source, preferences))
             .catch(() => null);
           delivery = known ?? undefined;
           pendingTarget = known ? undefined : target;
@@ -955,7 +1022,7 @@ export class PlaybackSessionService {
       });
     else if (delivery && !pendingTarget) this.huntAudio(playbackId, delivery);
     if (pendingTarget) {
-      this.deliverWhenProbed(pendingTarget, preferences, {
+      this.deliverWhenProbed(pendingTarget, await withSkip(pendingTarget.source, preferences), {
         userId,
         sessionId: options.sessionId,
         playbackId,

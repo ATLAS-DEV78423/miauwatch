@@ -35,6 +35,7 @@ export const subtitles = {
   'subtitles.back': 'Back',
   'subtitles.moreLanguages': 'More languages',
   'subtitles.files': 'From files',
+  'subtitles.source': 'From this source',
   'subtitles.synchronize': 'Synchronize subtitles',
   'subtitles.offsetValue': '{offset}s',
   'subtitles.count': '({count})',
