@@ -2,6 +2,8 @@ import { logger } from '@logger';
 import { Quality, VideoCodec } from '@miauwatch/source-metadata-extractor';
 
 import type { Database } from '@database/database';
+import type { SourceJourney } from '@entities/source-journey.entity';
+import { SourceJourneyRecorder } from '@services/diagnostics/source-journey.recorder';
 
 import {
   AudioConversionRequiredError,
@@ -570,7 +572,7 @@ describe('PlaybackSessionService', () => {
   });
 
   describe('source health monitor', () => {
-    const setupMonitor = () => {
+    const setupMonitor = (journeys?: SourceJourneyRecorder) => {
       jest.useFakeTimers();
       jest.setSystemTime(100_000);
       const health = {
@@ -609,6 +611,7 @@ describe('PlaybackSessionService', () => {
           knownDelivery: jest.fn().mockResolvedValue({ mode: 'direct', durationSeconds: 3_600 }),
         } as never,
         sourceHealth,
+        journeys,
         downloads,
         playedSources,
       });
@@ -652,6 +655,52 @@ describe('PlaybackSessionService', () => {
 
     afterEach(() => jest.useRealTimers());
 
+    it('requests transfer data once per shared file and only exposes it to opted-in sessions', async () => {
+      const { service, downloads, health, start } = setupMonitor();
+      await start();
+      await service.checkHealth();
+      expect(downloads.getPlaybackHealth.mock.calls).toEqual([[1, 'movie.mkv', false]]);
+      await service.create(
+        'other',
+        { kind: 'movie', mediaId: 1 },
+        { quality: 'auto', allowHevc: false },
+        { showSourceStats: true }
+      );
+      const transfer = { downloadSpeed: 120, uploadSpeed: 42, peers: 3, seeders: 1, leechers: 2 };
+      Object.assign(health, { transfer });
+      await service.checkHealth();
+      expect(downloads.getPlaybackHealth.mock.calls).toHaveLength(2);
+      expect(downloads.getPlaybackHealth).toHaveBeenLastCalledWith(1, 'movie.mkv', true);
+      expect(service.livePlaybacks().map(row => row.transfer)).toEqual([undefined, transfer]);
+    });
+
+    it('measures first media bytes and continuous delivery per grant, including local playback', async () => {
+      const save = jest.fn(async (_rows: SourceJourney[]) => {});
+      const recorder = new SourceJourneyRecorder({ save, latestPreparations: async () => [] });
+      const { service, health, start, tick, deliver } = setupMonitor(recorder);
+      const first = (await start())!;
+      const second = (await start())!;
+      const send = service.noteStreamRequested(first.streamingKey)!;
+      service.noteStreamRequested(second.streamingKey);
+      deliver();
+      await tick(1000);
+      health.local = true;
+      send();
+      for (let i = 0; i < 9; i++) {
+        await tick(20000);
+        send();
+      }
+      await recorder.flush();
+      const rows = save.mock.calls.flatMap(([rows]) => rows);
+      const row = (id: string) =>
+        rows.filter(item => item.id === recorder.forPlayback(id)?.id).at(-1);
+      expect(row(first.playbackId)?.firstByteAt?.getTime()).toBe(101000);
+      expect(row(first.playbackId)?.status).toBe('proven');
+      expect(row(second.playbackId)?.firstByteAt).toBeNull();
+      expect(row(second.playbackId)?.status).toBe('playing');
+      await recorder.close();
+    });
+
     it('continues sampling other sessions after a health lookup fails', async () => {
       const { service, downloads, preparation, start } = setupMonitor();
       await start();
@@ -667,8 +716,8 @@ describe('PlaybackSessionService', () => {
       await service.checkHealth();
 
       expect(downloads.getPlaybackHealth.mock.calls).toEqual([
-        [1, 'movie.mkv'],
-        [3, 'movie.mkv'],
+        [1, 'movie.mkv', false],
+        [3, 'movie.mkv', false],
       ]);
     });
 
@@ -684,7 +733,7 @@ describe('PlaybackSessionService', () => {
 
       await tick(2_000);
 
-      expect(downloads.getPlaybackHealth.mock.calls).toEqual([[1, 'movie.mkv']]);
+      expect(downloads.getPlaybackHealth.mock.calls).toEqual([[1, 'movie.mkv', false]]);
       // Both starving viewers get their own backup.
       for (const session of [first, second])
         expect(downloads.warmSource).toHaveBeenCalledWith(
@@ -1097,6 +1146,79 @@ describe('PlaybackSessionService', () => {
     expect(warmup.promote).toHaveBeenLastCalledWith(movie(h264), 'm:42', 'user:user:m:42');
     expect(grants.create).toHaveBeenCalledTimes(1);
     expect(grants.create).toHaveBeenCalledWith(expect.objectContaining({ sourceId: 2 }));
+  });
+
+  describe('a chosen source that cannot play here', () => {
+    // Source 1 is the viewer's pick for Italian: AV1 with audio that needs converting, which
+    // nothing can do. Source 2 is English only, source 3 has Italian.
+    const sources = {
+      1: { id: 1, videoCodec: VideoCodec.AV1, broadcasters: 50, audioLangProbed: ['en', 'it'] },
+      2: { id: 2, videoCodec: VideoCodec.X264, broadcasters: 40, audioLangProbed: ['en'] },
+      3: { id: 3, videoCodec: VideoCodec.X264, broadcasters: 5, audioLangProbed: ['it'] },
+    } as Record<number, Record<string, unknown> & { id: number }>;
+    const setup = (ids: number[]) => {
+      const grants = { create: jest.fn() };
+      const preparation = {
+        prepare: jest.fn(
+          async (
+            _playable: unknown,
+            options: {
+              sourceId?: number;
+              avoidSourceIds?: number[];
+              acceptSource?: (source: never) => boolean;
+            }
+          ) => {
+            const id =
+              options.sourceId ??
+              ids.find(
+                candidate =>
+                  !options.avoidSourceIds?.includes(candidate) &&
+                  (options.acceptSource?.(sources[candidate] as never) ?? true)
+              );
+            const source = id === undefined ? null : sources[id];
+            return { source, target: source ? movie(source) : null, state: 'ready' };
+          }
+        ),
+      };
+      const audio = {
+        knownDelivery: jest.fn(async (target: { source: { id: number } }) => {
+          if (target.source.id === 1)
+            throw new AudioConversionRequiredError(
+              'Audio conversion requires an H.264 video source.'
+            );
+          return { mode: 'direct', durationSeconds: 60 };
+        }),
+        knownProbe: jest.fn(async () => null),
+      };
+      const service = new PlaybackSessionService({
+        db: { getPlaybackGrantRepository: () => grants } as never,
+        preparation: preparation as never,
+        config: { getOrThrow: () => 60000 } as never,
+        warmup: { promote: jest.fn() } as never,
+        audioPlaybackService: audio as never,
+        downloads: { releaseClaims: jest.fn(async () => undefined) } as never,
+      });
+      const create = () =>
+        service.create(
+          'user',
+          { kind: 'movie', mediaId: 42 },
+          { quality: 'auto', allowHevc: true, audioLanguage: 'it', audioLanguages: ['it', 'en'] },
+          { sourceId: 1 }
+        );
+      return { create, grants };
+    };
+
+    it('plays another source with its language instead', async () => {
+      const { create, grants } = setup([1, 2, 3]);
+      const session = await create();
+      expect(session?.source.id).toBe(3);
+      expect(grants.create).toHaveBeenCalledWith(expect.objectContaining({ sourceId: 3 }));
+    });
+
+    it('refuses it when no other source has the language', async () => {
+      const { create } = setup([1, 2]);
+      await expect(create()).rejects.toMatchObject({ status: 422 });
+    });
   });
 
   it.each([true, false])(

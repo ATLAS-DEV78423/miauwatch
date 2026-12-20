@@ -343,6 +343,19 @@ export function createSourcesService(options: SourcesServiceOptions): {
         )
       ),
     removeProvider: ({ id }, ctx) => guarded(ctx, () => admin.remove(String(id))),
+    searchHistory: ({ since, providerId }) =>
+      store
+        .searchHistory(
+          Number.isFinite(since) ? Number(since) : 0,
+          typeof providerId === 'string' ? providerId : undefined
+        )
+        .map(row => ({
+          providerId: row.provider_id,
+          hour: row.hour,
+          searches: row.searches,
+          succeeded: row.succeeded,
+          failed: row.failed,
+        })),
     torrentFile: async (input, ctx) => {
       const parsed = fileSchema.safeParse(input);
       if (!parsed.success) return ctx.fail('bad_request', 'Invalid source file request');

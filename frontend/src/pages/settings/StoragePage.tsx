@@ -1,3 +1,4 @@
+import { PeerCounts, TransferRates } from '@features/player/ui/SourceStats';
 import {
   useGetStorageInventoryQuery,
   useRemoveBackupsMutation,
@@ -23,6 +24,7 @@ import { type MessageKey, t as translate, useT } from '@shared/i18n';
 import { getImageUrl } from '@shared/lib/media.utils';
 import { useEffect, useMemo, useState } from 'react';
 
+import { SourceTransferCharts } from './diagnostics/ActivityCharts';
 import {
   computeUsage,
   formatBytes,
@@ -46,6 +48,7 @@ const STORAGE_NAV = {
   sort: 'storage-sort',
   free: (sourceId: number) => `storage-free:${sourceId}`,
   cancel: 'storage-cancel',
+  chartsClose: 'storage-charts-close',
   confirm: 'storage-confirm',
   backupsCancel: 'storage-backups-cancel',
   backupsConfirm: 'storage-backups-confirm',
@@ -92,6 +95,8 @@ export default function StoragePage({ onDismiss }: StoragePageProps) {
   const [confirmingBackups, setConfirmingBackups] = useState(false);
   const [backupsError, setBackupsError] = useState('');
   const [confirmingId, setConfirmingId] = useState<number | null>(null);
+  /** The download whose torrent charts are open. */
+  const [chartsId, setChartsId] = useState<number | null>(null);
   const [notice, setNotice] = useState('');
   const [dialogError, setDialogError] = useState('');
   const [sort, setSort] = useState<StorageSort>('size');
@@ -183,6 +188,7 @@ export default function StoragePage({ onDismiss }: StoragePageProps) {
   };
 
   const confirmedItem = data?.items.find(item => item.sourceId === confirmingId);
+  const chartsItem = data?.items.find(item => item.sourceId === chartsId);
   const retry = (
     <ActionGroup>
       <Button navId={STORAGE_NAV.retry} onClick={() => void refetch()}>
@@ -200,6 +206,20 @@ export default function StoragePage({ onDismiss }: StoragePageProps) {
       width="full"
       overlay={
         <>
+          <Dialog
+            open={chartsItem !== undefined}
+            title={chartsItem ? itemName(chartsItem) : ''}
+            description={t('diagnostics.chart.sourceActivity')}
+            size="lg"
+            onDismiss={() => setChartsId(null)}
+            actions={
+              <Button navId={STORAGE_NAV.chartsClose} onClick={() => setChartsId(null)}>
+                {t('common.close')}
+              </Button>
+            }
+          >
+            {chartsItem && <SourceTransferCharts sourceId={chartsItem.sourceId} />}
+          </Dialog>
           <Dialog
             open={confirmingBackups && backups !== undefined}
             title={t('storage.deleteBackupsTitle', { count: backups?.files ?? 0 })}
@@ -340,6 +360,7 @@ export default function StoragePage({ onDismiss }: StoragePageProps) {
                     KIND_LABELS[item.kind] ? <Badge>{t(KIND_LABELS[item.kind]!)}</Badge> : undefined
                   }
                   description={<ItemDetails item={item} />}
+                  onClick={() => setChartsId(item.sourceId)}
                   trailing={
                     <IconButton
                       navId={STORAGE_NAV.free(item.sourceId)}
@@ -406,6 +427,15 @@ function ItemDetails({ item }: { item: StorageItemView }) {
           <span
             className={styles.progressFill}
             style={{ transform: `scaleX(${Math.min(1, Math.max(0, item.progressPercent / 100))})` }}
+          />
+        </span>
+      )}
+      {item.transfer && (
+        <span className={styles.transfer}>
+          <PeerCounts seeders={item.transfer.seeders} leechers={item.transfer.leechers} />
+          <TransferRates
+            download={item.transfer.downloadSpeed}
+            upload={item.transfer.uploadSpeed}
           />
         </span>
       )}

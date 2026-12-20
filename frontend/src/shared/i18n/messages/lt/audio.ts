@@ -16,6 +16,9 @@ export const audio: Translation<typeof english> = {
   'audio.searchFailed': 'Nepavyko ieškoti šaltinių. Bandykite vėliau.',
   'audio.loadFailed': 'Nepavyko įkelti šio pavadinimo šaltinių.',
   'audio.switching': 'Keičiamas šaltinis…',
+  'audio.cannotPlayHere': 'Šiame įrenginyje paleisti negalima',
+  'audio.inPlace': 'Persijungia iškart, be perkrovimo',
+  'audio.inPlaceBadge': 'Iškart',
   'audio.back': 'Atgal',
   'audio.count': '({count})',
   'audio.trackCount': {

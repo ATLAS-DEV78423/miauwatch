@@ -21,6 +21,7 @@ const source = (id: number, overrides: Partial<AudioSourceDto> = {}): AudioSourc
   videoCodec: 'X264' as AudioSourceDto['videoCodec'],
   size: 2 * 1024 ** 3,
   broadcasters: 10,
+  watchers: 3,
   releaseLanguages: [],
   audioTracks: null,
   ...overrides,
@@ -123,6 +124,51 @@ describe('AudioMenu', () => {
     );
   });
 
+  it('stops showing a switch once another session plays, also on the same source', () => {
+    const { rerender } = renderMenu({ tracks: [track(0, 'eng')], playbackId: 'first' });
+    fireEvent.click(screen.getByRole('radio', { name: 'Lithuanian' }));
+    reopen();
+    expect(screen.getByRole('radio', { name: 'Lithuanian' })).toHaveTextContent(
+      'Switching source…'
+    );
+    // The chosen source could not play: the player went back to source 1
+    rerender({ playbackId: 'again' });
+    expect(screen.getByRole('radio', { name: 'Lithuanian' })).not.toHaveTextContent(
+      'Switching source…'
+    );
+  });
+
+  it('plays first a source of the language that plays here, and shows its peers', () => {
+    const unplayable = source(6, {
+      broadcasters: 50,
+      watchers: 9,
+      audioTracks: [{ language: 'ita', title: null, codec: 'dts', channels: 6, playsHere: false }],
+    });
+    const playable = source(7, {
+      broadcasters: 4,
+      watchers: 1,
+      audioTracks: [{ language: 'ita', title: null, codec: 'ac3', channels: 6, playsHere: true }],
+    });
+    const { onPlaySource } = renderMenu({
+      tracks: [track(0, 'eng')],
+      sources: [unplayable, playable],
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Italian tracks and sources' }));
+    const rows = within(screen.getByRole('region', { name: 'Other sources' })).getAllByRole(
+      'button',
+      { name: '1080p · WEB' }
+    );
+    expect(rows[0]).toHaveAccessibleDescription(expect.stringContaining('4 seeders, 1 leechers'));
+    expect(rows[1]).toHaveAccessibleDescription(
+      expect.stringContaining("Can't play on this device")
+    );
+    expect(rows[1]).toHaveAccessibleDescription(expect.stringContaining('50 seeders, 9 leechers'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Italian' }));
+    expect(onPlaySource).toHaveBeenCalledWith(7, 'it');
+  });
+
   it('switches a source again for another of its languages, not for the same one', () => {
     const multi = source(5, { releaseLanguages: ['de', 'es'] });
     const { onPlaySource } = renderMenu({
@@ -139,6 +185,25 @@ describe('AudioMenu', () => {
     expect(onPlaySource).toHaveBeenCalledTimes(2);
   });
 
+  it('marks the languages and tracks the player switches to without reloading', () => {
+    renderMenu({
+      tracks: tracks.map(item => ({ ...item, switchesInPlace: item.index === 2 })),
+    });
+    const lithuanian = screen.getByRole('radio', { name: /^Lithuanian/ });
+    expect(lithuanian).toHaveTextContent('Switches instantly, without reloading');
+    expect(screen.getByRole('radio', { name: /^Polish/ })).not.toHaveTextContent(
+      'Switches instantly'
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Lithuanian tracks and sources' }));
+    const inFile = screen.getByRole('group', { name: 'Audio tracks' });
+    expect(
+      within(inFile)
+        .getByRole('radio', { name: /Track 3/ })
+        .closest('label')
+    ).toHaveTextContent('Instant');
+  });
+
   it("opens a language's tracks and sources, where more are searched for", () => {
     const { onPlaySource, onSelectTrack, onSearch, rerender } = renderMenu();
     fireEvent.click(screen.getByRole('button', { name: 'Lithuanian tracks and sources' }));
@@ -148,7 +213,9 @@ describe('AudioMenu', () => {
 
     const others = screen.getByRole('region', { name: 'Other sources' });
     const probed = within(others).getAllByRole('button', { name: '1080p · WEB' })[1];
-    expect(probed).toHaveAccessibleDescription('Lithuanian · Dubbed (2.0) · x264 · 2 GB');
+    expect(probed).toHaveAccessibleDescription(
+      'Lithuanian · Dubbed (2.0) · x264 · 2 GB 10 seeders, 3 leechers'
+    );
     fireEvent.click(probed);
     expect(onPlaySource).toHaveBeenCalledWith(3, 'lt');
     expect(probed).toHaveTextContent('Switching source…');

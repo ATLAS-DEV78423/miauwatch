@@ -5,6 +5,7 @@ import { auth } from './auth';
 import { common } from './common';
 import { config } from './config';
 import { details } from './details';
+import { diagnostics } from './diagnostics';
 import { home } from './home';
 import { indexers } from './indexers';
 import { integrations } from './integrations';
@@ -30,6 +31,7 @@ export const it: Messages = {
   ...auth,
   ...config,
   ...storage,
+  ...diagnostics,
   ...sources,
   ...indexers,
   ...profiles,

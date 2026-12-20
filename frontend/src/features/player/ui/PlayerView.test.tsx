@@ -92,9 +92,12 @@ import { realtimeActions, realtimeSlice } from '@store/slices/realtime';
 import { describePlaybackFailure, getPlaybackStatusMessage } from '../lib/playback-copy';
 import { PlayerView } from './PlayerView';
 
-function render(ui: ReactElement) {
+function render(ui: ReactElement, showSourceStats = false) {
   const store = configureStore({
-    reducer: { auth: () => ({ currentUser: null }), realtime: realtimeSlice.reducer },
+    reducer: {
+      auth: () => ({ currentUser: showSourceStats ? { id: 'viewer', showSourceStats } : null }),
+      realtime: realtimeSlice.reducer,
+    },
   });
   // The server reports its connection as the realtime client connects
   store.dispatch(realtimeActions.serverNetworkChanged(true));
@@ -199,6 +202,41 @@ describe('PlayerView', () => {
     progressEntries.current = [];
     startAudioPlayback.mockReset().mockReturnValue(stopAudioPlayback);
     stopAudioPlayback.mockReset();
+  });
+
+  it('updates connected peers independently of the session’s advertised swarm', async () => {
+    createSession.mockReturnValue({
+      unwrap: async () => ({
+        ...session,
+        source: { ...session.source, broadcasters: 99, watchers: 45 },
+      }),
+    });
+    const { store } = render(
+      <PlayerView playable={playable} title="Movie" onBack={vi.fn()} />,
+      true
+    );
+    const sample = (seeders: number) =>
+      act(() => {
+        store.dispatch(
+          realtimeActions.playbackPiecesReceived({
+            type: 'playback-pieces',
+            playbackId: session.playbackId,
+            ranges: [],
+            transfer: {
+              seeders,
+              leechers: 10 - seeders,
+              peers: 10,
+              downloadSpeed: 100,
+              uploadSpeed: 0,
+            },
+          })
+        );
+      });
+    sample(7);
+    expect(await screen.findByText('7 seeders, 3 leechers')).toBeInTheDocument();
+    sample(6);
+    expect(screen.getByText('6 seeders, 4 leechers')).toBeInTheDocument();
+    expect(screen.queryByText('99 seeders, 45 leechers')).not.toBeInTheDocument();
   });
 
   it('reuses a single session during StrictMode effect replay', async () => {

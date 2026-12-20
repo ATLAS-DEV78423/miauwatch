@@ -35,7 +35,11 @@ const setupTest = (snapshots: StorageBitfield[] = []) => {
   const sources = {
     findById: jest.fn(async (id: number) => ({ id }) as ContentSource),
   };
-  const service = new PlaybackPiecesService({ livePlaybacks: () => playbacks }, mediaLoad, sources);
+  const service = new PlaybackPiecesService(
+    { livePlaybacks: () => playbacks },
+    mediaLoad as never,
+    sources
+  );
   const sent: PlaybackPiecesUpdate[] = [];
   service.onRanges(update => sent.push(update));
   /** Two ticks: the first starts the snapshot and layout lookups, the second uses them. */
@@ -66,6 +70,38 @@ const PLAYBACK: LivePlayback = {
 
 describe('PlaybackPiecesService', () => {
   afterEach(() => jest.clearAllMocks());
+
+  it('sends the played source’s speeds with its ranges, and again when they change', async () => {
+    const { service, playbacks, sent, settle } = setupTest([
+      { sourceId: 7, totalPieces: 10, bitfield: Buffer.from([0b01110000, 0]).toString('base64') },
+    ]);
+    const transfer = {
+      downloadSpeed: 2_000_000,
+      uploadSpeed: 50_000,
+      peers: 12,
+      seeders: 8,
+      leechers: 4,
+    };
+    playbacks.push({ ...PLAYBACK, transfer });
+    await settle();
+    expect(sent.at(-1)).toEqual({
+      userId: 'u1',
+      sessionId: 's1',
+      playbackId: 'p1',
+      ranges: [[0, 334]],
+      transfer,
+    });
+    const count = sent.length;
+    service.tick();
+    expect(sent).toHaveLength(count);
+    playbacks[0]!.transfer = { ...transfer, seeders: 9, leechers: 3 };
+    service.tick();
+    expect(sent.at(-1)?.transfer).toMatchObject({ seeders: 9, leechers: 3 });
+    playbacks[0]!.transfer = { ...transfer, downloadSpeed: 500_000 };
+    service.tick();
+    expect(sent.at(-1)?.transfer?.downloadSpeed).toBe(500_000);
+    expect(sent.at(-1)?.ranges).toEqual([[0, 334]]);
+  });
 
   it('sends the played file’s ranges from the snapshot, then only when they change', async () => {
     // Pieces 1-3 cover the first third of movie.mkv.

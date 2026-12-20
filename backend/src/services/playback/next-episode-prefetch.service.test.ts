@@ -1,5 +1,8 @@
 jest.mock('@logger');
 
+import type { SourceJourney } from '@entities/source-journey.entity';
+import { SourceJourneyRecorder } from '@services/diagnostics/source-journey.recorder';
+
 import {
   NEXT_EPISODE_HUNT,
   type NextEpisodePrefetchDependencies,
@@ -109,7 +112,15 @@ const setupTest = ({
   const subtitles = { discover: jest.fn(async () => []) };
   const languageSearch = { search: jest.fn(async () => ({ sources: [] })) };
   const remux = { requestAhead: jest.fn(async () => undefined) };
+  const journeyRows = new Map<string, SourceJourney>();
+  const journeys = new SourceJourneyRecorder({
+    save: async rows => {
+      for (const row of rows) journeyRows.set(row.id, row);
+    },
+    latestPreparations: async () => [],
+  });
   const service = new NextEpisodePrefetchService({
+    journeys,
     sessions,
     preparation,
     downloads,
@@ -149,6 +160,11 @@ const setupTest = ({
     subtitles,
     remux,
     events,
+    /** The journeys written, as last saved. */
+    savedJourneys: async () => {
+      await journeys.flush();
+      return [...journeyRows.values()];
+    },
   };
 };
 
@@ -375,6 +391,34 @@ describe('NextEpisodePrefetchService', () => {
     expect(downloads.predownload).not.toHaveBeenCalled();
     expect(events).toEqual([
       { userId: 'viewer', sessionId: 'tv', playable: episode, state: 'exhausted' },
+    ]);
+  });
+
+  it('records the prefetch as a next-episode journey, ready on the source downloading', async () => {
+    const { start, savedJourneys } = setupTest({ playable: [10] });
+
+    start(10);
+    await settle();
+
+    expect(await savedJourneys()).toEqual([
+      expect.objectContaining({
+        kind: 'next_episode',
+        userId: 'viewer',
+        status: 'ready',
+        finalSourceId: 10,
+        sourcesActivated: 1,
+      }),
+    ]);
+  });
+
+  it('records a prefetch that found no source as failed', async () => {
+    const { start, savedJourneys } = setupTest({ ranking: [11, 12] });
+
+    start(10);
+    await settle();
+
+    expect(await savedJourneys()).toEqual([
+      expect.objectContaining({ status: 'failed', outcomeReason: 'exhausted' }),
     ]);
   });
 

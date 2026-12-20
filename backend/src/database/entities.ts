@@ -19,6 +19,7 @@ import { QrLoginRequest } from '@entities/qr-login-request.entity';
 import { RecentSearch } from '@entities/recent-search.entity';
 import { RefreshToken } from '@entities/refresh-token.entity';
 import { Season } from '@entities/season.entity';
+import { SourceJourney, SourceJourneyEvent } from '@entities/source-journey.entity';
 import { SourceProvider } from '@entities/source-provider.entity';
 import { Storage } from '@entities/storage.entity';
 import { StorageFile } from '@entities/storage-file.entity';
@@ -57,5 +58,7 @@ export const ENTITIES = [
   SourceProvider,
   ProviderSearch,
   UnitSourceProvider,
+  SourceJourney,
+  SourceJourneyEvent,
   MigrationVersion,
 ];

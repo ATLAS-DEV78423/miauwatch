@@ -16,6 +16,9 @@ export const audio = {
   'audio.searchFailed': "Couldn't search for sources. Try again later.",
   'audio.loadFailed': "Couldn't load this title's sources.",
   'audio.switching': 'Switching source…',
+  'audio.cannotPlayHere': "Can't play on this device",
+  'audio.inPlace': 'Switches instantly, without reloading',
+  'audio.inPlaceBadge': 'Instant',
   'audio.back': 'Back',
   'audio.count': '({count})',
   'audio.trackCount': {

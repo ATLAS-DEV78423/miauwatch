@@ -497,6 +497,7 @@ describe('HomePage focus transitions', () => {
       expect.stringMatching(/^Configuration/),
       expect.stringMatching(/^Storage/),
       expect.stringMatching(/^Sources/),
+      expect.stringMatching(/^Diagnostics/),
     ]);
     press('ArrowRight');
     expect(within(panel).getByRole('button', { name: 'Configuration' })).toHaveFocus();

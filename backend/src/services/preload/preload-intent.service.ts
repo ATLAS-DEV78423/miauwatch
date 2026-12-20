@@ -9,9 +9,14 @@ import type {
   PreloadWarmupState,
 } from '@mytypes/preload.types';
 import type { ProgressRepository } from '@repositories/progress.repository';
+import {
+  type SourceJourneyHandle,
+  type SourceJourneyRecorder,
+  withJourney,
+} from '@services/diagnostics/source-journey.recorder';
 import { findResumeFraction } from '@services/progress/resume-fraction';
 
-import type { PlayablePreparationService } from './playable-preparation.service';
+import type { PlayablePreparationService, PreparedPlayable } from './playable-preparation.service';
 import type { SourceWarmupController } from './source-warmup.controller';
 
 const LEASE_TTL_MS = 15_000;
@@ -101,7 +106,9 @@ export class PreloadIntentService {
   constructor(
     private readonly preparation?: PlayablePreparationService,
     private readonly warmup?: SourceWarmupController,
-    private readonly progress?: Pick<ProgressRepository, 'findByKey'>
+    private readonly progress?: Pick<ProgressRepository, 'findByKey'>,
+    /** Records warm preparations as `preload` journeys, for a later Watch to link to. */
+    private readonly journeys?: Pick<SourceJourneyRecorder, 'begin'>
   ) {
     this.cleanupTimer = setInterval(() => this.expire(), 1_000);
     if (typeof this.cleanupTimer === 'object' && 'unref' in this.cleanupTimer) {
@@ -369,41 +376,56 @@ export class PreloadIntentService {
       const controller = new AbortController();
       const timer = setTimeout(
         () => {
+          // Only warm preparations download: they are what a later Watch can find ready.
+          const journey =
+            level === 'warm'
+              ? this.journeys?.begin('preload', target.playable, target.userId)
+              : undefined;
+          journey?.event('lookup', {
+            status: 'preload',
+            reason: target.view,
+            data: { view: target.view, level },
+          });
           void this.lookUpResume(level, target.userId, target.playable)
             .then(resumeFraction =>
-              this.preparation?.prepare(target.playable, {
-                through: level,
-                ...(resumeFraction ? { resumeFraction } : {}),
-                // Keep speculative preparation compatible with the default player
-                // policy so Watch can promote the same selected source.
-                preferences: {
-                  quality: 'auto',
-                  allowHevc: false,
-                  ...(target.subtitleLanguage ? { subtitleLanguage: target.subtitleLanguage } : {}),
-                },
-                // Details preparation is speculative. Keep the explicit Watch
-                // request in the interactive lane so it can overtake this work.
-                workClass: 'background',
-                ownerKey: key,
-                signal: controller.signal,
-                onSourceSelected: source => {
-                  const current = this.preparations.get(key);
-                  if (current?.state === 'pending' && current.controller === controller) {
-                    const sourceSnapshot = this.sourceSnapshot(source);
-                    this.rememberSource(key, sourceSnapshot);
-                    this.preparations.set(key, {
-                      ...current,
-                      details: {
-                        source: sourceSnapshot,
-                        warmup: level === 'warm' ? emptyWarmup('warming') : emptyWarmup(),
-                      },
-                    });
-                    this.emitPreparationChangeForKey(key);
-                  }
-                },
-              })
+              withJourney(journey, () =>
+                this.preparation?.prepare(target.playable, {
+                  through: level,
+                  ...(resumeFraction ? { resumeFraction } : {}),
+                  // Keep speculative preparation compatible with the default player
+                  // policy so Watch can promote the same selected source.
+                  preferences: {
+                    quality: 'auto',
+                    allowHevc: false,
+                    ...(target.subtitleLanguage
+                      ? { subtitleLanguage: target.subtitleLanguage }
+                      : {}),
+                  },
+                  // Details preparation is speculative. Keep the explicit Watch
+                  // request in the interactive lane so it can overtake this work.
+                  workClass: 'background',
+                  ownerKey: key,
+                  signal: controller.signal,
+                  onSourceSelected: source => {
+                    const current = this.preparations.get(key);
+                    if (current?.state === 'pending' && current.controller === controller) {
+                      const sourceSnapshot = this.sourceSnapshot(source);
+                      this.rememberSource(key, sourceSnapshot);
+                      this.preparations.set(key, {
+                        ...current,
+                        details: {
+                          source: sourceSnapshot,
+                          warmup: level === 'warm' ? emptyWarmup('warming') : emptyWarmup(),
+                        },
+                      });
+                      this.emitPreparationChangeForKey(key);
+                    }
+                  },
+                })
+              )
             )
             .then(result => {
+              finishPreload(journey, controller.signal, result);
               const current = this.preparations.get(key);
               if (current?.state === 'pending' && current.controller === controller) {
                 const source = result?.source ? this.sourceSnapshot(result.source) : null;
@@ -427,6 +449,7 @@ export class PreloadIntentService {
               }
             })
             .catch(() => {
+              finishPreload(journey, controller.signal, null);
               const current = this.preparations.get(key);
               if (current?.state === 'pending' && current.controller === controller) {
                 this.preparations.set(key, {
@@ -638,4 +661,29 @@ export const PRELOAD_LEASE_TTL_MS = LEASE_TTL_MS;
 /** Create a warmup state without claiming measured progress or byte counts. */
 function emptyWarmup(state: PreloadWarmupState = 'not_requested'): PreloadWarmupSnapshot {
   return { state };
+}
+
+/** End a preload journey the way its preparation ended. */
+function finishPreload(
+  journey: SourceJourneyHandle | undefined,
+  signal: AbortSignal,
+  result: PreparedPlayable | null | undefined
+): void {
+  if (!journey) return;
+  // Focus moved on (or the lease lapsed) before the preparation finished.
+  if (signal.aborted) journey.finish('abandoned', 'focus_left');
+  else if (result === null) journey.finish('failed', 'error');
+  else if (result?.source)
+    journey.finish('ready', result.localStart ?? result.state, result.source.id);
+  else
+    journey.finish(
+      'failed',
+      result?.exhausted
+        ? 'exhausted'
+        : result?.noRoom
+          ? 'insufficient_storage'
+          : result?.unresolved
+            ? 'file_unresolved'
+            : 'no_source'
+    );
 }

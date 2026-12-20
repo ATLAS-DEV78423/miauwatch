@@ -7,6 +7,7 @@ import type { EpisodeSource } from '@entities/episode-source.entity';
 import { ErrorWithStatus } from '@errors/error-with-status.error';
 import type { PlayableRef } from '@mytypes/playable.types';
 import type { PreloadWarmupSnapshot, PreloadWarmupState } from '@mytypes/preload.types';
+import { currentJourney } from '@services/diagnostics/source-journey.recorder';
 import type { MediaService } from '@services/media/media.service';
 import type { MediaLoadClientService } from '@services/media-load/media-load-client.service';
 import { conversionLast } from '@services/playback/conversion-alternatives';
@@ -139,6 +140,15 @@ function chosen<T>(
   return only.length ? only : candidates;
 }
 
+/** Record in the current journey the sources ruled out because they cannot fit in storage. */
+function recordNoRoom(sourceIds: ReadonlySet<number>): void {
+  currentJourney()?.event('selection', {
+    status: 'ruled_out',
+    reason: 'no_room',
+    data: { sourceIds: [...sourceIds] },
+  });
+}
+
 /** Sources tried for one preparation before reporting the last result. */
 const MAX_SOURCE_ATTEMPTS = 8;
 
@@ -207,18 +217,20 @@ export class PlayablePreparationService {
     if (!media) {
       return { playable, source: null, target: null, state: 'cold', warmup: emptyWarmup() };
     }
+    currentJourney()?.label(media.local.title);
     if (options.through === 'catalog') {
       return { playable, source: null, target: null, state: 'metadata', warmup: emptyWarmup() };
     }
 
     /** Sources that cannot fit in storage, found when playback is about to start. */
     let noRoom = new Set<number>();
+    // The pinned source is never avoided: a viewer may pick again one that failed before.
+    const avoided = (sourceId: number) =>
+      sourceId !== options.sourceId && !!options.avoidSourceIds?.includes(sourceId);
     const avoid = (list: ContentSource[]) =>
       list.filter(
         source =>
-          !options.avoidSourceIds?.includes(source.id) &&
-          !noRoom.has(source.id) &&
-          (options.acceptSource?.(source) ?? true)
+          !avoided(source.id) && !noRoom.has(source.id) && (options.acceptSource?.(source) ?? true)
       );
     const pickable = (source: ContentSource) =>
       isUsableSource(source) && filterVideoCodecSources([source], options.preferences).length > 0;
@@ -258,6 +270,7 @@ export class PlayablePreparationService {
           path: files[index]?.path,
         }))
       );
+      if (noRoom.size) recordNoRoom(noRoom);
       eligible = avoid(eligible);
       if (!eligible.some(isUsableSource)) return withoutRoomResult(playable);
     }
@@ -424,12 +437,17 @@ export class PlayablePreparationService {
     const episode = season?.episodes.find(item => item.episodeNumber === playable.episodeNumber);
     if (!episode)
       return { playable, source: null, target: null, state: 'cold', warmup: emptyWarmup() };
+    currentJourney()?.label(
+      `${show.local.name} S${String(playable.seasonNumber).padStart(2, '0')}E${String(playable.episodeNumber).padStart(2, '0')}`
+    );
 
     const activating =
       options.through === 'warm' && options.workClass === 'interactive' && !options.resolveOnly;
     const eligibleMatch = (match: EpisodeSource) =>
       !!match.videoFilePath &&
-      !options.avoidSourceIds?.includes(match.source.id) &&
+      // The pinned source is never avoided: a viewer may pick again one that failed before.
+      (match.source.id === options.sourceId ||
+        !options.avoidSourceIds?.includes(match.source.id)) &&
       (options.acceptSource?.(match.source) ?? true) &&
       filterVideoCodecSources([match.source], options.preferences).length > 0;
     let local: Map<number, EpisodeSource> | undefined;
@@ -518,6 +536,7 @@ export class PlayablePreparationService {
           })
       );
       if (noRoom.size) {
+        recordNoRoom(noRoom);
         const fitting = eligible.filter(match => !noRoom.has(match.source.id));
         if (!fitting.some(match => isUsableSource(match.source)))
           return withoutRoomResult(playable);
@@ -662,6 +681,12 @@ export class PlayablePreparationService {
         const file = (await this.episodeFiles([match]))(selected);
         if (file?.playable && (match === storedMatch || (await hasOpening(match, file)))) {
           this.throwIfAborted(options.signal);
+          currentJourney()?.activated(selected.id);
+          currentJourney()?.event('activation', {
+            status: 'local',
+            reason: match === storedMatch ? 'stored' : 'opening_verified',
+            sourceId: selected.id,
+          });
           return {
             playable,
             source: selected,
@@ -772,12 +797,97 @@ export class PlayablePreparationService {
   }
 
   /** Tell the caller which candidate is tried, counting the ones already ruled out. */
+  /**
+   * Record in the current journey the candidates a source was picked from: their rank, what
+   * ruled the others out, and why this one was picked.
+   */
+  private recordSelection(
+    sources: ContentSource[],
+    source: ContentSource,
+    options: PreparationOptions,
+    stored?: ReadonlySet<number>
+  ): void {
+    const journey = currentJourney();
+    if (!journey) return;
+    const compatible = new Set(
+      filterVideoCodecSources([...sources], options.preferences).map(item => item.id)
+    );
+    const ranked = this.sortCandidates(sources, options.preferences, false, undefined, stored);
+    const rankOf = new Map(ranked.map((item, index) => [item.id, index + 1]));
+    const excluded = (item: ContentSource): string | null =>
+      !compatible.has(item.id)
+        ? 'codec'
+        : item.hasVideo === false
+          ? 'no_video'
+          : this.hasFailed(item.id, stored)
+            ? 'failed_before'
+            : !isUsableSource(item)
+              ? 'unusable'
+              : null;
+    const picked =
+      options.sourceId === source.id
+        ? 'viewer_choice'
+        : stored?.has(source.id)
+          ? 'stored'
+          : options.languagePrefetchSourceId === source.id
+            ? 'language_search'
+            : options.preferSourceIds?.includes(source.id)
+              ? 'prefetched'
+              : this.warmup?.getState?.()?.sourceId === source.id
+                ? 'warm_slot'
+                : 'rank';
+    const candidates = sources
+      .map(item => ({
+        id: item.id,
+        rank: rankOf.get(item.id) ?? null,
+        excluded: excluded(item),
+        provider: item.source,
+        quality: item.quality,
+        codec: item.videoCodec,
+        size: item.size,
+        seeders: item.broadcasters ?? null,
+        leechers: item.watchers ?? null,
+        score: item.streamingScore,
+        hasVideo: item.hasVideo,
+        stored: stored?.has(item.id) ?? false,
+        hasFile: !!item.file,
+        languages: item.languages ?? null,
+      }))
+      .sort((left, right) => (left.rank ?? 1e9) - (right.rank ?? 1e9))
+      .slice(0, 30);
+    journey.event('selection', {
+      status: options.through,
+      reason: picked,
+      sourceId: source.id,
+      data: {
+        workClass: options.workClass,
+        ...(options.resolveOnly ? { resolveOnly: true } : {}),
+        pickedProvider: source.source,
+        pickedRank: rankOf.get(source.id) ?? null,
+        total: sources.length,
+        ...(options.avoidSourceIds?.length ? { avoided: [...options.avoidSourceIds] } : {}),
+        preferences: {
+          quality: options.preferences.quality,
+          allowHevc: options.preferences.allowHevc,
+          ...(options.preferences.audioLanguage
+            ? { audioLanguage: options.preferences.audioLanguage }
+            : {}),
+          ...(options.preferences.maxBitrateKbps
+            ? { maxBitrateKbps: options.preferences.maxBitrateKbps }
+            : {}),
+        },
+        candidates,
+      },
+    });
+  }
+
   private reportAttempt(
     sources: ContentSource[],
     source: ContentSource,
     options: PreparationOptions,
     stored?: ReadonlySet<number>
   ): void {
+    this.recordSelection(sources, source, options, stored);
     if (!options.onSourceAttempt) return;
     const compatible = filterVideoCodecSources([...sources], options.preferences);
     const ruledOut = compatible.filter(
@@ -813,6 +923,47 @@ export class PlayablePreparationService {
     if (options.through !== 'warm') {
       return { playable, source, target: null, state: 'ready', warmup: emptyWarmup() };
     }
+    const journey = currentJourney();
+    if (!options.resolveOnly) journey?.activated(source.id);
+    const activation = journey?.span('activation', {
+      status: 'resolving',
+      sourceId: source.id,
+      data: { hasFile: !!source.file, ...(options.resolveOnly ? { resolveOnly: true } : {}) },
+    });
+    const result = await this.warmTarget(playable, source, options, resolveTarget).catch(
+      (error: unknown) => {
+        activation?.end({
+          status: 'failed',
+          reason: options.signal?.aborted ? 'aborted' : 'error',
+          data: { error: error instanceof Error ? error.message : String(error) },
+        });
+        throw error;
+      }
+    );
+    activation?.end({
+      status: result.target ? result.warmup.state : 'failed',
+      reason: result.target
+        ? (result.localStart ?? result.state)
+        : result.unresolved
+          ? 'file_unresolved'
+          : source.hasVideo === false
+            ? 'no_video'
+            : 'file_unavailable',
+      data: {
+        verifiedBytes: result.warmup.verifiedBytes,
+        targetBytes: result.warmup.targetBytes,
+        ...(result.target ? { matchKind: result.target.matchKind } : {}),
+      },
+    });
+    return result;
+  }
+
+  private async warmTarget(
+    playable: PlayableRef,
+    source: ContentSource,
+    options: PreparationOptions,
+    resolveTarget: (source: ContentSource) => Promise<PlaybackTarget | null>
+  ): Promise<PreparedPlayable> {
     let target: PlaybackTarget | null;
     try {
       target = await resolveTarget(source);

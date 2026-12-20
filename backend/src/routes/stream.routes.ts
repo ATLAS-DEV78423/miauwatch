@@ -11,6 +11,29 @@ import { OpenedPlaylists, playlistStartingAt } from '@services/playback/tv-remux
 
 import type { RouteDeps } from './common.types';
 
+function observeMedia(response: Response, delivered?: () => void): Response {
+  if (!delivered || !response.ok || !response.body) return response;
+  const body = response.body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        controller.enqueue(chunk);
+        if (!chunk.byteLength || !delivered) return;
+        try {
+          delivered();
+        } catch {
+          // A failed observation must never interrupt the stream.
+          delivered = undefined;
+        }
+      },
+    })
+  );
+  return new Response(body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
+}
+
 export const createStreamRoutes = ({
   rateLimitGuard,
   audioPlaybackService,
@@ -57,7 +80,7 @@ export const createStreamRoutes = ({
         const { start } = c.req.valid('query');
         const grant = await playbackSessionService.verify(token);
         if (!grant) throw new HttpError(401, 'Invalid or expired streaming key');
-        playbackSessionService.noteStreamRequested(token);
+        const delivered = playbackSessionService.noteStreamRequested(token);
         const { resolved, unavailable } = await resolveTarget(token, grant);
         if (unavailable) throw new HttpError(404, unavailable);
         if (!resolved) throw new HttpError(403, 'Playback grant does not match source');
@@ -71,6 +94,7 @@ export const createStreamRoutes = ({
             name,
             cutting ? undefined : c.req.header('range')
           );
+          if (name.endsWith('.ts')) return observeMedia(response, delivered);
           if (!cutting || start === undefined) return response;
           // A shorter body: its length and range are recomputed, not the upstream ones.
           const headers = new Headers(response.headers);
@@ -104,23 +128,26 @@ export const createStreamRoutes = ({
         const { token } = c.req.valid('param');
         const grant = await playbackSessionService.verify(token);
         if (!grant) throw new HttpError(401, 'Invalid or expired streaming key');
-        playbackSessionService.noteStreamRequested(token);
+        const delivered = playbackSessionService.noteStreamRequested(token);
         const { resolved, unavailable } = await resolveTarget(token, grant);
         if (unavailable) throw new HttpError(404, unavailable);
         if (!resolved) {
           throw new HttpError(403, 'Playback grant does not match source');
         }
         try {
-          return await audioPlaybackService.stream(
-            resolved.target,
-            token,
-            c.req.valid('query').start,
-            grant.expiresAt,
-            c.req.raw.signal,
-            c.req.valid('query').audioTrack,
-            c.req.valid('query').audioCopy === 'true',
-            c.req.valid('query').transcodeVideo === 'true',
-            stage => playbackSessionService.reportStreamStage(token, stage)
+          return observeMedia(
+            await audioPlaybackService.stream(
+              resolved.target,
+              token,
+              c.req.valid('query').start,
+              grant.expiresAt,
+              c.req.raw.signal,
+              c.req.valid('query').audioTrack,
+              c.req.valid('query').audioCopy === 'true',
+              c.req.valid('query').transcodeVideo === 'true',
+              stage => playbackSessionService.reportStreamStage(token, stage)
+            ),
+            delivered
           );
         } catch (error) {
           if (error instanceof AudioPlaybackError) throw new HttpError(error.status, error.message);
@@ -186,13 +213,16 @@ export const createStreamRoutes = ({
           }
           const playbackGrant = await playbackSessionService.verify(token);
           if (!playbackGrant) throw new HttpError(401, 'Invalid or expired streaming key');
-          playbackSessionService.noteStreamRequested(token);
+          const delivered = playbackSessionService.noteStreamRequested(token);
           const resolved = await streamService.resolvePlaybackTarget(playbackGrant);
           if (!resolved) {
             throw new HttpError(403, 'Playback grant does not match source');
           }
           playbackSessionService.noteStreamFile(token, resolved.target.filePath);
-          return await mediaLoadClient.streamFile(resolved.target, c.req.header('range'));
+          return observeMedia(
+            await mediaLoadClient.streamFile(resolved.target, c.req.header('range')),
+            delivered
+          );
         } catch (error: unknown) {
           if (error instanceof ErrorWithStatus) {
             if (error.status === 'source_file_unavailable') {

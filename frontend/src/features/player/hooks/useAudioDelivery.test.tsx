@@ -138,6 +138,54 @@ describe('useAudioDelivery', () => {
     );
   });
 
+  it('says which tracks AVPlay switches to in place, and leaves converted audio for AVPlay', () => {
+    const avplayMedia = Object.assign(new EventTarget(), {
+      currentTime: 30,
+      paused: false,
+      audioTracks: [{ enabled: true }, { enabled: false }, { enabled: false }],
+    }) as unknown as PlayerMedia;
+    const withAc3 = [
+      ...tracks,
+      { index: 3, language: 'de', title: null, codec: 'ac3', channels: 6, isDefault: false },
+    ].map(track => ({ ...track, canPlayDirect: track.index !== 2 }));
+    const { result, options, rerender } = renderAudio(
+      sessionWith({ audioTracks: withAc3 }),
+      avplayMedia,
+      true
+    );
+    act(() => result.current.resetForSession({ delivery: { defaultAudioTrackIndex: 1 } } as never));
+    const inPlace = () =>
+      Object.fromEntries(
+        (result.current.audioTracks ?? []).map(track => [track.index, track.switchesInPlace])
+      );
+    // The playing track switches nowhere; the DTS-like one is converted
+    expect(inPlace()).toEqual({ 1: false, 2: false, 3: true });
+
+    // Converted audio plays in a <video>, mounted in AVPlay's place before effects run
+    const video = document.createElement('video');
+    video.currentTime = 30;
+    Object.defineProperty(video, 'paused', { value: false });
+    options.videoRef.current = video as unknown as PlayerMedia;
+    act(() => result.current.selectAudioTrack(2));
+    expect(result.current.playsInAvplay).toBe(false);
+    rerender({ ...options });
+    // From converted audio every switch restarts playback
+    expect(startAudioPlayback).toHaveBeenLastCalledWith(
+      expect.objectContaining({ startSeconds: 30, audioTrackIndex: 2 })
+    );
+    expect(inPlace()).toEqual({ 1: false, 2: false, 3: false });
+    expect(result.current.audioTracks?.map(track => track.index)).toEqual([1, 2, 3]);
+
+    act(() => result.current.selectAudioTrack(3));
+    expect(result.current.audioDelivery).toBeUndefined();
+    expect(result.current.playsInAvplay).toBe(true);
+    expect(result.current.avplayReturn).toEqual({ start: 30, autoplay: true });
+    expect(startAudioPlayback).toHaveBeenCalledTimes(1);
+
+    act(() => result.current.resetForSession({ delivery: { defaultAudioTrackIndex: 1 } } as never));
+    expect(result.current.avplayReturn).toBeNull();
+  });
+
   it('enables the native audio track at the chosen track position in the list', () => {
     const nativeTracks = [{ enabled: true }, { enabled: false }];
     const video = Object.assign(new EventTarget(), {

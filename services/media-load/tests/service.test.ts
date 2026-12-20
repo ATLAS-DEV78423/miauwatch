@@ -69,6 +69,7 @@ const setup = async ({
   defaultDownloadPath = downloads,
   legacyDownloadPath,
   vpnProtected = false,
+  vpnRecordMs,
 }: {
   attach?: boolean;
   dataDir?: string;
@@ -76,6 +77,7 @@ const setup = async ({
   legacyDownloadPath?: string;
   /** What the (fake) NordVPN check answers; tests never ask the real one. */
   vpnProtected?: boolean;
+  vpnRecordMs?: number;
 } = {}) => {
   const { service, runtime, stop } = createMediaLoadService({
     dataDir,
@@ -83,6 +85,7 @@ const setup = async ({
     legacyDownloadPath,
     scrape: { windowMs: 1 },
     vpnFetchJson: async () => ({ protected: vpnProtected }),
+    vpnRecordMs,
   });
   stops.push(stop);
   const transport = localTransport(service);
@@ -248,6 +251,25 @@ describe('media-load service', () => {
     expect((await admin.status()).details?.vpn).toBe('protected');
   });
 
+  it('records the VPN state each minute for its uptime, and reports the transfer buckets', async () => {
+    const { client, admin, apply } = await setup({ vpnProtected: true, vpnRecordMs: 5 });
+    await apply({ MEDIA_LOAD_DISABLE_VPN_CHECK: 'false' });
+    await admin.status(); // runs a check
+    await new Promise(resolve => setTimeout(resolve, 30));
+    const hours = await client.vpnHistory({ since: 0 });
+    expect(hours).toHaveLength(1);
+    expect(hours[0]).toMatchObject({ protectedMinutes: 1, unprotectedMinutes: 0 });
+    expect(await client.transferBuckets({ since: 0 })).toEqual([]);
+  });
+
+  it('records no VPN uptime while the check is off', async () => {
+    const { client, admin, apply } = await setup({ vpnRecordMs: 5 });
+    await apply({});
+    await admin.status();
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(await client.vpnHistory({ since: 0 })).toEqual([]);
+  });
+
   it('reports the check as disabled', async () => {
     const { admin, apply } = await setup();
     await apply({});
@@ -407,6 +429,28 @@ describe('media-load service', () => {
       skipped: 0,
     });
     expect(await runtime.running.storage.getStorageBySource(2)).toMatchObject({ location });
+  });
+
+  it('adds only the requested source’s connected peer counts and rates to opted-in health checks', async () => {
+    const { client, apply, runtime } = await setup();
+    await apply({}, { importStorage: false });
+    await client.importStorage({ items: [imported(1)] });
+    await client.completeImport();
+    const sample = {
+      peers: 5,
+      seeders: 3,
+      leechers: 2,
+      downloadSpeed: 120,
+      uploadSpeed: 30,
+      httpDownloadSpeed: 0,
+    };
+    const live = jest.spyOn(runtime.running.transfers, 'liveFor').mockReturnValue(sample);
+    expect((await client.playbackHealth({ sourceId: 1 }))?.transfer).toBeUndefined();
+    expect(live).not.toHaveBeenCalled();
+    expect(
+      (await client.playbackHealth({ sourceId: 1, includeTransfer: true }))?.transfer
+    ).toMatchObject(sample);
+    expect(live).toHaveBeenCalledWith(1);
   });
 
   it('imports stored sources once, keeping their files and non-playback claims', async () => {

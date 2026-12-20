@@ -43,6 +43,7 @@ export const api: Translation<typeof english> = {
   'api.failedToLoadPlaybackProgress': 'Nepavyko įkelti peržiūros eigos',
   'api.failedToSavePlaybackProgress': 'Nepavyko išsaugoti peržiūros eigos',
   'api.failedToLoadStorage': 'Nepavyko įkelti saugyklos duomenų',
+  'api.failedToLoadDiagnostics': 'Nepavyko įkelti diagnostikos',
   'api.failedToFreeStorage': 'Nepavyko atlaisvinti vietos',
   'api.failedToDeleteBackups': 'Nepavyko ištrinti atsarginių kopijų',
   'api.failedToLoadDatabaseSpace': 'Nepavyko išmatuoti duomenų bazės',

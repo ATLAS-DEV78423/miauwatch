@@ -1,5 +1,6 @@
 import { startAudioPlayback } from '@features/player/lib/audio-playback';
 import type { PlayerMedia } from '@features/player/lib/avplay-media';
+import { nativeTrackPosition } from '@features/player/lib/native-audio-track';
 import type { PlaybackStatus } from '@features/player/lib/playback-copy';
 import { reportPlayerEvent } from '@features/realtime/realtime.middleware';
 import type { CreatePlaybackSessionResponse, PlaybackDelivery } from '@miauwatch/backend';
@@ -56,17 +57,26 @@ export function useAudioDelivery({
   const [pendingPosition, setPendingPosition] = useState<number | undefined>();
   const [audioTrackIndex, setAudioTrackIndex] = useState<number | undefined>();
   const [audioRemux, setAudioRemux] = useState(false);
+  /**
+   * Where AVPlay reopens the file after converted audio, once a track it decodes is chosen again:
+   * the position and whether it was playing. Null until then.
+   */
+  const [avplayReturn, setAvplayReturn] = useState<{ start: number; autoplay: boolean } | null>(
+    null
+  );
   /** Converted audio is (re)starting: the element's time is not the playback position yet. */
   const audioPreparing = useRef(false);
 
   const selectedAudio = session?.delivery?.audioTracks?.find(
     track => track.index === audioTrackIndex
   );
+  // AVPlay switches the file's tracks itself, as does a browser with AudioTrackList; on a TV the
+  // element may be the converted audio's <video> meanwhile, which AVPlay takes over from.
+  const nativeTracks = avplay || (!!videoRef.current && 'audioTracks' in videoRef.current);
   const needsSelectedTrack =
     session?.delivery?.mode === 'direct' &&
     audioTrackIndex !== session.delivery.defaultAudioTrackIndex &&
-    (!(videoRef.current && 'audioTracks' in videoRef.current) ||
-      selectedAudio?.canPlayDirect === false) &&
+    (!nativeTracks || selectedAudio?.canPlayDirect === false) &&
     !!selectedAudio?.mimeType;
   const audioDelivery =
     session?.delivery?.mode === 'audio-transcode' || needsSelectedTrack || audioRemux
@@ -108,6 +118,7 @@ export function useAudioDelivery({
     setAudioSeek({ position: 0, autoplay: true, revision: 0 });
     setPendingPosition(undefined);
     setAudioRemux(false);
+    setAvplayReturn(null);
     setAudioTrackIndex(created.delivery?.defaultAudioTrackIndex);
     audioPreparing.current = created.delivery?.mode === 'audio-transcode';
   }, []);
@@ -115,18 +126,20 @@ export function useAudioDelivery({
   useEffect(() => {
     const video = videoRef.current as
       | (PlayerMedia & {
-          audioTracks?: { length: number; [index: number]: { enabled: boolean } };
+          audioTracks?: {
+            length: number;
+            [index: number]: { enabled: boolean; language?: string };
+          };
         })
       | null;
     if (audioDelivery || !video?.audioTracks || audioTrackIndex === undefined) return;
-    // AudioTrackList is ordered like the file's audio streams, as is the delivery's track list:
-    // select by position in that list rather than by the delivery's own index.
+    // The player's list follows the file's audio streams, but may leave out tracks it can't
+    // decode (AVPlay and DTS): its position is worked out once the list is known.
     const deliveryTracks = session?.delivery?.audioTracks;
-    const position = deliveryTracks
-      ? deliveryTracks.findIndex(track => track.index === audioTrackIndex)
-      : audioTrackIndex;
     const select = () => {
-      if (!video.audioTracks || position < 0 || !video.audioTracks[position]) return;
+      if (!video.audioTracks) return;
+      const position = nativeTrackPosition(deliveryTracks, audioTrackIndex, video.audioTracks);
+      if (position < 0 || !video.audioTracks[position]) return;
       for (let index = 0; index < video.audioTracks.length; index++)
         video.audioTracks[index].enabled = index === position;
     };
@@ -257,6 +270,17 @@ export function useAudioDelivery({
     }
   }, [avplay, deliveryUpdate, restartSession, settlePendingFailure, videoRef]);
 
+  /**
+   * Whether the player switches to the track in place, the stream playing on (AVPlay's
+   * `setSelectTrack`, a browser's AudioTrackList), rather than restarting playback: converting
+   * its audio, or a TV leaving converted audio for AVPlay.
+   */
+  const switchesInPlace = (index: number) =>
+    (session?.delivery?.mode === 'direct' || session?.delivery?.mode === 'remux') &&
+    !audioRemux &&
+    (avplay ? playsInAvplay : !!videoRef.current && 'audioTracks' in videoRef.current) &&
+    session.delivery.audioTracks?.find(track => track.index === index)?.canPlayDirect !== false;
+
   /** Switch tracks natively when the element can, else restart conversion with the new track. */
   const selectAudioTrack = (index: number) => {
     if (index === audioTrackIndex) return;
@@ -264,14 +288,21 @@ export function useAudioDelivery({
     const autoplay = audioPreparing.current ? audioSeek.autoplay : !videoRef.current?.paused;
     resumeApplied.current = true;
     // A remux's tracks are all ones the TV decodes: AVPlay switches between them itself.
-    const nativeSelection =
-      (session?.delivery?.mode === 'direct' || session?.delivery?.mode === 'remux') &&
-      !audioRemux &&
-      videoRef.current &&
-      'audioTracks' in videoRef.current &&
+    const nativeSelection = switchesInPlace(index);
+    // Converted audio on a TV, and a track AVPlay decodes: AVPlay reopens the file where it is,
+    // and switches tracks in place from then on.
+    const backToAvplay =
+      !nativeSelection &&
+      avplay &&
+      audioRemux &&
+      session?.delivery?.mode === 'direct' &&
       session.delivery.audioTracks?.find(track => track.index === index)?.canPlayDirect !== false;
-    audioPreparing.current = !nativeSelection;
-    if (!nativeSelection) {
+    audioPreparing.current = !nativeSelection && !backToAvplay;
+    if (backToAvplay) {
+      setAudioRemux(false);
+      setPendingPosition(undefined);
+      setAvplayReturn({ start: position, autoplay });
+    } else if (!nativeSelection) {
       setAudioRemux(true);
       setPendingPosition(position);
     }
@@ -287,8 +318,13 @@ export function useAudioDelivery({
     /** The delivery while audio is converted, else undefined. */
     audioDelivery,
     playsInAvplay,
-    /** The tracks this player can switch to. */
-    audioTracks: listedAudioTracks(session, videoRef.current),
+    /** Where AVPlay reopens the file after converted audio; null when it opens as usual. */
+    avplayReturn,
+    /** The tracks this player can switch to, with whether it switches to each in place. */
+    audioTracks: listedAudioTracks(session, nativeTracks)?.map(track => ({
+      ...track,
+      switchesInPlace: track.index !== audioTrackIndex && switchesInPlace(track.index),
+    })),
     selectAudioTrack,
     seekConvertedAudio,
     seekTo,
@@ -296,12 +332,12 @@ export function useAudioDelivery({
   };
 }
 
-function listedAudioTracks(session: PlaybackSession | null, media: PlayerMedia | null) {
+function listedAudioTracks(session: PlaybackSession | null, nativeTracks: boolean) {
   return session?.delivery?.audioTracks?.filter(
     track =>
       session.delivery?.mode === 'audio-transcode' ||
       track.index === session.delivery?.defaultAudioTrackIndex ||
       !!track.mimeType ||
-      (media && 'audioTracks' in media && track.canPlayDirect)
+      (nativeTracks && track.canPlayDirect)
   );
 }

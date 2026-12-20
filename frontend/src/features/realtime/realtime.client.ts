@@ -251,6 +251,16 @@ export interface RealtimePlaybackPieces {
   type: 'playback-pieces';
   playbackId: string;
   ranges: Array<[number, number]>;
+  /** How fast the playback's source moves data (bytes per second, 5-second averages). */
+  transfer?: RealtimePlaybackTransfer;
+}
+
+export interface RealtimePlaybackTransfer {
+  seeders?: number;
+  leechers?: number;
+  downloadSpeed: number;
+  uploadSpeed: number;
+  peers: number;
 }
 
 /**

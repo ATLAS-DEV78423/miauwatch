@@ -41,10 +41,12 @@ export const home = {
   'home.area.configuration': 'Configuration',
   'home.area.storage': 'Storage',
   'home.area.sources': 'Sources',
+  'home.area.diagnostics': 'Diagnostics',
   'home.area.server': 'Change server',
   'home.areaDescription.configuration': 'Server settings and integrations',
   'home.areaDescription.storage': 'Downloads and how much space they take up',
   'home.areaDescription.sources': 'Manage sources and choose which ones to check first',
+  'home.areaDescription.diagnostics': 'How each Watch found and started its source',
   'home.noSource': 'No source',
   'home.checking': 'Checking…',
 } satisfies MessageSection;

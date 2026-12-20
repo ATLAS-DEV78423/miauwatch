@@ -19,6 +19,9 @@ import {
   type StorageRemovalResult,
   type StorageState,
   type TargetRef,
+  type TransferBucket,
+  type TransferSample,
+  type VpnHour,
   type WarmupRangeProgress,
   type WarmupResult,
 } from '@miauwatch/service-contracts';
@@ -349,9 +352,17 @@ export class MediaLoadClientService extends RemoteService<typeof mediaLoad> {
     );
   }
 
-  getPlaybackHealth(sourceId: number, filePath?: string): Promise<PlaybackHealth | null> {
+  getPlaybackHealth(
+    sourceId: number,
+    filePath?: string,
+    includeTransfer = false
+  ): Promise<PlaybackHealth | null> {
     return this.engine(() =>
-      this.client.playbackHealth({ sourceId, ...(filePath !== undefined ? { filePath } : {}) })
+      this.client.playbackHealth({
+        sourceId,
+        ...(includeTransfer ? { includeTransfer } : {}),
+        ...(filePath !== undefined ? { filePath } : {}),
+      })
     );
   }
 
@@ -456,6 +467,21 @@ export class MediaLoadClientService extends RemoteService<typeof mediaLoad> {
 
   getInventory(): Promise<StorageInventory> {
     return this.engine(() => this.client.storageInventory());
+  }
+
+  /** A source's 5-second transfer samples of the last day after `since` (epoch ms). */
+  getTransferHistory(sourceId: number, since: number): Promise<TransferSample[]> {
+    return this.engine(() => this.client.transferHistory({ sourceId, since }));
+  }
+
+  /** Every source's transfer in 5-minute buckets after `since` (rejects `unsupported` before 1.5). */
+  getTransferBuckets(since: number): Promise<TransferBucket[]> {
+    return this.engine(() => this.client.transferBuckets({ since }));
+  }
+
+  /** The VPN connection by hour after `since` (rejects `unsupported` before 1.5). */
+  getVpnHistory(since: number): Promise<VpnHour[]> {
+    return this.engine(() => this.client.vpnHistory({ since }));
   }
 
   /**

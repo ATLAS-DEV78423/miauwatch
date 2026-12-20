@@ -88,7 +88,12 @@ export interface Download extends Pick<EventEmitter, 'on' | 'once' | 'removeList
   ): void;
   _deselect(start: number, end: number, isStreamSelection: true): void;
   /** Optional WebTorrent bookkeeping for peer diagnostics, reclaim and tagged selections. */
-  readonly wires?: readonly { requests?: readonly ({ piece: number } | null)[] }[];
+  readonly wires?: readonly {
+    type?: string;
+    downloaded?: number;
+    isSeeder?: boolean;
+    requests?: readonly ({ piece: number } | null)[];
+  }[];
   _reservations?: unknown[];
   _selections?: { _items: Array<{ notify?: () => void }> };
   _updateSelections?(): void;

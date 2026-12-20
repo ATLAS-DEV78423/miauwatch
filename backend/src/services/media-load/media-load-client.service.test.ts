@@ -124,6 +124,8 @@ const startMediaLoad = async () => {
     storageBitfields: unused,
     piecesChanged: () => () => undefined,
     transferHistory: unused,
+    transferBuckets: unused,
+    vpnHistory: unused,
     importStatus: () => {
       calls.push('importStatus');
       return { imported: importState.imported };

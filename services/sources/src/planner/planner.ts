@@ -1,7 +1,9 @@
-import type {
-  SourceCandidate,
-  SourceSearchItem,
-  SourceSearchRequest,
+import {
+  type ProviderSearchTiming,
+  redactSourceIdentifiers,
+  type SourceCandidate,
+  type SourceSearchItem,
+  type SourceSearchRequest,
 } from '@miauwatch/service-contracts';
 
 import type { AnimeResolver } from '../anime/resolver';
@@ -14,6 +16,12 @@ import type { Provider, ProviderQuery, RawResult } from '../providers/types';
 import { SingleFlight } from '../util/single-flight';
 import { builtForAnime, variantsFor } from './query-variants';
 import { isSufficient } from './sufficiency';
+/** A failure's message as a search summary reports it: no query strings (API keys), no hashes. */
+const failureMessage = (error: unknown) =>
+  redactSourceIdentifiers(error instanceof Error ? error.message : String(error))
+    .replace(/\?\S*/g, '?…')
+    .slice(0, 160);
+
 export class Planner {
   private flights = new SingleFlight();
   constructor(
@@ -83,6 +91,8 @@ export class Planner {
       failed = new Set<string>(),
       skipped = new Set<string>();
     const retryTimes: number[] = [];
+    const startedAt = this.now();
+    const timings: Record<string, ProviderSearchTiming> = {};
     // A search in a language is remembered apart: it doesn't stand for the title's own search.
     // So is a search for one transport: searching torrents doesn't stand for having asked for
     // http, whose only capable provider may be the one the torrent search just asked.
@@ -129,10 +139,39 @@ export class Planner {
           memory.searched_at + ttl > this.now())
       ) {
         skipped.add(provider.id);
-        if ((row.cooldown_until ?? 0) > this.now()) retryTimes.push(row.cooldown_until!);
+        const cooling = (row.cooldown_until ?? 0) > this.now();
+        if (cooling) retryTimes.push(row.cooldown_until!);
+        timings[provider.id] = {
+          outcome: 'skipped',
+          reason: cooling
+            ? 'cooldown'
+            : provider.requiresFlareSolverr && !this.config.value('FLARESOLVERR_URL')
+              ? 'flaresolverr'
+              : 'searched_recently',
+        };
         return;
       }
       let count = 0;
+      const timing: ProviderSearchTiming = {
+        outcome: 'searched',
+        startMs: this.now() - startedAt,
+        queries: 0,
+        cached: 0,
+        releases: 0,
+      };
+      timings[provider.id] = timing;
+      const finish = (outcome: ProviderSearchTiming['outcome'], extra = {}) => {
+        Object.assign(timing, extra, {
+          outcome,
+          durationMs: this.now() - startedAt - timing.startMs!,
+          releases: count,
+        });
+        try {
+          this.store.recordSearch(provider.id, outcome);
+        } catch {
+          console.warn('Sources: could not record provider search history');
+        }
+      };
       try {
         for (const variant of variantsFor(provider, request, anime)) {
           for (
@@ -148,6 +187,8 @@ export class Planner {
             };
             const key = JSON.stringify(query);
             const cached = this.store.cache(provider.id, key);
+            timing.queries!++;
+            if (cached) timing.cached!++;
             const result =
               cached ??
               (await this.flights.runCancelable(
@@ -203,11 +244,18 @@ export class Planner {
           if (sufficient()) break;
         }
         searched.add(provider.id);
+        finish('searched');
         this.store.remember(memoryKey, provider.id, count);
         this.store.success(provider.id);
       } catch (error) {
-        if (signal.aborted) return;
+        if (signal.aborted) {
+          finish('aborted');
+          return;
+        }
         if (error instanceof BudgetExceeded || error instanceof RateLimitError) {
+          finish('skipped', {
+            reason: error instanceof RateLimitError ? 'rate_limited' : 'budget',
+          });
           skipped.add(provider.id);
           retryTimes.push(
             error instanceof RateLimitError
@@ -215,6 +263,7 @@ export class Planner {
               : Date.parse(this.store.day()) + 86400_000
           );
         } else {
+          finish('failed', { reason: 'error', error: failureMessage(error) });
           failed.add(provider.id);
           this.store.failure(provider.id, error);
         }
@@ -367,6 +416,8 @@ export class Planner {
       if (retryTimes.length) retry = Math.min(retry, ...retryTimes);
       retryAfter = new Date(retry).toISOString();
     }
+    // Eligible providers never asked: the search had enough before their turn.
+    for (const provider of providers) timings[provider.id] ??= { outcome: 'not_needed' };
     yield {
       type: 'summary',
       providersSearched: [...searched],
@@ -375,6 +426,7 @@ export class Planner {
       complete,
       retryAfter,
       category: isAnime ? 'anime' : kind,
+      providers: timings,
     };
   }
 }

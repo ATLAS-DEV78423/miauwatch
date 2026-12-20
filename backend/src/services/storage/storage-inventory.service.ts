@@ -178,6 +178,16 @@ export class StorageInventoryService {
         torrentLoaded: storage.torrentLoaded,
         activeStreams: storage.activeStreams,
         seedEndsAt: storage.seedEndsAt,
+        transfer:
+          storage.torrentLoaded && storage.transfer
+            ? {
+                downloadSpeed: storage.transfer.downloadSpeed,
+                httpDownloadSpeed: storage.transfer.httpDownloadSpeed ?? 0,
+                uploadSpeed: storage.transfer.uploadSpeed,
+                seeders: storage.transfer.seeders ?? null,
+                leechers: storage.transfer.leechers ?? null,
+              }
+            : null,
       };
     });
     return {

@@ -6,7 +6,7 @@ import { serviceConfiguration, transforms, variable } from '@utils/config';
  */
 export const playbackConfigurationDefinition = serviceConfiguration({
   name: 'Download',
-  description: 'Playback preparation: warmup buffer and video conversion',
+  description: 'Playback preparation: warmup buffer, video conversion and diagnostics',
   variables: {
     VIDEO_CONVERSION: variable({
       label: 'Video conversion',
@@ -27,6 +27,19 @@ export const playbackConfigurationDefinition = serviceConfiguration({
       defaultValue: 'false',
       required: false,
       advanced: true,
+      transform: transforms.boolean(),
+    }),
+    COLLECT_DIAGNOSTICS: variable({
+      label: 'Collect diagnostics',
+      description:
+        'Record how each Watch, preload, next episode and watchlist download found and started its source (searches, choices, downloads), for the Diagnostics page. Applies at once; what was recorded is kept for 30 days.',
+      booleanStateDescriptions: {
+        true: 'Source journeys recorded',
+        false: 'Nothing recorded',
+      },
+      required: false,
+      defaultValue: 'false',
+      example: 'true',
       transform: transforms.boolean(),
     }),
     PRELOAD_WARM_TARGET: variable({

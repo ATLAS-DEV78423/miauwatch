@@ -60,3 +60,7 @@ export const progressFill = style({
 export const legend = style({
   marginTop: space.md,
 });
+
+/** A loaded torrent's connected seeders and leechers, then its speeds, side by side. */
+export const transfer = style({});
+globalStyle(`${transfer} > * + *`, { marginLeft: space.md });

@@ -20,9 +20,28 @@ const api = vi.hoisted(() => {
     syncDefinitions: vi.fn(),
     catalog: [] as unknown[],
     sync: {} as Record<string, unknown>,
+    chartArgs: [] as unknown[],
     unwrap,
   };
 });
+
+vi.mock('@features/diagnostics/api/diagnostics.api', () => ({
+  useGetSearchChartQuery: (args: { providerId: string }) => {
+    api.chartArgs.push(args);
+    const at = Date.UTC(2026, 11, 16, 10);
+    return {
+      data: {
+        from: at,
+        bucketMs: 3_600_000,
+        providers: [],
+        points: [
+          { at, providers: { [args.providerId]: { searches: 4, succeeded: 3, failed: 1 } } },
+        ],
+      },
+      isLoading: false,
+    };
+  },
+}));
 
 vi.mock('framer-motion', async () => {
   const actual = await vi.importActual<typeof import('framer-motion')>('framer-motion');
@@ -330,6 +349,29 @@ describe('SourcesPage', () => {
     render(<SourcesPage onDismiss={vi.fn()} />);
     fireEvent.click(screen.getByRole('switch', { name: 'INDEXER-A' }));
     expect(api.updateProvider).toHaveBeenCalledWith({ id: 'indexer-a', enabled: false });
+  });
+
+  it("opens a source's search charts, only that source's, and closes them", () => {
+    render(<SourcesPage onDismiss={vi.fn()} />);
+    const button = screen.getByRole('button', { name: 'Activity of INDEXER-A' });
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(button);
+    expect(button).toHaveAttribute('aria-expanded', 'true');
+    expect(api.chartArgs).toContainEqual({ days: 7, providerId: 'indexer-a' });
+    const chart = screen.getByRole('figure', { name: 'Searches in the last 7 days' });
+    for (const series of ['Searches', 'Successful', 'Errored'])
+      expect(within(chart).getAllByText(series).length).toBeGreaterThan(0);
+    fireEvent.click(button);
+    expect(screen.queryByRole('figure')).not.toBeInTheDocument();
+  });
+
+  it('links to the community Stremio addons beside the addon form', () => {
+    render(<SourcesPage onDismiss={vi.fn()} />);
+    openAdvanced();
+    expect(screen.getByRole('link', { name: /Browse community addons/ })).toHaveAttribute(
+      'href',
+      expect.stringContaining('stremio-addons.net')
+    );
   });
 
   it('shows the real result of a provider test', async () => {

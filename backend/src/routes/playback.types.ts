@@ -56,6 +56,11 @@ export const createPlaybackSessionRequestSchema = z
   .object({
     playable: playableRefSchema,
     preferences: playbackPreferencesSchema,
+    showSourceStats: z.boolean().optional(),
+    previousPlaybackId: z
+      .string()
+      .regex(/^[a-f0-9]{32}$/)
+      .optional(),
     deferDownload: z.boolean().optional(),
     prebufferKey: z
       .string()
@@ -66,19 +71,28 @@ export const createPlaybackSessionRequestSchema = z
   })
   .strict();
 
-export const audioSourcesRequestSchema = z.object({ playable: playableRefSchema }).strict();
+export const audioSourcesRequestSchema = z
+  .object({
+    playable: playableRefSchema,
+    /** What the client plays: each probed track then says whether it plays here. */
+    preferences: playbackPreferencesSchema.optional(),
+  })
+  .strict();
 
 export const audioSourcesSearchSchema = z
   .object({
     playable: playableRefSchema,
     /** ISO 639-1 */
     language: z.string().regex(/^[a-z]{2,3}$/),
+    preferences: playbackPreferencesSchema.optional(),
   })
   .strict();
 
 export interface CreatePlaybackSessionRequest {
   playable: PlayableRef;
   preferences: z.infer<typeof playbackPreferencesSchema>;
+  showSourceStats?: boolean;
+  previousPlaybackId?: string;
   deferDownload?: boolean;
   prebufferKey?: string;
   /** Sources this player already failed to play, so selection moves on to another one. */

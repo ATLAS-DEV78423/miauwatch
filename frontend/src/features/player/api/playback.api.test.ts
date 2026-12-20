@@ -9,11 +9,11 @@ vi.mock('@shared/api/backend-client', () => ({
 
 import { playbackApi } from './playback.api';
 
-const setupStore = () =>
+const setupStore = (showSourceStats = false) =>
   configureStore({
     reducer: {
       [playbackApi.reducerPath]: playbackApi.reducer,
-      auth: () => ({ currentSessionId: 'session-1' }),
+      auth: () => ({ currentSessionId: 'session-1', currentUser: { showSourceStats } }),
     },
     middleware: getDefaultMiddleware => getDefaultMiddleware().concat(playbackApi.middleware),
   });
@@ -40,6 +40,19 @@ describe('createSession', () => {
       { json: { ...request, avoidSourceIds: [7, 9] } },
       { headers: { 'X-Session-Id': 'session-1' } }
     );
+  });
+
+  it('requests transfer samples for opted-in profiles and names the playback being replaced', async () => {
+    const store = setupStore(true);
+    const previousPlaybackId = 'a'.repeat(32);
+    await store.dispatch(
+      playbackApi.endpoints.createSession.initiate({ ...request, previousPlaybackId })
+    );
+    expect(createSessionRequest.mock.calls[0]?.[0].json).toEqual({
+      ...request,
+      previousPlaybackId,
+      showSourceStats: true,
+    });
   });
 
   it('leaves the field out when nothing failed', async () => {

@@ -6,7 +6,11 @@ import type { SourceService } from '@services/source/source.service';
 import { isUsableSource } from '@services/source/source-availability.service';
 import { releaseLanguageCode } from '@utils/release-language.util';
 
-import type { ProbeResult } from './audio-playback.service';
+import {
+  type AudioPlaybackPreferences,
+  playsLanguage,
+  type ProbeResult,
+} from './audio-playback.service';
 
 /** An audio track of a source's file, as its probe gives it. */
 export interface AudioSourceTrack {
@@ -15,6 +19,12 @@ export interface AudioSourceTrack {
   title: string | null;
   codec: string | null;
   channels: number | null;
+  /**
+   * Whether the file plays here in this track's language, for the client the list was asked
+   * for: false when it needs a conversion the server can't make (AV1 video with audio the client
+   * doesn't decode, say). Absent when unknown: no client preferences, or no language tag.
+   */
+  playsHere?: boolean;
 }
 
 /** A source of a playable, with what is known about the languages it plays in. */
@@ -25,6 +35,8 @@ export interface AudioSourceDto {
   videoCodec: ContentSource['videoCodec'];
   size: number;
   broadcasters: number | null;
+  /** Peers downloading it (leechers), as last counted; null when unknown. */
+  watchers: number | null;
   /**
    * The audio languages its release likely has (ISO 639-1): the estimate from its name and the
    * title (a Dual-Audio anime release: Japanese and English), else the languages its name
@@ -58,17 +70,29 @@ export class AudioSourcesService {
       'getMovieByMediaId' | 'getSeason' | 'getTVShowByMediaId'
     >,
     private readonly sources: Searcher,
-    private readonly probes: Pick<MediaProbeRepository, 'findBySourceIds'>
+    private readonly probes: Pick<MediaProbeRepository, 'findBySourceIds'>,
+    /** Whether the server converts video now (as the audio hunt asks). */
+    private readonly canConvert: () => boolean = () => true
   ) {}
 
-  /** The playable's known sources: those that may hold video, the best swarm first. */
-  async list(playable: PlayableRef): Promise<AudioSourcesResponse> {
-    return this.describe(await this.find(playable));
+  /**
+   * The playable's known sources: those that may hold video, the best swarm first. With the
+   * client's `preferences`, each probed track says whether it plays here.
+   */
+  async list(
+    playable: PlayableRef,
+    preferences?: AudioPlaybackPreferences
+  ): Promise<AudioSourcesResponse> {
+    return this.describe(await this.find(playable), preferences);
   }
 
   /** Look for the playable's releases in `language` (ISO 639-1), then list its sources. */
-  async search(playable: PlayableRef, language: string): Promise<AudioSourcesResponse> {
-    return this.describe(await this.find(playable, language));
+  async search(
+    playable: PlayableRef,
+    language: string,
+    preferences?: AudioPlaybackPreferences
+  ): Promise<AudioSourcesResponse> {
+    return this.describe(await this.find(playable, language), preferences);
   }
 
   private async find(
@@ -111,8 +135,10 @@ export class AudioSourcesService {
   }
 
   private async describe(
-    found: Array<{ source: ContentSource; filePath?: string }>
+    found: Array<{ source: ContentSource; filePath?: string }>,
+    preferences?: AudioPlaybackPreferences
   ): Promise<AudioSourcesResponse> {
+    const canConvert = preferences ? this.canConvert() : false;
     const usable = found.filter(({ source }) => isUsableSource(source));
     const probes = await this.probes
       .findBySourceIds(usable.map(({ source }) => source.id))
@@ -133,6 +159,7 @@ export class AudioSourcesService {
           videoCodec: source.videoCodec,
           size: source.size,
           broadcasters: source.broadcasters ?? null,
+          watchers: source.watchers ?? null,
           releaseLanguages: [
             ...new Set(
               source.audioLangEstimate?.length
@@ -140,24 +167,40 @@ export class AudioSourcesService {
                 : (source.languages ?? []).flatMap(language => releaseLanguageCode(language) ?? [])
             ),
           ],
-          audioTracks: probe ? audioTracksOf(probe.result) : null,
+          audioTracks: probe ? audioTracksOf(probe.result, preferences, canConvert) : null,
         };
       });
     return { sources };
   }
 }
 
-function audioTracksOf(result: string): AudioSourceTrack[] | null {
+function audioTracksOf(
+  result: string,
+  preferences: AudioPlaybackPreferences | undefined,
+  canConvert: boolean
+): AudioSourceTrack[] | null {
   try {
     const probe = JSON.parse(result) as ProbeResult;
+    // One verdict per language: the delivery plays a language's first track
+    const verdicts = new Map<string, boolean | undefined>();
+    const playsHere = (language: string | null) => {
+      if (!preferences || !language) return undefined;
+      if (!verdicts.has(language))
+        verdicts.set(language, playsLanguage(probe, preferences, language, canConvert));
+      return verdicts.get(language);
+    };
     return (probe.streams ?? [])
       .filter(stream => stream.codec_type === 'audio')
-      .map(stream => ({
-        language: stream.tags?.language ?? null,
-        title: stream.tags?.title ?? null,
-        codec: stream.codec_name ?? null,
-        channels: stream.channels ?? null,
-      }));
+      .map(stream => {
+        const verdict = playsHere(stream.tags?.language ?? null);
+        return {
+          language: stream.tags?.language ?? null,
+          title: stream.tags?.title ?? null,
+          codec: stream.codec_name ?? null,
+          channels: stream.channels ?? null,
+          ...(verdict === undefined ? {} : { playsHere: verdict }),
+        };
+      });
   } catch {
     return null;
   }

@@ -383,6 +383,28 @@ export type VideoConversionPolicy =
   | boolean
   | ((video: ConvertedVideo) => VideoConversionPlan | null);
 
+/**
+ * Whether the file plays here in `language`: false when it needs a conversion this server can't
+ * make; undefined when its metadata can't tell (no usable duration, say).
+ */
+export function playsLanguage(
+  probe: ProbeResult,
+  preferences: AudioPlaybackPreferences,
+  language: string,
+  canConvert: boolean
+): boolean | undefined {
+  try {
+    deliveryFromProbe(
+      probe,
+      { ...preferences, audioLanguages: [language, ...(preferences.audioLanguages ?? [])] },
+      canConvert
+    );
+    return true;
+  } catch (error) {
+    return error instanceof AudioConversionRequiredError ? false : undefined;
+  }
+}
+
 /** Inspect actual streams and expose selectable audio tracks without changing video. */
 export function deliveryFromProbe(
   probe: ProbeResult,

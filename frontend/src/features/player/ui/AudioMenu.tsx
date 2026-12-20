@@ -1,5 +1,6 @@
 import type { AudioSourceDto, CreatePlaybackSessionResponse } from '@miauwatch/backend';
 import {
+  Badge,
   Button,
   IconButton,
   List,
@@ -19,15 +20,20 @@ import { useEffect, useRef, useState } from 'react';
 
 import { SheetHeader, ViewHeading } from './PlayerSheet';
 import * as styles from './playerSheet.css';
+import { PeerCounts } from './SourceStats';
 
 import ChevronRightIcon from '~icons/mdi/chevron-right';
 import HeadphonesIcon from '~icons/mdi/headphones';
+import InstantIcon from '~icons/mdi/lightning-bolt';
 import SearchIcon from '~icons/mdi/magnify';
 import PlayIcon from '~icons/mdi/play';
 
 export type AudioTrack = NonNullable<
   NonNullable<CreatePlaybackSessionResponse['delivery']>['audioTracks']
->[number];
+>[number] & {
+  /** The player switches to it in place, the video playing on, with nothing reloaded. */
+  switchesInPlace?: boolean;
+};
 
 /** Navigation IDs inside the panel. */
 const NAV = {
@@ -95,6 +101,17 @@ function languagesOf(source: AudioSourceDto): string[] {
   return [...new Set(probed.length ? probed : source.releaseLanguages)];
 }
 
+/**
+ * Whether the source's file is known not to play here in `language`: probed, with tracks in it,
+ * none of which the server can deliver to this player.
+ */
+function cannotPlayIn(source: AudioSourceDto, language: string): boolean {
+  const inLanguage = (source.audioTracks ?? []).filter(
+    track => trackLanguage(track.language) === language
+  );
+  return inLanguage.length > 0 && inLanguage.every(track => track.playsHere === false);
+}
+
 /** The size of a file, in the units people read sizes in. */
 function sizeText(bytes: number, locale: string): string {
   const gigabytes = bytes / 1024 ** 3;
@@ -129,6 +146,11 @@ export interface AudioMenuProps {
   sourcesFailed?: boolean;
   /** The source playing now, left out of the alternatives. */
   currentSourceId?: number;
+  /**
+   * The playing session: a switch ends once another one plays, also when that is the same source
+   * again (the chosen one could not play, and the player went back to it).
+   */
+  playbackId?: string;
   searching?: boolean;
   searchFailed?: boolean;
   /**
@@ -162,6 +184,7 @@ export function AudioMenu({
   sources,
   sourcesFailed = false,
   currentSourceId,
+  playbackId,
   searching = false,
   searchFailed = false,
   onSearch,
@@ -201,6 +224,12 @@ export function AudioMenu({
   for (const source of alternatives)
     for (const language of languagesOf(source))
       sourcesIn.set(language, [...(sourcesIn.get(language) ?? []), source]);
+  // Sources known not to play here go last: a language plays its first source
+  for (const [language, list] of sourcesIn)
+    sourcesIn.set(language, [
+      ...list.filter(source => !cannotPlayIn(source, language)),
+      ...list.filter(source => cannotPlayIn(source, language)),
+    ]);
   const available = (language: string) =>
     (tracksIn.get(language)?.length ?? 0) + (sourcesIn.get(language)?.length ?? 0);
 
@@ -223,13 +252,15 @@ export function AudioMenu({
     to: number;
     language: string;
     from: number | undefined;
+    fromPlayback: string | undefined;
   } | null>(null);
   useEffect(() => {
-    if (switching && switching.from !== currentSourceId) setSwitching(null);
-  }, [currentSourceId, switching]);
+    if (switching && (switching.from !== currentSourceId || switching.fromPlayback !== playbackId))
+      setSwitching(null);
+  }, [currentSourceId, playbackId, switching]);
   const playSource = (source: AudioSourceDto, language: string) => {
     if (switching?.to === source.id && switching.language === language) return;
-    setSwitching({ to: source.id, language, from: currentSourceId });
+    setSwitching({ to: source.id, language, from: currentSourceId, fromPlayback: playbackId });
     onPlaySource(source.id, language);
   };
 
@@ -260,6 +291,13 @@ export function AudioMenu({
     if (!open) returnTo.current = [];
   }, [open]);
 
+  /** The track a language plays: its last used one in this file, else its first. */
+  const trackFor = (language: string) => {
+    const inFile = tracksIn.get(language);
+    const last = lastTrack.current.tracks.get(language);
+    return inFile?.find(track => track.index === last) ?? inFile?.[0];
+  };
+
   /**
    * Plays the language: its last used track, else its first, else its first other source. The
    * menu closes: the choice is made (a language's own screen picks a track or source instead).
@@ -267,10 +305,9 @@ export function AudioMenu({
   const chooseLanguage = (language: string) => {
     setOpen(false);
     if (playing === language) return;
-    const inFile = tracksIn.get(language);
-    if (inFile?.length) {
-      const last = lastTrack.current.tracks.get(language);
-      onSelectTrack?.((inFile.find(track => track.index === last) ?? inFile[0]).index);
+    const track = trackFor(language);
+    if (track) {
+      onSelectTrack?.(track.index);
       return;
     }
     const source = sourcesIn.get(language)?.[0];
@@ -312,7 +349,13 @@ export function AudioMenu({
         ]
           .filter(Boolean)
           .join(', ')}
-        detail={switching?.language === language ? t('audio.switching') : undefined}
+        detail={
+          switching?.language === language
+            ? t('audio.switching')
+            : playing !== language && trackFor(language)?.switchesInPlace
+              ? t('audio.inPlace')
+              : undefined
+        }
         checked={playing === language}
         onActivate={() => chooseLanguage(language)}
         onOpen={() => push({ kind: 'language', language }, rowId, 'open')}
@@ -378,6 +421,11 @@ export function AudioMenu({
       originalLanguage
     ),
     description: track.title ?? undefined,
+    metadata: track.switchesInPlace ? (
+      <Badge icon={<InstantIcon />} accessibleLabel={t('audio.inPlace')}>
+        {t('audio.inPlaceBadge')}
+      </Badge>
+    ) : undefined,
   });
 
   const sourceRow = (source: AudioSourceDto, language: string) => {
@@ -394,10 +442,17 @@ export function AudioMenu({
           audioLabel(nameOf(language), language, track?.channels, originalLanguage),
           source.videoCodec?.toLowerCase().replace('_10bit', ' 10-bit'),
           sizeText(source.size, locale),
+          cannotPlayIn(source, language) && t('audio.cannotPlayHere'),
         ]
           .filter(Boolean)
           .join(' · ')}
-        metadata={switching?.to === source.id ? t('audio.switching') : undefined}
+        metadata={
+          switching?.to === source.id ? (
+            t('audio.switching')
+          ) : (
+            <PeerCounts seeders={source.broadcasters} leechers={source.watchers} />
+          )
+        }
         onClick={() => playSource(source, language)}
       />
     );

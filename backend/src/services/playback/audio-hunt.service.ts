@@ -13,6 +13,7 @@ import {
   AudioConversionRequiredError,
   type AudioPlaybackService,
   deliveryFromProbe,
+  playsLanguage,
   type ProbeResult,
 } from './audio-playback.service';
 import type { PlaybackTarget } from './playback-target';
@@ -251,15 +252,20 @@ export class AudioHuntService {
     let fallbackOrder = Infinity;
     const evaluate = (target: PlaybackTarget, probe: ProbeResult, order: number) => {
       const languages = probedLanguages(probe);
+      const canConvert = this.deps.audio.canConvertHevc?.() ?? true;
       const verdict = audioVerdict(languages.audio, language);
-      if (discardRejected && verdict !== 'has') {
-        const candidate = fallbackFor(
-          target,
-          probe,
-          preferences,
-          languages,
-          this.deps.audio.canConvertHevc?.() ?? true
+      // A file with the language that can't play here (a conversion this server can't make) is no
+      // find: offering it would only fail when the viewer switches to it.
+      // Incomplete metadata can't tell: it counts, and the session decides later
+      const usable =
+        verdict === 'has' && playsLanguage(probe, preferences, language, canConvert) !== false;
+      if (verdict === 'has' && !usable)
+        logger.info(
+          'AudioHunt',
+          `${key}: source ${target.source.id} has ${language} audio but can't play here`
         );
+      if (discardRejected && !usable) {
+        const candidate = fallbackFor(target, probe, preferences, languages, canConvert);
         if (candidate) {
           const best =
             order < fallbackOrder
@@ -271,7 +277,7 @@ export class AudioHuntService {
           }
         }
       }
-      return { verdict, audio: languages.audio };
+      return { verdict, usable, audio: languages.audio };
     };
     let lookups: Promise<unknown> = Promise.resolve();
     const next = () => {
@@ -323,8 +329,7 @@ export class AudioHuntService {
         if (known) {
           settled.add(source.id);
           inspected--;
-          if (evaluate(target, known, candidate.order).verdict === 'has' && keepGoing())
-            take(target);
+          if (evaluate(target, known, candidate.order).usable && keepGoing()) take(target);
           continue;
         }
         // The hunt may have ended while the probe was looked up: nothing more is claimed for it.
@@ -351,7 +356,7 @@ export class AudioHuntService {
             continue;
           }
           settled.add(source.id);
-          const { verdict, audio: probed } = evaluate(target, probe, candidate.order);
+          const { verdict, usable, audio: probed } = evaluate(target, probe, candidate.order);
           if (
             (verdict === 'has') ===
             (source.audioLangEstimate?.includes(streamLanguageCode(language)) ?? false)
@@ -361,7 +366,7 @@ export class AudioHuntService {
             'AudioHunt',
             `${key}: source ${source.id} ${verdict === 'has' ? 'has' : 'lacks'} ${language} (estimated ${JSON.stringify(source.audioLangEstimate ?? [])}, probed ${JSON.stringify(probed)})`
           );
-          if (verdict === 'has' && keepGoing()) take(target);
+          if (usable && keepGoing()) take(target);
         } finally {
           // The storage service rechecks live claims and active streams under its admission lock.
           // A cancelled prefetch admission can complete after the winning probe returns.

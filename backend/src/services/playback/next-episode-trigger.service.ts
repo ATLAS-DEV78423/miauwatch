@@ -54,6 +54,8 @@ interface StreamState {
   generation: number;
   /** The played file's pieces, once its layout was read. */
   pieces?: { first: number; last: number };
+  /** What the viewer's journey last heard of the prefetch, so each state is recorded once. */
+  noted?: string;
 }
 
 const episodeKey = (episode: EpisodeRef) =>
@@ -64,6 +66,25 @@ const isUpcoming = (airDate: string | null | undefined, now: number) => {
   const time = Date.parse(airDate);
   return Number.isFinite(time) && time > now;
 };
+
+/**
+ * Tell the viewer's journey of the episode playing where its next episode's prefetch stands:
+ * waiting for this file, no next episode, or asked for. Each state once per stream.
+ */
+function note(
+  stream: LiveStream,
+  state: StreamState,
+  reason: string,
+  data?: Record<string, unknown>
+): void {
+  if (state.noted === reason) return;
+  state.noted = reason;
+  stream.journey?.event('prefetch', {
+    status: 'next_episode',
+    reason: reason.startsWith('asked:') ? 'asked' : reason,
+    ...(data ? { data } : {}),
+  });
+}
 
 /**
  * Starts the next episode's download from the server, as the viewer's progress comes in: once
@@ -138,7 +159,11 @@ export class NextEpisodeTrigger {
     // they change the language; then this check is outdated, and asks for nothing once done.
     state.checkedAt = now;
     const generation = ++state.generation;
-    if ((await this.downloadedFraction(stream, state)) < PREFETCH_WHEN_DOWNLOADED) return;
+    const downloaded = await this.downloadedFraction(stream, state);
+    if (downloaded < PREFETCH_WHEN_DOWNLOADED) {
+      note(stream, state, 'waiting_download', { downloaded: Math.round(downloaded * 1000) / 1000 });
+      return;
+    }
     if (
       state.next === undefined ||
       (state.next === null && now - (state.nextCheckedAt ?? 0) >= NEXT_EPISODE_RECHECK_MS)
@@ -151,10 +176,19 @@ export class NextEpisodeTrigger {
       }
     }
     const next = state.next;
-    if (!next || state.generation !== generation) return;
+    if (state.generation !== generation) return;
+    if (!next) {
+      note(stream, state, 'no_next_episode');
+      return;
+    }
     state.askedAt = now;
     state.askedLanguage = preferences.audioLanguage;
     const preparedSourceId = this.deps.sessions.preparedSourceFor(userId, next);
+    note(stream, state, `asked:${preferences.audioLanguage ?? ''}`, {
+      episode: episodeKey(next),
+      audioLanguage: preferences.audioLanguage ?? null,
+      preparedSourceId: preparedSourceId ?? null,
+    });
     this.deps.prefetch.start({
       userId,
       ...(stream.sessionId ? { sessionId: stream.sessionId } : {}),

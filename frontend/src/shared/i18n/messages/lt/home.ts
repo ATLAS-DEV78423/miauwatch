@@ -41,11 +41,13 @@ export const home: Translation<typeof english> = {
   'home.area.configuration': 'Konfigūracija',
   'home.area.storage': 'Saugykla',
   'home.area.sources': 'Šaltiniai',
+  'home.area.diagnostics': 'Diagnostika',
   'home.area.server': 'Keisti serverį',
   'home.areaDescription.configuration': 'Serverio nustatymai ir integracijos',
   'home.areaDescription.storage': 'Atsisiuntimai ir jų užimama vieta',
   'home.areaDescription.sources':
     'Tvarkykite šaltinius ir pasirinkite, kuriuos tikrinti pirmiausia',
+  'home.areaDescription.diagnostics': 'Kaip kiekvienas „Žiūrėti“ rado ir paleido šaltinį',
   'home.noSource': 'Nėra šaltinio',
   'home.checking': 'Tikrinama…',
 };

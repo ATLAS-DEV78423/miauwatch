@@ -101,6 +101,11 @@ export interface EncryptedStorageLayout {
 
 /** A source's state as its viewers experience it, for judging the swarm. */
 export interface PlaybackHealth {
+  /** Five-second connected peer counts and rates for players requesting live details. */
+  transfer?: Pick<
+    TransferState,
+    'downloadSpeed' | 'uploadSpeed' | 'peers' | 'seeders' | 'leechers'
+  >;
   streaming: boolean;
   local: boolean;
   hasMetadata: boolean;
@@ -156,6 +161,11 @@ export interface TransferState {
   totalDownloaded: number;
   /** Bytes sent to peers over the source's lifetime. */
   totalUploaded: number;
+  /** Of `downloadSpeed`, what came from HTTP web seeds. Since 1.5. */
+  httpDownloadSpeed?: number;
+  /** Connected peers that have every piece, and the others (web seeds aside). Since 1.5. */
+  seeders?: number;
+  leechers?: number;
 }
 
 /** One 5-second transfer sample of a source. Samples where nothing moved and no peer was connected are not stored. */
@@ -165,6 +175,30 @@ export interface TransferSample {
   downloadSpeed: number;
   uploadSpeed: number;
   peers: number;
+  /** Since 1.5 (0 in older samples): see `TransferState`. */
+  httpDownloadSpeed?: number;
+  seeders?: number;
+  leechers?: number;
+}
+
+/**
+ * Every source's transfer over 5 minutes, as average bytes per second (since 1.5): downloads
+ * split by where they came from (peers or HTTP web seeds); uploads only go to peers.
+ */
+export interface TransferBucket {
+  /** The bucket's start, epoch milliseconds. */
+  at: number;
+  torrentDownloadSpeed: number;
+  httpDownloadSpeed: number;
+  uploadSpeed: number;
+}
+
+/** The VPN connection's state in one hour (since 1.5): minutes protected and unprotected. */
+export interface VpnHour {
+  /** The hour's start, epoch milliseconds. */
+  at: number;
+  protectedMinutes: number;
+  unprotectedMinutes: number;
 }
 
 /**
@@ -373,7 +407,7 @@ export interface RemuxStatus {
 /** A remux file name that is not part of the remux. */
 export type RemuxReadError = MediaLoadError | 'remux_not_found';
 
-export const mediaLoad = contract('media-load', '1.4', {
+export const mediaLoad = contract('media-load', '1.5', {
   /**
    * The key that encrypts media and the service's records (the backend's `SOURCE_SECURITY_KEY`).
    * The host sends it on every connection, before the configuration; engine calls wait for it.
@@ -412,7 +446,10 @@ export const mediaLoad = contract('media-load', '1.4', {
   mediaFiles: call<{ target: TargetRef }, EncryptedStorageLayout, MediaLoadError>(),
   /** Download subtitle sidecars beside a target, kept as long as the target. */
   prepareSubtitleFiles: call<{ target: TargetRef; paths: string[] }, void, MediaLoadError>(),
-  playbackHealth: call<SourceInput & { filePath?: string }, PlaybackHealth | null>(),
+  playbackHealth: call<
+    SourceInput & { filePath?: string; includeTransfer?: boolean },
+    PlaybackHealth | null
+  >(),
   releaseClaims: call<SourceInput & { ownerKey: string; kind?: ClaimKind }, void>(),
 
   warmSource: call<
@@ -466,6 +503,13 @@ export const mediaLoad = contract('media-load', '1.4', {
   piecesChanged: event<PiecesUpdate, { sourceIds?: number[] }>({ since: 1 }),
   /** A source's 5-second transfer samples of the last day, oldest first, after `since` (epoch ms). */
   transferHistory: call<SourceInput & { since?: number }, TransferSample[]>({ since: 1 }),
+  /** Every source's transfer in 5-minute buckets after `since` (epoch ms), oldest first; 30 days. */
+  transferBuckets: call<{ since: number }, TransferBucket[]>({ since: 5 }),
+  /**
+   * The VPN connection by hour after `since` (epoch ms), oldest first; 30 days. Hours with the
+   * check turned off are left out: no hours means no VPN in use.
+   */
+  vpnHistory: call<{ since: number }, VpnHour[]>({ since: 5 }),
 
   /**
    * The one-time handoff of the storage the backend recorded before media-load ran the engine.

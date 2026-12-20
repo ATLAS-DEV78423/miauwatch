@@ -4,19 +4,35 @@ Release notes for viewers and self-hosters. See the [detailed changelog](DETAILE
 
 ## Unreleased
 
+### Diagnostics
+
+- Administrators get a Diagnostics page under Settings, recording only while its Collect diagnostics switch is on (off by default; also under the Download server settings). It shows how often Watch started on the first source and how long playback took to start. Each Watch has a timeline of the searches, the source picked from the ranked candidates, the downloads, the safety checks and any switch to another source, kept for 30 days.
+- The page also records the work that prepares titles ahead of Watch: preloads while browsing, the next episode while one plays, and watchlist downloads. Each Watch shows whether it played the source that was prepared for it, and the page shows how often that happens.
+- A Providers table shows each source provider's part: how often it was searched, failed or wasn't needed, how fast it answered, and how the releases picked from it played. Each search also shows when each provider was asked, how long it took and why it failed or was skipped.
+- Diagnostics also charts the server's activity over the chosen period: download and upload speed split between torrent peers and direct HTTP, the VPN connection's uptime (with its percentage, when a VPN is in use), the seeders and leechers a chosen torrent is connected to, and searches, successful searches and errored searches by source. History is kept for 30 days.
+- In Settings → Sources, each source has an Activity button that charts its own searches, successful ones and errors, and Advanced setup links to the community Stremio addons site. In Settings → Storage, a loaded torrent shows its connected seeders and leechers and its speeds, and selecting a download opens its charts for the last 24 hours.
+
 ### Home
 
 - Moving between Home's rows is lighter on Samsung TVs: the rows already on screen no longer redraw with each move.
 
+### Playback
+
+- The Audio menu lists each source's seeders (green) and leechers (red), plays first a language's sources that can play on your device, and marks those that can't. Turn on Live source details in Preferences to see, while a video plays, the source's seeders and leechers and its download and upload speeds on a small line above the seek bar (off by default).
+- The Audio menu marks the tracks the player switches to instantly, without reloading the video (Instant), and says so under each language that switches that way. On Samsung TVs, after a track that needs converted audio, choosing a track the TV plays itself returns to the TV's own player, so later switches are instant again.
+
 ### Fixes
 
+- Searching for more sources in a language now also asks addons that only carry that language (such as IlCorsaroViola for Italian), even for titles searched before the addon was added.
 - Choosing a profile on Who's watching no longer leaves Home stuck behind the pulsing logo, as it could on Samsung TVs after picking an admin profile.
+- Switching audio to another language no longer gets stuck on a source the device can't play (such as an AV1 file whose audio would need converting). The player plays another source in that language instead, and keeps it. When there is none, it goes back to the source you were watching and says the language can't play, rather than stopping on an error. Switch to … audio is only offered for sources that can play.
+- Picking a specific source in the Audio menu plays that source, even one that stalled earlier; another source used to play instead.
 
 ## 2026-12-13 v0.5.0 Smarter Playback and a more personalized home
 
 ### Playback
 
-- The TV starts on your chosen audio language even before the server has inspected a new source. If the TV refuses a track switch while buffering, the player tries again when buffering ends.
+- The TV starts on your chosen audio language even before the server has inspected a new source. If the TV refuses a track switch while buffering, the player tries again when buffering ends. A file with a track the TV can't decode (such as DTS) no longer starts in another language than the one the Audio menu shows.
 - The audio and subtitle menus now group tracks by language and show how many choices each has. Select a language to use its last-used track or the first available one. Audio can switch to another source if the current file lacks the language. Press Right on a language to see its tracks and search for more. Use More languages to search for a language that isn't listed yet.
 - Online subtitle searches include tracks marked SDH (subtitles for deaf and hard-of-hearing viewers). The menu prefers a standard track when you select a language for the first time, and searching leaves the current subtitles on. Back closes either menu, and choosing an audio language closes the audio menu.
 - When the file has exactly one untagged audio track and no track already marked as the title's original language, the player treats that track as Original. Older Samsung TVs also read language tags correctly again.

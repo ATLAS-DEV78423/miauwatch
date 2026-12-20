@@ -18,6 +18,9 @@ export const preferences: Translation<typeof english> = {
   'preferences.watchOnce': 'Download da guardare una sola volta',
   'preferences.watchOnceDescription':
     'Scarica l’intero file prima della riproduzione e lo elimina al termine.',
+  'preferences.sourceStats': 'Dettagli della fonte in tempo reale',
+  'preferences.sourceStatsDescription':
+    'Durante la riproduzione, mostra sopra la barra di avanzamento i seeder, i leecher e le velocità di download e upload della fonte.',
   'preferences.audio': 'Audio',
   'preferences.subtitles': 'Sottotitoli',
   'preferences.moviesAndShows': 'Film e serie TV',

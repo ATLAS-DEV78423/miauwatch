@@ -1313,6 +1313,55 @@ describe('PlayablePreparationService', () => {
     expect(sourceService.requestMovieVerification).toHaveBeenCalledWith(7, 10);
   });
 
+  it('prepares the chosen movie source even when the client asked to avoid it', async () => {
+    const picked = {
+      id: 1,
+      file: Buffer.from('a'),
+      quality: null,
+      videoCodec: null,
+      streamingScore: 1,
+    };
+    const ranked = {
+      id: 2,
+      file: Buffer.from('b'),
+      quality: null,
+      videoCodec: null,
+      streamingScore: 9,
+    };
+    const targets = {
+      forMovie: jest.fn(async (_movieId: number, source: { id: number }) => ({
+        source,
+        filePath: 'movie.mkv',
+        matchKind: 'movie',
+      })),
+    };
+    const service = new PlayablePreparationService({
+      mediaService: {
+        getMovieByMediaId: jest.fn().mockResolvedValue({ local: { id: 7 } }),
+      } as never,
+      sourceService: {
+        requestMovieVerification: jest.fn(),
+        getSourcesForMovieWithOnDemandSearch: jest.fn().mockResolvedValue([picked, ranked]),
+        processSourceMetadata: jest.fn(),
+      } as never,
+      targets: targets as never,
+    });
+
+    // It failed on this player before, and the viewer picks it again
+    const prepared = await service.prepare(
+      { kind: 'movie', mediaId: 42 },
+      {
+        through: 'warm',
+        sourceId: 1,
+        avoidSourceIds: [1],
+        preferences: { quality: 'auto', allowHevc: true },
+        workClass: 'interactive',
+      }
+    );
+
+    expect(prepared).toMatchObject({ source: picked });
+  });
+
   it('moves to the next source when the chosen movie source holds no video', async () => {
     const fake = {
       id: 1,

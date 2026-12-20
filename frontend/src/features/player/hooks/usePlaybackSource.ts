@@ -18,6 +18,7 @@ import {
   selectPlaybackDelivery,
   selectPlaybackPieces,
   selectPlaybackStage,
+  selectPlaybackTransfer,
   selectServerNetworkStatus,
   selectSourceAttempt,
 } from '@store/slices/realtime';
@@ -94,6 +95,7 @@ export function usePlaybackSource({
   // Streams start before the file is probed; the probe's delivery arrives over realtime.
   const deliveryUpdate = useSelector(selectPlaybackDelivery(createdSession?.playbackId));
   const downloadedRanges = useSelector(selectPlaybackPieces(createdSession?.playbackId));
+  const transfer = useSelector(selectPlaybackTransfer(createdSession?.playbackId));
   const streamStage = useSelector(selectPlaybackStage(createdSession?.playbackId));
   const audioFound = useSelector(selectPlaybackAudioFound(createdSession?.playbackId));
   // Only a delivery changes the session: a `recreate` must not restart what is playing, nor undo
@@ -129,9 +131,13 @@ export function usePlaybackSource({
    * The source the viewer chose for this playable (one in another language) and the audio it is
    * chosen for: the sessions that follow play it, until it fails or the viewer retries.
    */
-  const chosenSource = useRef<{ key: string; sourceId: number; audioLanguage: string } | null>(
-    null
-  );
+  const chosenSource = useRef<{
+    key: string;
+    sourceId: number;
+    audioLanguage: string;
+    /** The source playing when it was chosen: played again should the chosen one be refused. */
+    previousSourceId?: number;
+  } | null>(null);
   /** A proven source whose stream failed: the next session reloads it, once. */
   const reloadSource = useRef<{ key: string; sourceId: number } | null>(null);
   /** Seconds the current session has played; a new session starts the count over. */
@@ -148,8 +154,16 @@ export function usePlaybackSource({
   /** Playback stopped because the server's connection was down: it starts again once it's back. */
   const waitingForNetwork = useRef(false);
   const [error, setError] = useState<string | null>(null);
+  /**
+   * The audio language of a source the viewer chose that could not play: the player went back to
+   * the source it was playing. Null once dismissed or another source is chosen.
+   */
+  const [rejectedChoice, setRejectedChoice] = useState<{ key: string; language: string } | null>(
+    null
+  );
   const [status, setStatus] = useState<PlaybackStatus>('checking');
   const [attempt, setAttempt] = useState(0);
+  const previous = useRef<{ key: string; playbackId: string } | null>(null);
   const requestId = useRef(0);
   const sessionInFlight = useRef<{
     key: string;
@@ -221,7 +235,15 @@ export function usePlaybackSource({
    */
   const chooseSource = useCallback(
     (sourceId: number, audioLanguage: string) => {
-      chosenSource.current = { key: playableKey, sourceId, audioLanguage };
+      // Picked on purpose: one that failed here before is tried again, not avoided
+      if (failedSources.current.key === playableKey) failedSources.current.ids.delete(sourceId);
+      chosenSource.current = {
+        key: playableKey,
+        sourceId,
+        audioLanguage,
+        previousSourceId: sessionRef.current?.source.id ?? heldSessionRef.current?.source.id,
+      };
+      setRejectedChoice(null);
       restartSession(true);
     },
     [playableKey, restartSession]
@@ -371,9 +393,12 @@ export function usePlaybackSource({
     [failSource]
   );
 
+  const dismissRejectedChoice = useCallback(() => setRejectedChoice(null), []);
+
   /** Start over from the first source, after a failure. */
   const retry = useCallback(() => {
     waitingForNetwork.current = false;
+    setRejectedChoice(null);
     failedSources.current = { key: '', ids: new Set() };
     chosenSource.current = null;
     reloadSource.current = null;
@@ -401,6 +426,7 @@ export function usePlaybackSource({
     directFailedWhilePending.current = null;
     sessionSubtitleKey.current = null;
     const sessionKey = JSON.stringify([playable, attempt]);
+    if (previous.current?.key !== playableKey) previous.current = null;
     if (sessionInFlight.current?.key !== sessionKey) {
       resetSessionRequest();
       dispatch(realtimeActions.sourceAttemptCleared(playable));
@@ -423,6 +449,7 @@ export function usePlaybackSource({
         key: sessionKey,
         promise: createSession({
           playable,
+          ...(previous.current ? { previousPlaybackId: previous.current.playbackId } : {}),
           ...(avoidSourceIds.length ? { avoidSourceIds } : {}),
           ...(chosen ? { sourceId: chosen.sourceId } : reload ? { sourceId: reload.sourceId } : {}),
           preferences: playbackPreferences(
@@ -434,6 +461,7 @@ export function usePlaybackSource({
     void sessionInFlight.current.promise
       .then(result => {
         if (currentRequest !== requestId.current) return;
+        previous.current = { key: playableKey, playbackId: result.playbackId };
         const failed = failedSources.current;
         if (failed.key === JSON.stringify(playable) && failed.ids.has(result.source.id)) {
           // Nothing new to try: the only sources left already failed here.
@@ -442,6 +470,10 @@ export function usePlaybackSource({
           setError(t('player.failure.allSources', { title: titleRef.current }));
           return;
         }
+        // The server played another source in the chosen language instead (the chosen one
+        // can't play here): later sessions ask for that one, rather than the chosen one again.
+        if (chosen && chosenSource.current === chosen && result.source.id !== chosen.sourceId)
+          chosenSource.current = { ...chosen, sourceId: result.source.id };
         setStatus(result.preparation.state === 'warm' ? 'ready' : 'preparing');
         performance.mark?.('playback-session');
         onSessionCreated(result);
@@ -452,6 +484,21 @@ export function usePlaybackSource({
       })
       .catch((reason: unknown) => {
         if (currentRequest !== requestId.current) return;
+        // The source the viewer chose can't play here (a conversion the server can't make): go
+        // back to the one playing before, rather than stop on an error.
+        const previous = chosen?.previousSourceId;
+        if (
+          chosen &&
+          chosenSource.current === chosen &&
+          previous !== undefined &&
+          previous !== chosen.sourceId
+        ) {
+          chosenSource.current = null;
+          reloadSource.current = { key: JSON.stringify(playable), sourceId: previous };
+          setRejectedChoice({ key: chosen.key, language: chosen.audioLanguage });
+          setAttempt(value => value + 1);
+          return;
+        }
         if (isUnavailablePlaybackFailure(reason) && avoidSourceIds.length) {
           // Only sources that already failed here are left.
           setStatus('error');
@@ -482,7 +529,16 @@ export function usePlaybackSource({
         }
       });
     };
-  }, [attempt, avplay, canRequest, createSession, playable, resetSessionRequest, dispatch]);
+  }, [
+    attempt,
+    avplay,
+    canRequest,
+    createSession,
+    playable,
+    playableKey,
+    resetSessionRequest,
+    dispatch,
+  ]);
 
   return {
     session: session ?? (holdsThisTitle ? heldSession : null),
@@ -503,7 +559,12 @@ export function usePlaybackSource({
         : audioLanguage,
     /** Another source has audio in the viewer's language, which this session's lacks. */
     audioFound,
+    /** The audio language of a chosen source that could not play; null when none. */
+    rejectedChoice: rejectedChoice?.key === playableKey ? rejectedChoice.language : null,
+    dismissRejectedChoice,
     downloadedRanges,
+    /** How fast the playing source downloads and uploads; null until the server says. */
+    transfer,
     /** The realtime source attempt, else the one the session was created with. */
     sourceAttempt: pushedAttempt ?? session?.sourceAttempt ?? null,
     /** Where the session's converted stream is while the player waits for it (a seek, say). */

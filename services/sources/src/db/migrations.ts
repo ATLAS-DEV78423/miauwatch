@@ -48,4 +48,8 @@ export const migrations = [
   // The built-in repository follows the rename to Miauwatch.
   `UPDATE repositories SET id='builtin:miauwatch', url='builtin:miauwatch' WHERE id='builtin:miauflix';
    UPDATE providers SET repository_id='builtin:miauwatch' WHERE repository_id='builtin:miauflix';`,
+  // Each provider's searches by hour (epoch ms of the hour's start), for the diagnostics charts:
+  // how many reached the provider, and how many of them answered or failed. Kept for 30 days.
+  `CREATE TABLE provider_search_hour (provider_id TEXT NOT NULL, hour INTEGER NOT NULL, searches INTEGER NOT NULL DEFAULT 0, succeeded INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(provider_id, hour));
+   CREATE INDEX provider_search_hour_by_hour ON provider_search_hour (hour);`,
 ];

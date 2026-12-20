@@ -30,6 +30,17 @@ export class BudgetExceeded extends Error {}
 /** A provider asked outside a search while its failure cooldown runs. */
 export class ProviderCoolingDown extends Error {}
 const ANIME_CACHE = 'anime:mappings';
+const HOUR = 3600_000;
+/** How long provider search counts are kept. */
+export const SEARCH_HISTORY_RETENTION_MS = 30 * 86400_000;
+/** One provider's searches in one hour (epoch ms of its start). */
+export interface ProviderSearchHourRow {
+  provider_id: string;
+  hour: number;
+  searches: number;
+  succeeded: number;
+  failed: number;
+}
 export class Store {
   constructor(
     readonly db: Database,
@@ -218,6 +229,35 @@ export class Store {
       )
       .run(this.now(), id);
   }
+  /**
+   * Count a search that reached a provider in its hour: `searched` answered, `failed` errored,
+   * anything else (aborted, rate limited on the way) counts as a search only.
+   */
+  recordSearch(id: string, outcome: string): void {
+    const hour = Math.floor(this.now() / HOUR) * HOUR;
+    this.db
+      .query(
+        'INSERT INTO provider_search_hour VALUES (?1,?2,1,?3,?4) ON CONFLICT(provider_id,hour) DO UPDATE SET searches=searches+1,succeeded=succeeded+?3,failed=failed+?4'
+      )
+      .run(id, hour, outcome === 'searched' ? 1 : 0, outcome === 'failed' ? 1 : 0);
+  }
+  /** Hourly search counts from `since` (epoch ms) on, of one provider or all, oldest first. */
+  searchHistory(since: number, providerId?: string): ProviderSearchHourRow[] {
+    const from = Math.floor(since / HOUR) * HOUR;
+    return providerId
+      ? this.db
+          .query<
+            ProviderSearchHourRow,
+            [number, string]
+          >('SELECT * FROM provider_search_hour WHERE hour>=? AND provider_id=? ORDER BY hour,provider_id')
+          .all(from, providerId)
+      : this.db
+          .query<
+            ProviderSearchHourRow,
+            [number]
+          >('SELECT * FROM provider_search_hour WHERE hour>=? ORDER BY hour,provider_id')
+          .all(from);
+  }
   cache(id: string, key: string): ProviderPage | null {
     const row = this.db
       .query<
@@ -266,5 +306,8 @@ export class Store {
     this.db
       .query('DELETE FROM provider_usage WHERE day<?')
       .run(new Date(this.now() - 7 * 86400_000).toISOString().slice(0, 10));
+    this.db
+      .query('DELETE FROM provider_search_hour WHERE hour<?')
+      .run(this.now() - SEARCH_HISTORY_RETENTION_MS);
   }
 }

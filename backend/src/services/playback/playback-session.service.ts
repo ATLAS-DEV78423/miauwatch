@@ -13,6 +13,12 @@ import type { ContentSourceRepository } from '@repositories/content-source.repos
 import type { PlaybackGrantRepository } from '@repositories/playback-grant.repository';
 import type { ProgressRepository } from '@repositories/progress.repository';
 import type { UserRepository } from '@repositories/user.repository';
+import {
+  currentJourney,
+  type SourceJourneyHandle,
+  type SourceJourneyRecorder,
+  withJourney,
+} from '@services/diagnostics/source-journey.recorder';
 import type { MediaLoadClientService } from '@services/media-load/media-load-client.service';
 import type { PlaybackTarget } from '@services/playback/playback-target';
 import type {
@@ -24,7 +30,7 @@ import type { SourceWarmupController } from '@services/preload/source-warmup.con
 import { findResumeFraction } from '@services/progress/resume-fraction';
 import type { SourceHealthService } from '@services/source/source-health.service';
 import type { SourcesClientService } from '@services/sources-client/sources-client.service';
-import { viewerLanguages } from '@utils/release-language.util';
+import { likelyHasAudio, viewerLanguages } from '@utils/release-language.util';
 import { probedLanguages } from '@utils/stream-language.util';
 
 import {
@@ -115,6 +121,7 @@ export interface PlaybackDeliveryUpdate {
 
 /** A session that may still be playing, for per-playback pushes. */
 export interface LivePlayback {
+  transfer?: PlaybackHealth['transfer'];
   playbackId: string;
   userId: string;
   sessionId?: string;
@@ -137,6 +144,26 @@ export interface PlaybackSourceAttempt {
   sessionId?: string;
   playable: PlayableRef;
   attempt: SourceAttempt;
+}
+
+export interface CreateSessionOptions {
+  previousPlaybackId?: string;
+  showSourceStats?: boolean;
+  avoidSourceIds?: readonly number[];
+  /** The source the viewer chose; played while it is a candidate. */
+  sourceId?: number;
+  deferDownload?: boolean;
+  prebufferKey?: string;
+  onStage?: (name: string) => void;
+  sessionId?: string;
+}
+
+/** A fixed code for why a viewer was told to start a new session, from the message they get. */
+function recreateReason(message: string): string {
+  if (message === 'The source stopped delivering data.') return 'source_failed';
+  if (message === 'A TV version of this file is ready.') return 'remux_ready';
+  if (message.startsWith('The source needs')) return 'needs_conversion';
+  return 'other';
 }
 
 /** No session could be created: no source exists, or every source proved fake. */
@@ -170,6 +197,22 @@ const SKIP_RESOLVE_TIMEOUT_MS = 2_000;
 interface LiveSession {
   /** Hash of the session's streaming key, to tell which playback a stream request serves. */
   keyHash: string;
+  showSourceStats?: boolean;
+  transfer?: PlaybackHealth['transfer'];
+  /** The source journey the session belongs to, when one is recorded. */
+  journey?: SourceJourneyHandle;
+  /** What the health samples saw over the session, summarised in its journey when it ends. */
+  observed?: {
+    samples: number;
+    speedSum: number;
+    maxPeers: number;
+    weakVerdicts: number;
+    firstByteAt?: number;
+    lastByteAt?: number;
+    deliveringSince?: number;
+    proven?: boolean;
+    streamSeen: boolean;
+  };
   sourceId: number;
   userId: string;
   sessionId?: string;
@@ -249,6 +292,8 @@ export interface LiveStream {
   sourceId: number;
   /** The file played; unknown until the stream route resolves it. */
   filePath?: string;
+  /** The viewer's source journey of it, when one is recorded. */
+  journey?: SourceJourneyHandle;
 }
 
 interface ConversionReference {
@@ -258,6 +303,11 @@ interface ConversionReference {
   decodesHevc: boolean;
   /** The converted file: its probed frame size is what a stand-in is compared with. */
   target?: PlaybackTarget;
+  /**
+   * The audio language the viewer chose the source for: a stand-in must likely have it, since an
+   * English release (which `namedStandIn` always accepts) would undo the viewer's choice.
+   */
+  audioLanguage?: string;
 }
 
 export interface PlaybackSession {
@@ -299,6 +349,8 @@ export interface PlaybackSessionServiceOptions {
   users?: Pick<UserRepository, 'findWatchOnceById'>;
   /** Looks for a source with the viewer's audio language when the chosen one lacks it. */
   audioHunt?: Pick<AudioHuntService, 'hunt'>;
+  /** Records each Watch as a source journey, for diagnosing slow or failed starts. */
+  journeys?: Pick<SourceJourneyRecorder, 'beginPlay' | 'forPlayback'>;
   /** Resolves an http source's link for its provider-supplied skip times. */
   sourcesClient?: Pick<SourcesClientService, 'resolveHttp'>;
 }
@@ -382,6 +434,7 @@ export class PlaybackSessionService {
   private readonly watchOnce?: WatchOnceService;
   private readonly users?: Pick<UserRepository, 'findWatchOnceById'>;
   private readonly audioHunt?: Pick<AudioHuntService, 'hunt'>;
+  private readonly journeys?: Pick<SourceJourneyRecorder, 'beginPlay' | 'forPlayback'>;
   private readonly sourcesClient?: Pick<SourcesClientService, 'resolveHttp'>;
 
   constructor({
@@ -399,8 +452,10 @@ export class PlaybackSessionService {
     watchOnce,
     users,
     audioHunt,
+    journeys,
     sourcesClient,
   }: PlaybackSessionServiceOptions) {
+    this.journeys = journeys;
     this.preparation = preparation;
     this.warmup = warmup;
     this.storage = storage;
@@ -422,6 +477,14 @@ export class PlaybackSessionService {
       () => void this.resyncRemuxes()
     );
     audioPlaybackService?.onProbed?.(target => this.probedLate(target));
+    this.onDeliveryUpdate(event => {
+      if (event.update.type !== 'recreate') return;
+      const journey = this.liveSessions.get(event.playbackId)?.journey;
+      (journey ?? this.journeys?.forPlayback(event.playbackId))?.event('recreate', {
+        reason: recreateReason(event.update.reason),
+        data: { message: event.update.reason },
+      });
+    });
   }
 
   /** A file a session plays unprobed was probed at last: give the session its delivery. */
@@ -562,19 +625,84 @@ export class PlaybackSessionService {
     }
   }
 
+  /**
+   * Create a playback session on the best source for the viewer. Recorded as a step of the
+   * viewer's source journey (see `SourceJourneyRecorder`), except a deferred next episode's,
+   * whose journey starts once its stream is asked for.
+   */
   async create(
     userId: string,
     playable: PlayableRef,
     preferences: AudioPlaybackPreferences & PlaybackPreferences,
-    options: {
-      avoidSourceIds?: readonly number[];
-      /** The source the viewer chose; played while it is a candidate. */
-      sourceId?: number;
-      deferDownload?: boolean;
-      prebufferKey?: string;
-      onStage?: (name: string) => void;
-      sessionId?: string;
-    } = {}
+    options: CreateSessionOptions = {}
+  ): Promise<PlaybackSession | null> {
+    const journey = options.deferDownload
+      ? undefined
+      : this.journeys?.beginPlay(userId, playable, options.previousPlaybackId, options.sessionId);
+    if (!journey) return this.createSession(userId, playable, preferences, options);
+    const span = journey.span('session', {
+      status: 'creating',
+      data: {
+        ...(options.avoidSourceIds?.length ? { avoided: [...options.avoidSourceIds] } : {}),
+        ...(options.sourceId ? { chosenSource: options.sourceId } : {}),
+        quality: preferences.quality,
+        allowHevc: preferences.allowHevc,
+        ...(preferences.audioLanguage ? { audioLanguage: preferences.audioLanguage } : {}),
+        ...(preferences.maxBitrateKbps ? { maxBitrateKbps: preferences.maxBitrateKbps } : {}),
+      },
+    });
+    const stages: Record<string, number> = {};
+    const startedAt = Date.now();
+    const onStage = (name: string) => {
+      stages[name] = Date.now() - startedAt;
+      options.onStage?.(name);
+    };
+    try {
+      const session = await withJourney(journey, () =>
+        this.createSession(userId, playable, preferences, { ...options, onStage })
+      );
+      if (!session) {
+        span.end({ status: 'failed', reason: 'no_source', data: { stages } });
+        journey.failed('no_source');
+        return null;
+      }
+      span.end({
+        status: 'created',
+        reason: session.preparation.localStart ?? session.preparation.state,
+        sourceId: session.source.id,
+        data: {
+          stages,
+          delivery: session.delivery?.mode ?? (session.deliveryPending ? 'pending' : null),
+          ...(session.sourceAttempt ? { attempt: session.sourceAttempt } : {}),
+          verifiedBytes: session.preparation.verifiedBytes,
+          quality: session.source.quality,
+          seeders: session.source.broadcasters,
+        },
+      });
+      journey.sessionCreated(session.playbackId, session.source.id);
+      return session;
+    } catch (error) {
+      const reason =
+        error instanceof PlaybackUnavailableError
+          ? error.reason
+          : error instanceof AudioPlaybackError
+            ? 'needs_conversion'
+            : 'error';
+      span.end({
+        status: 'failed',
+        reason,
+        data: { stages, error: error instanceof Error ? error.message : String(error) },
+      });
+      journey.failed(reason);
+      throw error;
+    }
+  }
+
+  private async createSession(
+    userId: string,
+    playable: PlayableRef,
+    preferences: AudioPlaybackPreferences & PlaybackPreferences,
+    options: CreateSessionOptions
   ): Promise<PlaybackSession | null> {
     // Prefetches never download or download-verify a file, so watch-once does not apply to them.
     const [user, resumeFraction] = await Promise.all([
@@ -663,7 +791,30 @@ export class PlaybackSessionService {
           await watchOnce.checkSize(result.target);
           claimed = true;
           await watchOnce.claim(result.target, watchOwner);
-          await watchOnce.verify(result.target);
+          const admission = currentJourney()?.span('admission', {
+            status: 'verifying',
+            sourceId: result.source?.id ?? null,
+          });
+          try {
+            await watchOnce.verify(result.target);
+          } catch (error) {
+            admission?.end({
+              status: 'rejected',
+              reason:
+                error instanceof WatchOnceSizeRejectedError
+                  ? 'av_size'
+                  : error instanceof ClamAvUnavailableError
+                    ? 'av_unavailable'
+                    : error instanceof WatchOnceTimeoutError
+                      ? 'download_timeout'
+                      : error instanceof WatchOnceRejectedError
+                        ? 'rejected'
+                        : 'error',
+              data: { error: error instanceof Error ? error.message : String(error) },
+            });
+            throw error;
+          }
+          admission?.end({ status: 'passed' });
           verifiedTarget = result.target;
           return result;
         } catch (error) {
@@ -671,6 +822,12 @@ export class PlaybackSessionService {
             // Storage is shared with other profiles: skip the source instead of deleting it. The
             // pre-claim check usually throws before claiming, but the post-claim re-check can too.
             const skippedId = result.source?.id;
+            if (!claimed)
+              currentJourney()?.event('admission', {
+                status: 'rejected',
+                reason: 'av_size',
+                sourceId: skippedId ?? null,
+              });
             if (skippedId === undefined) throw new PlaybackUnavailableError('not_found');
             if (result.target && claimed) await dropClaim(result.target);
             logger.info(
@@ -807,11 +964,21 @@ export class PlaybackSessionService {
         } catch (error) {
           if (error instanceof AudioConversionRequiredError) {
             logger.warn('PlaybackSessionService', `Source ${source.id}: ${error.message}`);
+            // A source chosen for its audio language is only replaced by one likely to have it
+            // (the search below): falling back to H.264 might pick any language.
+            const chosenForLanguage = !!options.sourceId && !!preferences.audioLanguage;
             if (
               attempt === 0 &&
+              !chosenForLanguage &&
               (source.videoCodec === VideoCodec.X265 || source.videoCodec === VideoCodec.X265_10BIT)
             ) {
               const fallback = await prepare(false);
+              currentJourney()?.event('delivery', {
+                status: fallback.source ? 'switched' : 'kept',
+                reason: 'hevc_fallback',
+                sourceId: fallback.source?.id ?? null,
+                data: { from: source.id, error: error.message },
+              });
               if (fallback.source) {
                 allowHevc = false;
                 prepared = await admit(fallback, false);
@@ -821,21 +988,34 @@ export class PlaybackSessionService {
                 continue;
               }
             }
-            // Not converted (disabled, or no CPU to spare): another source that plays without
-            // converting video, unless the viewer chose this one.
+            // Not converted (disabled, no CPU to spare, a codec nothing converts): another source
+            // that plays without converting video. A source the viewer chose stays theirs, unless
+            // it was chosen for its audio language: then a source likely to have it plays instead.
             const alternative =
-              attempt === 0 && !options.sourceId && this.audioPlaybackService
+              attempt === 0 && (!options.sourceId || chosenForLanguage) && this.audioPlaybackService
                 ? await this.conversionFreeCandidate(
                     playable,
                     { ...preferences, allowHevc },
                     [...avoidSourceIds, source.id],
                     'interactive',
-                    { source, avoid: 'video', decodesHevc, target: prepared.target ?? undefined }
+                    {
+                      source,
+                      avoid: 'video',
+                      decodesHevc,
+                      target: prepared.target ?? undefined,
+                      ...(chosenForLanguage ? { audioLanguage: preferences.audioLanguage } : {}),
+                    }
                   )
                 : null;
             if (alternative) await this.releaseWatched(source.id, ownerKey);
             const switched =
               alternative && (await prepare(allowHevc, alternative.avoided, alternative.sourceId));
+            currentJourney()?.event('delivery', {
+              status: switched?.source?.id === alternative?.sourceId ? 'switched' : 'kept',
+              reason: 'conversion_unavailable',
+              sourceId: switched?.source?.id ?? null,
+              data: { from: source.id, found: alternative?.sourceId ?? null },
+            });
             if (switched?.source && switched.source.id === alternative?.sourceId) {
               logger.info(
                 'PlaybackSessionService',
@@ -906,6 +1086,15 @@ export class PlaybackSessionService {
         const released = alternative && (await this.releaseWatched(converting, ownerKey));
         const switched =
           alternative && (await prepare(allowHevc, alternative.avoided, alternative.sourceId));
+        currentJourney()?.event('delivery', {
+          status:
+            switched && switched.source?.id === alternative.sourceId && switched.target
+              ? 'switched'
+              : 'kept',
+          reason: avoid === 'video' ? 'avoid_video_conversion' : 'avoid_audio_conversion',
+          sourceId: switched ? (switched.source?.id ?? null) : converting,
+          data: { from: converting, found: alternative ? alternative.sourceId : null },
+        });
         if (switched && switched.source?.id === alternative.sourceId && switched.target) {
           prepared = await admit(switched, allowHevc);
           logger.info(
@@ -996,8 +1185,11 @@ export class PlaybackSessionService {
     if (verifiedTarget) watchOnce?.claimSettled(verifiedTarget, watchOwner);
 
     const playbackId = randomBytes(16).toString('hex');
+    const journey = currentJourney();
     this.rememberSession(playbackId, {
       keyHash: this.hash(streamingKey),
+      showSourceStats: options.showSourceStats,
+      ...(journey ? { journey } : {}),
       sourceId: prepared.source.id,
       userId,
       sessionId: options.sessionId,
@@ -1079,6 +1271,33 @@ export class PlaybackSessionService {
   private forget(playbackId: string, live: LiveSession): void {
     this.liveSessions.delete(playbackId);
     this.releaseHedge(live);
+    this.endJourneySession(playbackId, live, 'expired');
+  }
+
+  /** Summarise a session's time on its source in its journey, which it no longer keeps open. */
+  private endJourneySession(playbackId: string, live: LiveSession, reason: string): void {
+    const journey = live.journey;
+    if (!journey) return;
+    live.journey = undefined;
+    const observed = live.observed;
+    journey.event('playback', {
+      status: 'ended',
+      reason,
+      sourceId: live.sourceId,
+      data: {
+        durationMs: Date.now() - live.createdAt,
+        proven: !!observed?.proven,
+        ...(observed
+          ? {
+              samples: observed.samples,
+              averageSpeed: observed.samples ? Math.round(observed.speedSum / observed.samples) : 0,
+              maxPeers: observed.maxPeers,
+              weakVerdicts: observed.weakVerdicts,
+            }
+          : {}),
+      },
+    });
+    journey.sessionEnded(playbackId);
   }
 
   /**
@@ -1110,8 +1329,9 @@ export class PlaybackSessionService {
           });
       }
       await forEachConcurrently([...files.values()], HEALTH_LOOKUP_CONCURRENCY, async file => {
+        const includeTransfer = file.viewers.some(id => this.liveSessions.get(id)?.showSourceStats);
         const health = await downloads
-          .getPlaybackHealth(file.sourceId, file.filePath)
+          .getPlaybackHealth(file.sourceId, file.filePath, includeTransfer)
           .catch(error => {
             logger.debug(
               'PlaybackSessionService',
@@ -1120,7 +1340,6 @@ export class PlaybackSessionService {
             );
             return null;
           });
-        if (!health || health.local) return;
         // The lookup took time: a session that expired meanwhile is not judged.
         const answeredAt = Math.max(now, Date.now());
         for (const playbackId of file.viewers) {
@@ -1135,7 +1354,8 @@ export class PlaybackSessionService {
           )
             continue;
           try {
-            this.assessHealth(playbackId, live, health, now);
+            if (live.showSourceStats) live.transfer = health?.transfer;
+            if (health && !health.local) this.assessHealth(playbackId, live, health, now);
           } catch (error) {
             logger.warn('PlaybackSessionService', `Could not judge ${playbackId}`, error);
           }
@@ -1184,6 +1404,18 @@ export class PlaybackSessionService {
       return;
     }
     live.watchedSince ??= now;
+    if (live.journey) {
+      const observed = (live.observed ??= {
+        samples: 0,
+        speedSum: 0,
+        maxPeers: 0,
+        weakVerdicts: 0,
+        streamSeen: false,
+      });
+      observed.samples++;
+      observed.speedSum += health.downloadSpeed;
+      observed.maxPeers = Math.max(observed.maxPeers, health.peers);
+    }
     live.samples.push({ at: now, peers: health.peers, downloadSpeed: health.downloadSpeed });
     if (live.samples.length > SAMPLE_HISTORY) live.samples.shift();
     const blockedSince =
@@ -1205,6 +1437,20 @@ export class PlaybackSessionService {
       requiredBytesPerSecond: this.requiredRate(live, health.fileLength),
       hedging: Boolean(live.hedge),
     });
+    if (verdict !== 'healthy' && live.observed) live.observed.weakVerdicts++;
+    if (verdict === 'failed' || (verdict === 'weak' && !live.hedge))
+      live.journey?.event(verdict === 'failed' ? 'failover' : 'hedge', {
+        status: verdict,
+        reason: startup ? 'startup_starved' : 'stalled',
+        sourceId: live.sourceId,
+        data: {
+          starvedForMs: now - starvedSince,
+          peers: health.peers,
+          downloadSpeed: health.downloadSpeed,
+          requiredBytesPerSecond: Math.round(this.requiredRate(live, health.fileLength)),
+          hasMetadata: health.hasMetadata,
+        },
+      });
     if (verdict === 'weak' && !live.hedge) this.startHedge(playbackId, live, health.readFraction);
     else if (verdict === 'failed') this.sourceHealth?.markFailed(live.sourceId);
   }
@@ -1255,8 +1501,8 @@ export class PlaybackSessionService {
     if (!downloads) return;
     const hedge: NonNullable<LiveSession['hedge']> = { ownerKey: `hedge:${playbackId}` };
     live.hedge = hedge;
-    void this.preparation
-      .prepare(live.playable, {
+    void withJourney(live.journey, () =>
+      this.preparation.prepare(live.playable, {
         through: 'warm',
         resolveOnly: true,
         avoidSourceIds: [live.sourceId],
@@ -1264,6 +1510,7 @@ export class PlaybackSessionService {
         workClass: 'background',
         ownerKey: hedge.ownerKey,
       })
+    )
       .then(async prepared => {
         if (!prepared.target || live.hedge !== hedge) return;
         await downloads.warmSource(
@@ -1341,6 +1588,9 @@ export class PlaybackSessionService {
       if (live.sourceId !== sourceId) continue;
       // The backup's claim is kept: the new session most likely starts on it.
       this.liveSessions.delete(playbackId);
+      // The session is gone before its viewer is told: its journey hears of the recreate here.
+      const journey = live.journey;
+      this.endJourneySession(playbackId, live, 'source_failed');
       const ownerKey = this.watchOwnerKey(live.userId, live.playable);
       if (!released.has(ownerKey)) {
         released.add(ownerKey);
@@ -1356,6 +1606,7 @@ export class PlaybackSessionService {
       }
       if (live.expiresAt <= now) continue;
       logger.warn('PlaybackSessionService', `Source ${sourceId} failed; recreating ${playbackId}`);
+      journey?.event('recreate', { reason: 'source_failed', sourceId });
       for (const listener of this.deliveryListeners) {
         listener({
           userId: live.userId,
@@ -1378,6 +1629,7 @@ export class PlaybackSessionService {
           sessionId: live.sessionId,
           sourceId: live.sourceId,
           filePath: live.filePath,
+          ...(live.transfer ? { transfer: live.transfer } : {}),
         });
     return playbacks;
   }
@@ -1399,13 +1651,81 @@ export class PlaybackSessionService {
    * from now on, before its file is resolved: the wait for its file list is the viewer's, and
    * its startup counts from here.
    */
-  noteStreamRequested(streamingKey: string): void {
+  noteStreamRequested(streamingKey: string): (() => void) | undefined {
     const keyHash = this.hash(streamingKey);
-    for (const live of this.liveSessions.values()) {
-      if (live.keyHash !== keyHash || !live.deferred) continue;
-      live.deferred = false;
-      live.createdAt = Date.now();
-      return;
+    for (const [playbackId, live] of this.liveSessions) {
+      if (live.keyHash !== keyHash) continue;
+      if (live.deferred) {
+        live.deferred = false;
+        live.createdAt = Date.now();
+        // The next episode prepared ahead is played now: its journey starts here.
+        const journey = this.journeys?.beginPlay(
+          live.userId,
+          live.playable,
+          undefined,
+          live.sessionId
+        );
+        if (journey) {
+          live.journey = journey;
+          journey.event('session', {
+            status: 'created',
+            reason: 'prepared_ahead',
+            sourceId: live.sourceId,
+          });
+          journey.sessionCreated(playbackId, live.sourceId);
+        }
+      }
+      const observed = live.journey
+        ? (live.observed ??= {
+            samples: 0,
+            speedSum: 0,
+            maxPeers: 0,
+            weakVerdicts: 0,
+            streamSeen: false,
+          })
+        : undefined;
+      if (observed && !observed.streamSeen) {
+        observed.streamSeen = true;
+        live.journey!.streamOpened();
+        live.journey!.event('stream', {
+          status: 'opened',
+          sourceId: live.sourceId,
+          data: { sinceSessionMs: Date.now() - live.createdAt },
+        });
+      }
+      if (!observed || observed.proven) return;
+      // Only bytes from this grant count, including local files and remux segments.
+      return () => {
+        const journey = live.journey;
+        if (!journey || observed.proven) return;
+        const now = Date.now();
+        if (observed.firstByteAt === undefined) {
+          observed.firstByteAt = now;
+          journey.firstByte(now);
+          journey.event('stream', {
+            status: 'first_byte',
+            sourceId: live.sourceId,
+            data: { waitedMs: now - live.createdAt },
+          });
+        }
+        if (
+          observed.lastByteAt === undefined ||
+          now - observed.lastByteAt > PROVEN_PLAY_DELIVERY_MS
+        )
+          observed.deliveringSince = now;
+        observed.lastByteAt = now;
+        if (
+          observed.deliveringSince !== undefined &&
+          now - observed.deliveringSince >= PROVEN_PLAY_MS
+        ) {
+          observed.proven = true;
+          journey.proven(live.sourceId);
+          journey.event('proven', {
+            sourceId: live.sourceId,
+            data: { sinceSessionMs: now - live.createdAt },
+          });
+        }
+      };
     }
   }
 
@@ -1527,7 +1847,8 @@ export class PlaybackSessionService {
             // Sources whose name already rules them out are not resolved at all.
             // The converted file's probed size, when known, is its quality ("1080p" at 704×480).
             acceptSource: source =>
-              namedStandIn(source, reference.source, languages, referenceSize),
+              namedStandIn(source, reference.source, languages, referenceSize) &&
+              (!reference.audioLanguage || likelyHasAudio(source, reference.audioLanguage)),
             // Ranked by what the client decodes: H.265 the server would convert is no stand-in.
             preferences: { ...preferences, decodesHevc: reference.decodesHevc },
             workClass,
@@ -1957,6 +2278,7 @@ export class PlaybackSessionService {
         preferences: live.preferences,
         sourceId: live.sourceId,
         ...(live.filePath !== undefined ? { filePath: live.filePath } : {}),
+        ...(live.journey ? { journey: live.journey } : {}),
       };
     }
     return null;

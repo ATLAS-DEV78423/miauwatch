@@ -17,6 +17,7 @@ import { createArtworkRoutes } from './artwork.routes';
 import { createAuthRoutes } from './auth.routes';
 import type { Deps, RouteDeps } from './common.types';
 import { createConfigRoutes } from './config.routes';
+import { createDiagnosticsRoutes } from './diagnostics.routes';
 import { createIntegrationRoutes } from './integrations.routes';
 import { createListRoutes } from './list.routes';
 import { createMediaRoutes } from './media.routes';
@@ -92,6 +93,7 @@ function createApiRoutes(services: Deps) {
       .route('/subtitles', createSubtitleRoutes(deps))
       .route('/storage', createStorageRoutes(deps))
       .route('/sources', createSourcesRoutes(deps))
+      .route('/diagnostics', createDiagnosticsRoutes(deps))
       .route('/', createListRoutes(deps))
   );
 }

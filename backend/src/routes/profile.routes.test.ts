@@ -34,6 +34,10 @@ const setupTest = (authenticated = true) => {
       ...storedUser,
       watchOnce,
     })),
+    updateShowSourceStats: jest.fn(async (_userId: string, showSourceStats: boolean) => ({
+      ...storedUser,
+      showSourceStats,
+    })),
   };
   const app = new Hono();
   app.use('*', async (c, next) => {
@@ -89,6 +93,7 @@ describe('profile routes', () => {
       avatarVersion: storedUser.avatarRenderedAt.getTime(),
       languagePreferences: DEFAULT_LANGUAGE_PREFERENCES,
       watchOnce: false,
+      showSourceStats: false,
     });
   });
 
@@ -200,6 +205,39 @@ describe('profile routes', () => {
     it('requires a session', async () => {
       const { app } = setupTest(false);
       expect((await putWatchOnce(app, { watchOnce: true })).status).toBe(401);
+    });
+  });
+
+  describe('live source details preference', () => {
+    const putSourceStats = (app: Hono, body: unknown) =>
+      app.request('/auth/session/source-stats', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+    it('saves the flag for the signed-in profile and returns its user', async () => {
+      const { app, profileService } = setupTest();
+
+      const response = await putSourceStats(app, { showSourceStats: true });
+
+      expect(response.status).toBe(200);
+      expect(profileService.updateShowSourceStats).toHaveBeenCalledWith(USER_ID, true);
+      expect(((await response.json()) as { showSourceStats: boolean }).showSourceStats).toBe(true);
+    });
+
+    it.each([{ showSourceStats: 'yes' }, {}, { showSourceStats: true, extra: 1 }])(
+      'rejects %j',
+      async body => {
+        const { app, profileService } = setupTest();
+        expect((await putSourceStats(app, body)).status).toBe(400);
+        expect(profileService.updateShowSourceStats).not.toHaveBeenCalled();
+      }
+    );
+
+    it('requires a session', async () => {
+      const { app } = setupTest(false);
+      expect((await putSourceStats(app, { showSourceStats: true })).status).toBe(401);
     });
   });
 

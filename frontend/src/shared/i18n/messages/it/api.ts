@@ -48,6 +48,7 @@ export const api: Translation<typeof english> = {
   'api.failedToLoadPlaybackProgress': 'Impossibile caricare l’avanzamento della visione',
   'api.failedToSavePlaybackProgress': 'Impossibile salvare l’avanzamento della visione',
   'api.failedToLoadStorage': 'Impossibile caricare le informazioni sullo spazio di archiviazione',
+  'api.failedToLoadDiagnostics': 'Impossibile caricare la diagnostica',
   'api.failedToFreeStorage': 'Impossibile liberare spazio',
   'api.failedToDeleteBackups': 'Impossibile eliminare i backup',
   'api.failedToLoadDatabaseSpace': 'Impossibile misurare il database',

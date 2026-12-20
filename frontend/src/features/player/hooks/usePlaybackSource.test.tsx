@@ -217,7 +217,7 @@ describe('usePlaybackSource', () => {
     act(() => result.current.handleMediaError());
     await waitFor(() => expect(result.current.session?.source.id).toBe(2));
     expect(createSession).toHaveBeenLastCalledWith(
-      expect.objectContaining({ avoidSourceIds: [1] })
+      expect.objectContaining({ avoidSourceIds: [1], previousPlaybackId: 'playback-1' })
     );
 
     act(() => result.current.handleMediaError());
@@ -389,6 +389,66 @@ describe('usePlaybackSource', () => {
     act(() => result.current.handleMediaError());
     await waitFor(() => expect(result.current.session?.source.id).toBe(2));
     expect(createSession.mock.lastCall?.[0]).not.toHaveProperty('sourceId');
+  });
+
+  it('asks again for a chosen source that failed here before, instead of avoiding it', async () => {
+    createSession
+      .mockReturnValueOnce({ unwrap: () => Promise.resolve(sessionFor(5)) })
+      .mockReturnValueOnce({ unwrap: () => Promise.resolve(sessionFor(1)) })
+      .mockReturnValueOnce({ unwrap: () => Promise.resolve(sessionFor(5)) });
+    const { result } = renderSource(handlers);
+    await waitFor(() => expect(result.current.session?.source.id).toBe(5));
+    // Source 5 fails: the next session avoids it
+    act(() => result.current.handleMediaError());
+    await waitFor(() => expect(result.current.session?.source.id).toBe(1));
+    expect(createSession.mock.lastCall?.[0]).toMatchObject({ avoidSourceIds: [5] });
+
+    act(() => result.current.chooseSource(5, 'it'));
+    await waitFor(() => expect(result.current.session?.source.id).toBe(5));
+    const request = createSession.mock.lastCall?.[0];
+    expect(request).toMatchObject({ sourceId: 5 });
+    expect(request).not.toHaveProperty('avoidSourceIds');
+  });
+
+  it('keeps asking for the source the server played instead of the chosen one', async () => {
+    createSession
+      .mockReturnValueOnce({ unwrap: () => Promise.resolve(sessionFor(1)) })
+      .mockReturnValueOnce({ unwrap: () => Promise.resolve(sessionFor(6)) })
+      .mockReturnValueOnce({ unwrap: () => Promise.resolve(sessionFor(6)) });
+    const { result } = renderSource(handlers);
+    await waitFor(() => expect(result.current.session?.source.id).toBe(1));
+
+    act(() => result.current.chooseSource(5, 'it'));
+    await waitFor(() => expect(result.current.session?.source.id).toBe(6));
+    act(() => result.current.restartSession());
+    await waitFor(() => expect(createSession).toHaveBeenCalledTimes(3));
+    expect(createSession.mock.lastCall?.[0]).toMatchObject({ sourceId: 6 });
+  });
+
+  it('goes back to the source it played when the chosen one is refused', async () => {
+    const refused = {
+      status: 422,
+      data: { error: 'Audio conversion requires an H.264 video source.' },
+    };
+    createSession
+      .mockReturnValueOnce({ unwrap: () => Promise.resolve(sessionFor(1)) })
+      .mockReturnValueOnce({ unwrap: () => Promise.reject(refused) })
+      .mockReturnValueOnce({
+        unwrap: () => Promise.resolve({ ...sessionFor(1), playbackId: 'again' }),
+      });
+    const { result } = renderSource(handlers);
+    await waitFor(() => expect(result.current.session?.source.id).toBe(1));
+
+    act(() => result.current.chooseSource(5, 'it'));
+    await waitFor(() => expect(result.current.session?.playbackId).toBe('again'));
+    expect(createSession).toHaveBeenCalledTimes(3);
+    expect(createSession.mock.lastCall?.[0]).toMatchObject({ sourceId: 1 });
+    expect(result.current.status).not.toBe('error');
+    expect(result.current.error).toBeNull();
+    expect(result.current.rejectedChoice).toBe('it');
+
+    act(() => result.current.dismissRejectedChoice());
+    expect(result.current.rejectedChoice).toBeNull();
   });
 
   it('starts over from the first source on retry', async () => {

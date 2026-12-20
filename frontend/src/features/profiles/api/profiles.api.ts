@@ -186,6 +186,27 @@ export const profilesApi = createApi({
         return { data: updated.data };
       },
     }),
+
+    /** Show or hide the playing source's live peers and speeds in the player. */
+    updateShowSourceStats: builder.mutation<UserDto, { session: string; showSourceStats: boolean }>(
+      {
+        async queryFn({ session, showSourceStats }, { dispatch }) {
+          const updated = await authenticatedRequest<UserDto>({
+            requestFn: () =>
+              backendClient.api.auth.session['source-stats'].$put(
+                { json: { showSourceStats } },
+                { headers: sessionHeaders(session) }
+              ),
+            session,
+            errorContext: t('api.failedToSaveThePreferences'),
+            onInvalidSession: onInvalidSession(dispatch, session),
+          });
+          if ('error' in updated) return updated;
+          dispatch(profileUpdated(updated.data));
+          return { data: updated.data };
+        },
+      }
+    ),
   }),
 });
 
@@ -194,6 +215,7 @@ export const {
   useUpdateProfileMutation,
   useUpdateLanguagePreferencesMutation,
   useUpdateWatchOnceMutation,
+  useUpdateShowSourceStatsMutation,
 } = profilesApi;
 
 const avatarImages = new Map<string, Promise<string | null>>();

@@ -21,6 +21,7 @@ export type AppScreen =
   | { kind: 'sourcesSetup' }
   | { kind: 'configuration' }
   | { kind: 'storage' }
+  | { kind: 'diagnostics' }
   | { kind: 'sources' }
   | { kind: 'search' }
   | { kind: 'notFound' }
@@ -72,7 +73,12 @@ export function resolveScreen({
   if (requiredConfigActive || appState === 'config_wizard') return { kind: 'requiredConfig' };
   if (sourcesSetupActive) return { kind: 'sourcesSetup' };
   // Past the gates the user is signed in.
-  if (route.type === 'configuration' || route.type === 'storage' || route.type === 'sources')
+  if (
+    route.type === 'configuration' ||
+    route.type === 'storage' ||
+    route.type === 'sources' ||
+    route.type === 'diagnostics'
+  )
     return isAdmin ? { kind: route.type } : { kind: 'redirect', to: HOME };
   if (route.type === 'search') return { kind: 'search' };
   if (route.type === 'preferences') return { kind: 'preferences' };

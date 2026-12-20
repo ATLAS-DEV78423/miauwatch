@@ -121,4 +121,17 @@ export const migrations: string[] = [
   // What finished TV remuxes hold on disk, kept apart from the download's reservation (which
   // estimates the source files only); measured from the next reconcile on.
   `ALTER TABLE storage ADD COLUMN remuxBytes INTEGER NOT NULL DEFAULT 0;`,
+  // The diagnostics charts: each sample's bytes from HTTP web seeds (part of downloadSpeed) and
+  // its connected seeders and leechers; every source's transfer in 5-minute buckets, and the VPN
+  // connection's state each minute. Buckets and minutes are kept for 30 days.
+  `ALTER TABLE transfer_sample ADD COLUMN httpDownloadSpeed INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE transfer_sample ADD COLUMN seeders REAL NOT NULL DEFAULT 0;
+  ALTER TABLE transfer_sample ADD COLUMN leechers REAL NOT NULL DEFAULT 0;
+  CREATE TABLE transfer_bucket (
+    at INTEGER PRIMARY KEY,
+    torrentDownloaded INTEGER NOT NULL DEFAULT 0,
+    httpDownloaded INTEGER NOT NULL DEFAULT 0,
+    uploaded INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE TABLE vpn_minute (at INTEGER PRIMARY KEY, state TEXT NOT NULL);`,
 ];

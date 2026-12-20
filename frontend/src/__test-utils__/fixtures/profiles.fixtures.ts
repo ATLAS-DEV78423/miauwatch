@@ -23,6 +23,7 @@ const profile = (
       autoSubtitles: false,
     },
     watchOnce: false,
+    showSourceStats: false,
   },
 });
 
