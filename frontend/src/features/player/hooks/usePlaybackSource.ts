@@ -133,7 +133,11 @@ export function usePlaybackSource({
    */
   const chosenSource = useRef<{
     key: string;
-    sourceId: number;
+    /**
+     * Undefined once the chosen source stopped delivering data: sessions then ask for the chosen
+     * audio language alone, and the server plays its best source in it.
+     */
+    sourceId: number | undefined;
     audioLanguage: string;
     /** The source playing when it was chosen: played again should the chosen one be refused. */
     previousSourceId?: number;
@@ -215,10 +219,23 @@ export function usePlaybackSource({
   /**
    * Ask for a new session, for example when the backend says the current one must be recreated.
    * With `keepPicture`, the current session plays on until the new one arrives, and its picture
-   * stays until `releasePicture`.
+   * stays until `releasePicture`. With `sourceFailed` (the server says the current source stopped
+   * delivering data), the new session avoids that source, also when the viewer chose it: a
+   * chosen source gives way to the best one in its audio language, rather than being asked for
+   * again and starving the same way.
    */
   const restartSession = useCallback(
-    (keepPicture = false) => {
+    (keepPicture = false, { sourceFailed = false }: { sourceFailed?: boolean } = {}) => {
+      const failedId = sourceFailed ? sessionRef.current?.source.id : undefined;
+      if (failedId !== undefined) {
+        if (failedSources.current.key !== playableKey)
+          failedSources.current = { key: playableKey, ids: new Set() };
+        failedSources.current.ids.add(failedId);
+        const chosen = chosenSource.current;
+        if (chosen?.key === playableKey && chosen.sourceId === failedId)
+          chosenSource.current = { ...chosen, sourceId: undefined };
+        if (reloadSource.current?.sourceId === failedId) reloadSource.current = null;
+      }
       if (keepPicture && sessionRef.current) {
         setHeldSession(sessionRef.current);
         setHeldPlaybackId(sessionRef.current.playbackId);
@@ -451,7 +468,11 @@ export function usePlaybackSource({
           playable,
           ...(previous.current ? { previousPlaybackId: previous.current.playbackId } : {}),
           ...(avoidSourceIds.length ? { avoidSourceIds } : {}),
-          ...(chosen ? { sourceId: chosen.sourceId } : reload ? { sourceId: reload.sourceId } : {}),
+          ...(chosen?.sourceId !== undefined
+            ? { sourceId: chosen.sourceId }
+            : reload
+              ? { sourceId: reload.sourceId }
+              : {}),
           preferences: playbackPreferences(
             avplay,
             chosen?.audioLanguage ?? audioLanguageRef.current

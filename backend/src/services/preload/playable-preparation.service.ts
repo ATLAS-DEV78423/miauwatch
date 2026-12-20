@@ -23,6 +23,7 @@ import {
 import type { SourceService } from '@services/source/source.service';
 import { isUsableSource } from '@services/source/source-availability.service';
 import type { SourceHealthService } from '@services/source/source-health.service';
+import { isHttpSource, knowsFiles } from '@services/source/source-transport';
 import { containsPlayableVideo, isVideoFile, mainVideoPath } from '@services/source/video-files';
 import {
   likelyHasAudio,
@@ -350,13 +351,20 @@ export class PlayablePreparationService {
     }
     const movieTarget = (source: ContentSource) => this.resolveMovieTarget(media.local.id, source);
     // A source can turn out to hold no video (a fake torrent); try the next candidates.
-    const finishMovie = async (first: ContentSource): Promise<PreparedPlayable> => {
+    const finishMovie = async (
+      first: ContentSource,
+      fallback?: ContentSource
+    ): Promise<PreparedPlayable> => {
       const tried = new Set<number>();
       let source = first;
       for (;;) {
         tried.add(source.id);
         this.reportAttempt(sources, source, options, complete);
         const result = await this.finish(playable, source, options, movieTarget);
+        if (!result.target && fallback && !tried.has(fallback.id)) {
+          source = fallback;
+          continue;
+        }
         const rejected = source.hasVideo === false || this.hasFailed(source.id, complete);
         if (result.target || !rejected) return result;
         if (!eligible.some(isUsableSource)) return exhausted(playable);
@@ -372,8 +380,60 @@ export class PlayablePreparationService {
         source = next;
       }
     };
+    const language = options.preferences.audioLanguage;
+    if (
+      options.through === 'warm' &&
+      !options.sourceId &&
+      language &&
+      (!usableSource || !likelyHasAudio(usableSource, language))
+    ) {
+      // The ready-file filter can hide every matching release. Keep the current slot
+      // intact while resolving just the highest-ranked language matches.
+      const matches = this.sortCandidates(
+        sources,
+        options.preferences,
+        false,
+        bitrate,
+        complete
+      ).filter(source => likelyHasAudio(source, language) && !this.hasFailed(source.id, complete));
+      // Among the matches with known files, as `select` picks: the requested quality first.
+      const ready = this.select(
+        matches.filter(source => knowsFiles(source)),
+        options.preferences,
+        false,
+        bitrate,
+        complete
+      );
+      const pending = matches.filter(source => !isHttpSource(source) && !source.file).slice(0, 4);
+      if (ready || pending.length) {
+        const match =
+          ready ?? (await this.resolveAudioMatch(pending, language, options, !!usableSource));
+        this.throwIfAborted(options.signal);
+        if (match) {
+          sources = sources.map(source => (source.id === match.id ? match : source));
+          return finishMovie(match, usableSource ?? undefined);
+        }
+        if (!usableSource) {
+          // Metadata can rule out fake releases. Re-read before falling back to a magnet.
+          eligible = avoid(await this.sourceService.getSourcesForMovie(media.local.id));
+          this.throwIfAborted(options.signal);
+          sources = eligible;
+          if (!eligible.some(isUsableSource)) return exhausted(playable);
+          const fallback =
+            this.select(sources, options.preferences, true, bitrate, complete) ??
+            this.select(sources, options.preferences, false, bitrate, complete);
+          if (fallback) return finishMovie(fallback);
+        }
+      }
+    }
     if (usableSource) {
       return finishMovie(usableSource);
+    }
+    // The viewer's choice, still without its file list: its peers send that list too, so start
+    // it now. Asking the metadata caches first cost a minute when they didn't have it.
+    const pinned = sources.length === 1 ? sources[0] : undefined;
+    if (options.through === 'warm' && pinned && pinned.id === options.sourceId) {
+      return finishMovie(pinned);
     }
 
     let fallbackSource = this.select(sources, options.preferences, false, bitrate, complete);
@@ -417,6 +477,51 @@ export class PlayablePreparationService {
       state: 'metadata',
       warmup: emptyWarmup(),
     };
+  }
+
+  /** Use the first playable match. Slow lookups can still fill the shared metadata cache. */
+  private async resolveAudioMatch(
+    candidates: ContentSource[],
+    language: string,
+    options: PreparationOptions,
+    hasFallback: boolean
+  ): Promise<ContentSource | undefined> {
+    const signal = options.signal;
+    this.throwIfAborted(signal);
+    const stop = new AbortController();
+    const cancel = () => stop.abort();
+    signal?.addEventListener('abort', cancel, { once: true });
+    const timer = setTimeout(
+      cancel,
+      hasFallback && options.workClass === 'interactive' ? 1500 : 5000
+    );
+    try {
+      const first = Promise.any(
+        candidates.map(async candidate => {
+          const source = await this.sourceService.processSourceMetadata(candidate.id);
+          stop.signal.throwIfAborted();
+          if (
+            !source ||
+            !filterSources([source], options.preferences).length ||
+            this.hasFailed(source.id) ||
+            !likelyHasAudio(source, language) ||
+            !(options.acceptSource?.(source) ?? true)
+          )
+            throw Error('Unavailable audio match');
+          return source;
+        })
+      ).catch(() => undefined);
+      return await Promise.race([
+        first,
+        new Promise<undefined>(resolve =>
+          stop.signal.addEventListener('abort', () => resolve(undefined), { once: true })
+        ),
+      ]);
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
+      stop.abort();
+    }
   }
 
   private async prepareEpisode(
@@ -1010,7 +1115,12 @@ export class PlayablePreparationService {
       return { playable, source, target, state: 'cold', warmup: emptyWarmup('failed') };
     }
     if (options.signal?.aborted) {
-      await this.warmup.pause(options.ownerKey ?? playableKey(playable), slot.generation);
+      // With its claim: a replacement that reused the slot since keeps it warming.
+      await this.warmup.pause(
+        options.ownerKey ?? playableKey(playable),
+        slot.generation,
+        slot.claim
+      );
       this.throwIfAborted(options.signal);
     }
     if (slot.state === 'ready') {

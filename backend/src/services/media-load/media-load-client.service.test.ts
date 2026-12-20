@@ -64,10 +64,15 @@ const startMediaLoad = async () => {
     attach: ({ securityKey }) => {
       calls.push(`attach:${securityKey}`);
     },
-    swarmStats: async ({ hash }, ctx) =>
-      hash.startsWith('f')
-        ? ctx.fail('scrape_timeout', `Scrape request timed out for ${hash}`)
-        : { complete: 9, incomplete: 3 },
+    swarmStats: async ({ hash, trackers }, ctx) => {
+      if (trackers) calls.push(`trackers:${trackers.join(',')}`);
+      if (hash.startsWith('f'))
+        return ctx.fail('scrape_timeout', `Scrape request timed out for ${hash}`);
+      // No tracker knows a "d" swarm; the DHT found 6 peers
+      return hash.startsWith('d')
+        ? { complete: 0, incomplete: 0, dhtPeers: 6 }
+        : { complete: 9, incomplete: 3 };
+    },
     putSource: ({ source }) => {
       calls.push(`put:${source.id}:${source.file ? 'file' : 'nofile'}`);
       sources.set(source.id, source);
@@ -240,6 +245,16 @@ describe('MediaLoadClientService', () => {
       broadcasters: 9,
       watchers: 3,
     });
+  });
+
+  it("sends the source's own trackers and counts DHT peers as seeders when no tracker knows any", async () => {
+    const { client, calls } = await setupTest();
+    const tracker = 'udp://own.example:6969/announce';
+    await expect(client.swarmStats('d'.repeat(40), [tracker])).resolves.toEqual({
+      broadcasters: 6,
+      watchers: 0,
+    });
+    expect(calls).toContain(`trackers:${tracker}`);
   });
 
   it('turns engine errors into ErrorWithStatus with the contract code', async () => {

@@ -133,6 +133,14 @@ export function toCandidate(
     size: raw.size ?? 0,
     files: raw.files?.map(name => ({ name, size: 0 })) ?? [],
   });
+  // A release named without its quality or codec ("Better Call Saul S01E01", as addons name
+  // direct links) takes them from its one file's name ("…S01E01.360p.ITA.ts").
+  const file =
+    raw.files?.length === 1 && (!extracted.quality || !extracted.videoCodec.length)
+      ? extractSourceMetadata({ name: raw.files[0]!, size: 0, files: [] })
+      : null;
+  const quality = extracted.quality ?? file?.quality ?? null;
+  const videoCodec = extracted.videoCodec[0] ?? file?.videoCodec[0] ?? null;
   const episodeMatch = raw.title.match(/s(\d{1,2})[ ._-]*e(\d{1,3})/i),
     seasonMatch = raw.title.match(/(?:\bs|season[ ._-]*)(\d{1,2})\b/i);
   const parsedSeason = episodeMatch?.[1] ?? seasonMatch?.[1];
@@ -308,8 +316,8 @@ export function toCandidate(
         : query.anidbEid || raw.anidbFid || (raw.imdbid && raw.imdbid === request.media.imdbId)
           ? 'high'
           : 'medium',
-    quality: extracted.quality ?? null,
-    videoCodec: extracted.videoCodec[0] ?? null,
+    quality,
+    videoCodec,
     audioCodec: extracted.audioCodec,
     language: extracted.language,
     source: extracted.source ?? null,

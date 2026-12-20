@@ -84,6 +84,7 @@ export const sources: Translation<typeof english> = {
   'sources.kind.torznab': 'Jūsų „Jackett“ arba „Prowlarr“ šaltinis',
   'sources.kind.stremio': '„Stremio“ priedas',
   'sources.kind.http': 'Išorinis šaltinis',
+  'sources.kind.script': 'Scenarijaus šaltinis',
   'sources.disabledUsage': 'Išjungta',
   'sources.usageBudget': 'Šiandienos užklausos: {today} / {budget}',
   'sources.usage': 'Šiandienos užklausos: {today}',

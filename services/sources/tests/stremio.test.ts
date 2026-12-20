@@ -11,6 +11,7 @@ import { migrations, TORRENTIO_ID } from '../src/db/migrations';
 import { HttpClient } from '../src/http/http-client';
 import {
   capsOf,
+  flaggedLanguages,
   normalizeManifestUrl,
   parseManifest,
   streamToResult,
@@ -251,6 +252,40 @@ it('turns torrent and http streams into results and skips the rest', () => {
       'tv'
     )
   ).toMatchObject({ title: 'Name', size: 1234, category: 'TV' });
+});
+
+it("names the languages a stream's flags mark, without renaming a direct link's file", () => {
+  const easyStreams = streamToResult(
+    {
+      name: '💩 Low Quality',
+      title: '📁 Better Call Saul S01E01\n🗣️ 🇮🇹\n🔍 CinemaCity 📡 EasyStreams',
+      url: 'https://cdn.example/master.m3u8',
+    },
+    'tt3032476',
+    'tv',
+    { season: 1, ep: 1 }
+  );
+  expect(easyStreams).toMatchObject({
+    title: 'Better Call Saul S01E01 ITA',
+    // Named, and so keyed, as before the flags were read
+    files: ['Better Call Saul S01E01.ts'],
+  });
+  expect(flaggedLanguages('🇬🇧 / 🇮🇹 / 🇧🇷\nSubs: 🇫🇷 🇩🇪\n🇺🇸')).toEqual(['ENG', 'ITA', 'PORTUGUESE']);
+  // A language the name already gives is not repeated; a flag no language stands for adds none
+  expect(
+    streamToResult({ infoHash: HASH_A, title: 'Film.2020.ITA.1080p\n🇮🇹 🇪🇺 👤 4' }, 'tt1', 'movie')
+  ).toMatchObject({ title: 'Film.2020.ITA.1080p', seeders: 4 });
+  // A title holding the letters "sub" is no subtitle line
+  expect(flaggedLanguages('The Substance (2024) 🇮🇹\nSub ITA: 🇫🇷')).toEqual(['ITA']);
+  // A torrent named by its own file stays one file, not a pack, once its flag adds ITA
+  const named = streamToResult(
+    { infoHash: HASH_A, name: 'Addon 🇮🇹', behaviorHints: { filename: 'Show.1080p.mkv' } },
+    'tt1',
+    'tv',
+    { season: 2, ep: 5 }
+  );
+  expect(named).toMatchObject({ title: 'Show.1080p.mkv ITA', season: 2, episode: 5 });
+  expect(named?.files).toBeUndefined();
 });
 
 it('carries standard addon subtitles and the miauwatch skip on an http stream', () => {

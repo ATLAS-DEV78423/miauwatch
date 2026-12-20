@@ -25,6 +25,7 @@ import { PeerCounts } from './SourceStats';
 import ChevronRightIcon from '~icons/mdi/chevron-right';
 import HeadphonesIcon from '~icons/mdi/headphones';
 import InstantIcon from '~icons/mdi/lightning-bolt';
+import DirectIcon from '~icons/mdi/link-variant';
 import SearchIcon from '~icons/mdi/magnify';
 import PlayIcon from '~icons/mdi/play';
 
@@ -449,6 +450,11 @@ export function AudioMenu({
         metadata={
           switching?.to === source.id ? (
             t('audio.switching')
+          ) : source.transport === 'http' ? (
+            // A direct link has no swarm: its stored 0/0 would read as a dead torrent
+            <Badge icon={<DirectIcon />} accessibleLabel={t('audio.direct')}>
+              {t('audio.directBadge')}
+            </Badge>
           ) : (
             <PeerCounts seeders={source.broadcasters} leechers={source.watchers} />
           )

@@ -546,6 +546,7 @@ describe('PlaybackSessionService', () => {
       } as never,
       sourceHealth: {
         onFailed: listener => ((stalled = listener), () => undefined),
+        hasFailed: () => false,
         markFailed: jest.fn(),
       },
     });
@@ -564,7 +565,11 @@ describe('PlaybackSessionService', () => {
       userId: 'user',
       sessionId: 'session',
       playbackId: onFailed?.playbackId,
-      update: { type: 'recreate', reason: 'The source stopped delivering data.' },
+      update: {
+        type: 'recreate',
+        reason: 'The source stopped delivering data.',
+        sourceFailed: true,
+      },
     });
     // The session was handed off; a later stall report does not recreate it again.
     stalled?.(1);
@@ -601,7 +606,11 @@ describe('PlaybackSessionService', () => {
         releaseClaims: jest.fn().mockResolvedValue(undefined),
         getWarmupTargetBytes: () => 1024,
       };
-      const sourceHealth = { onFailed: jest.fn(() => () => undefined), markFailed: jest.fn() };
+      const sourceHealth = {
+        onFailed: jest.fn(() => () => undefined),
+        hasFailed: jest.fn(() => false),
+        markFailed: jest.fn(),
+      };
       const playedSources = { recordPlayed: jest.fn().mockResolvedValue(undefined) };
       const service = new PlaybackSessionService({
         db: { getPlaybackGrantRepository: () => ({ create: jest.fn() }) } as never,
@@ -902,6 +911,25 @@ describe('PlaybackSessionService', () => {
       expect(sourceHealth.markFailed).not.toHaveBeenCalled();
       for (let second = 0; second < 3; second++) await tick(1_000);
       expect(sourceHealth.markFailed).toHaveBeenCalledWith(1);
+    });
+
+    it('moves the viewers of a source that failed before, which is not announced again', async () => {
+      const { service, sourceHealth, start, tick } = setupMonitor();
+      // The source failed earlier; the viewer chose it again
+      sourceHealth.hasFailed.mockReturnValue(true);
+      const listener = jest.fn();
+      service.onDeliveryUpdate(listener);
+      const session = await start();
+      for (let second = 0; second < 12; second++) await tick(1_000);
+
+      expect(sourceHealth.markFailed).toHaveBeenCalledWith(1);
+      expect(listener).toHaveBeenCalledWith(
+        expect.objectContaining({
+          playbackId: session?.playbackId,
+          update: expect.objectContaining({ type: 'recreate', sourceFailed: true }),
+        })
+      );
+      expect(service.livePlaybacks()).toEqual([]);
     });
 
     it('does not count the time the source took to start against its swarm', async () => {

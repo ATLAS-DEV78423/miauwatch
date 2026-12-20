@@ -1,11 +1,12 @@
 import { type CallContext, defineService, type Service } from '@miauwatch/contract';
-import { mediaLoad } from '@miauwatch/service-contracts';
+import { mediaLoad, type SwarmCounts } from '@miauwatch/service-contracts';
 import { VpnGuard, vpnSettingsFrom } from '@miauwatch/vpn-guard';
 
 import { MediaLoadConfigService } from './config/config.service';
 import { InvalidSettingsError } from './engine/engine-config';
 import { ErrorWithStatus } from './lib/errors';
 import { logger } from './lib/logger';
+import { DhtPeerCounter, type DhtPeerCounterOptions, type PeerDht } from './scrape/dht-peers';
 import { ScrapeBatcher, type ScrapeBatcherOptions, ScrapeError } from './scrape/scrape-batcher';
 import { MediaLoadRuntime } from './runtime';
 
@@ -18,6 +19,9 @@ export interface MediaLoadServiceOptions {
   legacyDownloadPath?: string;
   /** Scrape timing, for tests. */
   scrape?: ScrapeBatcherOptions;
+  /** DHT peer counts: the DHT to ask (tests; default the engine's) and lookup timing. */
+  dht?: () => PeerDht | null;
+  dhtPeers?: DhtPeerCounterOptions;
   /** Fetches the VPN check's JSON, for tests. */
   vpnFetchJson?: (url: string, init: { signal?: AbortSignal }) => Promise<unknown>;
   /** How often the VPN state is recorded for its uptime (tests shorten it). */
@@ -136,6 +140,13 @@ export function createMediaLoadService(options: MediaLoadServiceOptions = {}): {
   });
 
   const engine = () => runtime.running;
+  /** The engine's DHT, once it runs with discovery on. */
+  const engineDht = (): PeerDht | null => {
+    if (!runtime.started) return null;
+    const dht = runtime.running.downloads.client.dht as unknown;
+    return dht && typeof (dht as PeerDht).lookup === 'function' ? (dht as PeerDht) : null;
+  };
+  const dhtPeers = new DhtPeerCounter(options.dht ?? engineDht, options.dhtPeers);
 
   const service = defineService({
     // Shared secret every connection must present (SERVICE_TOKEN, unset: no check)
@@ -185,17 +196,31 @@ export function createMediaLoadService(options: MediaLoadServiceOptions = {}): {
       }
     },
 
-    swarmStats: async ({ hash }, ctx) => {
+    swarmStats: async ({ hash, trackers }, ctx) => {
       if (typeof hash !== 'string') return ctx.fail('invalid_hash', 'hash must be a string');
+      const own = Array.isArray(trackers)
+        ? trackers.filter((url): url is string => typeof url === 'string')
+        : [];
       return peerCall(ctx, async () => {
         if (runtime.started && !engine().downloads.torrentsAllowed())
           return ctx.fail('scrape_unavailable', 'Torrents are off (http-only mode)');
+        let counts: SwarmCounts | null = null;
+        let failure: ScrapeError | null = null;
         try {
-          return await batcher().scrape(hash);
+          counts = await batcher().scrape(hash, own);
         } catch (error) {
-          if (error instanceof ScrapeError) return ctx.fail(error.code, error.message);
-          throw error;
+          if (!(error instanceof ScrapeError)) throw error;
+          if (error.code === 'invalid_hash') return ctx.fail(error.code, error.message);
+          failure = error;
         }
+        // No tracker reports anyone (or none answered): many releases are shared through the
+        // DHT alone, so count the peers it knows
+        if (!counts?.complete && !counts?.incomplete) {
+          const peers = await dhtPeers.count(hash);
+          if (peers !== null) return { complete: 0, incomplete: 0, dhtPeers: peers };
+        }
+        if (counts) return counts;
+        return ctx.fail(failure!.code, failure!.message);
       });
     },
 

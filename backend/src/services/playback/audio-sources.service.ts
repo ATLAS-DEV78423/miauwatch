@@ -34,6 +34,8 @@ export interface AudioSourceDto {
   sourceType: ContentSource['sourceType'];
   videoCodec: ContentSource['videoCodec'];
   size: number;
+  /** How it is fetched: a torrent swarm, or a direct http link (no peers to count). */
+  transport: ContentSource['transport'];
   broadcasters: number | null;
   /** Peers downloading it (leechers), as last counted; null when unknown. */
   watchers: number | null;
@@ -158,6 +160,7 @@ export class AudioSourcesService {
           sourceType: source.sourceType,
           videoCodec: source.videoCodec,
           size: source.size,
+          transport: source.transport ?? 'torrent',
           broadcasters: source.broadcasters ?? null,
           watchers: source.watchers ?? null,
           releaseLanguages: [

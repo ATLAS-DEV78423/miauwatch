@@ -425,6 +425,32 @@ describe('usePlaybackSource', () => {
     expect(createSession.mock.lastCall?.[0]).toMatchObject({ sourceId: 6 });
   });
 
+  it('gives up a chosen source the server says stopped delivering, keeping its language', async () => {
+    createSession
+      .mockReturnValueOnce({ unwrap: () => Promise.resolve(sessionFor(1)) })
+      .mockReturnValueOnce({ unwrap: () => Promise.resolve(sessionFor(5)) })
+      .mockReturnValueOnce({ unwrap: () => Promise.resolve(sessionFor(6)) })
+      .mockReturnValueOnce({ unwrap: () => Promise.resolve(sessionFor(6)) });
+    const { result } = renderSource(handlers);
+    await waitFor(() => expect(result.current.session?.source.id).toBe(1));
+    act(() => result.current.chooseSource(5, 'it'));
+    await waitFor(() => expect(result.current.session?.source.id).toBe(5));
+
+    // The server moves the viewer off source 5: no data reached it
+    act(() => result.current.restartSession(false, { sourceFailed: true }));
+    await waitFor(() => expect(result.current.session?.source.id).toBe(6));
+    const request = createSession.mock.lastCall?.[0];
+    expect(request).not.toHaveProperty('sourceId');
+    expect(request).toMatchObject({ avoidSourceIds: [5] });
+    expect(request.preferences.audioLanguages[0]).toBe('it');
+    expect(result.current.sessionAudioLanguage).toBe('it');
+
+    // The source the server played in that language is kept from then on
+    act(() => result.current.restartSession());
+    await waitFor(() => expect(createSession).toHaveBeenCalledTimes(4));
+    expect(createSession.mock.lastCall?.[0]).toMatchObject({ sourceId: 6 });
+  });
+
   it('goes back to the source it played when the chosen one is refused', async () => {
     const refused = {
       status: 422,

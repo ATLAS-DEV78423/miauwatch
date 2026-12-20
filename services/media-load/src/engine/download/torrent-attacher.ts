@@ -197,10 +197,12 @@ export class TorrentAttacher {
   setNetworkAllowed(allowed: boolean): void {
     this.networkAllowed = allowed;
     for (const torrent of this.client.torrents) this.safeFence(torrent, !allowed);
-    // Http requests leave through the same egress: they stop and start with the torrents.
+    // Http requests leave through the same egress: they stop and start with the torrents, and so
+    // do the HLS layouts being learned, which no single download owns.
     for (const torrent of this.httpTorrents.values())
       if (allowed) torrent.resume();
       else torrent.pause();
+    if (!allowed) this.hlsReader.stop();
     if (allowed)
       logger.info('DownloadService', 'Connection is protected: torrents are reconnected');
     else logger.warn('DownloadService', 'Connection is not protected: torrents are disconnected');

@@ -8,6 +8,11 @@ export interface SwarmCounts {
   complete: number;
   /** Leechers */
   incomplete: number;
+  /**
+   * When no tracker reported anyone: the distinct peers a DHT lookup found, seeders and leechers
+   * alike (the DHT doesn't tell them apart). Absent when not looked up. Since 1.6.
+   */
+  dhtPeers?: number;
 }
 
 /** `vpn_required`: the service's VPN check is on and its connection is not protected. */
@@ -407,7 +412,7 @@ export interface RemuxStatus {
 /** A remux file name that is not part of the remux. */
 export type RemuxReadError = MediaLoadError | 'remux_not_found';
 
-export const mediaLoad = contract('media-load', '1.5', {
+export const mediaLoad = contract('media-load', '1.6', {
   /**
    * The key that encrypts media and the service's records (the backend's `SOURCE_SECURITY_KEY`).
    * The host sends it on every connection, before the configuration; engine calls wait for it.
@@ -417,8 +422,12 @@ export const mediaLoad = contract('media-load', '1.5', {
   /**
    * Seeders and leechers for a v1 (40-hex) or v2 (64-hex) info hash. Requests within a short
    * window share one multi-hash scrape per tracker, and results are reused for a minute.
+   * `trackers` (since 1.6): the source's own, from its magnet, asked on top of the configured
+   * ones. When no tracker reports anyone, a DHT lookup counts the peers (`dhtPeers`).
    */
-  swarmStats: call<{ hash: string }, SwarmCounts, SwarmStatsError>({ dedupe: true }),
+  swarmStats: call<{ hash: string; trackers?: string[] }, SwarmCounts, SwarmStatsError>({
+    dedupe: true,
+  }),
 
   /** Store or refresh a source descriptor; later calls name the source by id. */
   putSource: call<{ source: SourceDescriptor }, void>(),

@@ -6,12 +6,21 @@ import type { RepositoryRow, Store } from '../db/store';
 import type { HttpClient } from '../http/http-client';
 import { AdminError, LOCAL_REPOSITORY } from '../providers/admin';
 import type { ProviderDefinition } from '../providers/registry';
-import { type ManifestEntry, manifestSchema } from './manifest';
+import { type ManifestEntry, parseRepository } from './manifest';
 
 export const BUILTIN_REPOSITORY = 'builtin:miauwatch';
 const MAX_MANIFEST_BYTES = 256 * 1024;
 const REFRESH_AFTER_MS = 24 * 3600_000;
 const definitionOf = (entry: ManifestEntry): ProviderDefinition => ({
+  ...(entry.kind === 'script'
+    ? {
+        script: {
+          url: entry.scriptUrl!,
+          sha256: entry.sha256,
+          types: entry.supportedTypes ?? ['movie', 'tv'],
+        },
+      }
+    : {}),
   ...(entry.targetLanguages ? { targetLanguages: entry.targetLanguages } : {}),
   ...(entry.cardigann ? { cardigann: entry.cardigann, source: entry.source } : {}),
   ...(entry.baseUrl ? { baseUrl: entry.baseUrl } : {}),
@@ -71,12 +80,28 @@ export class RepositoryService {
     } catch {
       throw new AdminError('bad_request', 'Repository is not valid JSON');
     }
-    const parsed = manifestSchema.safeParse(json);
+    const parsed = parseRepository(json);
     if (!parsed.success)
       throw new AdminError(
         'bad_request',
         `Invalid repository manifest: ${parsed.error.issues[0]?.path.join('.')} ${parsed.error.issues[0]?.message}`
       );
+    for (const entry of parsed.data) {
+      if (entry.kind !== 'script') continue;
+      const script = URL.parse(entry.scriptUrl!, url);
+      if (
+        !script ||
+        script.protocol !== 'https:' ||
+        script.origin !== new URL(url).origin ||
+        script.username ||
+        script.password ||
+        script.hash ||
+        !script.pathname.endsWith('.js')
+      )
+        throw new AdminError('bad_request', 'Script must be a same-origin HTTPS JavaScript file');
+      entry.scriptUrl = script.href;
+      entry.defaults.enabled = false;
+    }
     const ids = parsed.data.map(e => e.id);
     if (new Set(ids).size !== ids.length)
       throw new AdminError('bad_request', 'Repository contains duplicate provider ids');
@@ -88,10 +113,20 @@ export class RepositoryService {
     const existing = new Map(this.store.providers().map(p => [p.id, p]));
     this.store.db.transaction(() => {
       for (const entry of entries) {
-        const row = existing.get(entry.id);
+        let row = existing.get(entry.id);
         if (row && row.repository_id !== repositoryId) {
           conflicts.push(entry.id);
           continue;
+        }
+        // Never transfer a grant or credentials across executable versions or kinds.
+        if (row && (row.kind === 'script' || entry.kind === 'script')) {
+          if (row.kind === entry.kind && row.version === entry.version) continue;
+          this.store.deleteProvider(row.id);
+          this.store.db.query('DELETE FROM query_cache WHERE provider_id=?').run(row.id);
+          this.store.db.query('DELETE FROM search_memory WHERE provider_id=?').run(row.id);
+          entry.defaults.enabled = false;
+          entry.defaults.priority = row.priority;
+          row = undefined;
         }
         if (!row)
           this.store.insertProvider({

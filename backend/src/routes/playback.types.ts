@@ -1,7 +1,11 @@
 import { Quality, type VideoCodec } from '@miauwatch/source-metadata-extractor';
 import { z } from 'zod';
 
-import { type PlayableRef, playableRefSchema } from '@mytypes/playable.types';
+import {
+  type PlayableRef,
+  playableRefSchema,
+  preloadPreferencesSchema,
+} from '@mytypes/playable.types';
 import type { PlaybackDelivery } from '@services/playback/audio-playback.service';
 
 export type {
@@ -18,7 +22,7 @@ const supportedQualities = ['auto', ...Object.values(Quality)] as ['auto', ...Qu
 export const playbackPreferencesSchema = z
   .object({
     quality: z.enum(supportedQualities),
-    allowHevc: z.boolean(),
+    ...preloadPreferencesSchema.shape,
     supportedMseVideoCodecs: z
       .array(z.enum(['h264', 'hevc']))
       .max(2)
@@ -27,16 +31,8 @@ export const playbackPreferencesSchema = z
       .array(z.enum(['mp4', 'matroska']))
       .max(2)
       .optional(),
-    audioLanguages: z.array(z.string().min(1).max(35)).max(20).optional(),
-    /** The audio language the viewer chose for this title; sources likely to have it rank first. */
-    audioLanguage: z.string().min(1).max(35).optional(),
     /** Audio codecs the client decodes natively, in ffprobe names. */
     supportedAudioCodecs: z.array(codecNameSchema).max(64).optional(),
-    /**
-     * Video codecs the client decodes natively, in ffprobe names; unset allows any (H.265 still
-     * follows `allowHevc`).
-     */
-    supportedVideoCodecs: z.array(codecNameSchema).max(64).optional(),
     supportedMseAudioCodecs: z
       .array(z.enum(['aac', 'mp3', 'opus', 'vorbis', 'flac', 'ac3', 'eac3', 'dts']))
       .max(8)
@@ -47,8 +43,6 @@ export const playbackPreferencesSchema = z
     playsRemux: z.boolean().optional(),
     /** Plays an MPEG-TS file as it is (the TV); browsers get it converted to MP4. */
     nativeMpegTs: z.boolean().optional(),
-    /** Highest average bitrate (kbit/s) the client's connection sustains. */
-    maxBitrateKbps: z.number().int().min(500).max(1_000_000).optional(),
   })
   .strict();
 

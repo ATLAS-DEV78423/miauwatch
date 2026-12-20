@@ -9,6 +9,7 @@ import {
   sources,
   type SourceSearchRequest,
 } from '@miauwatch/service-contracts';
+import { Quality, VideoCodec } from '@miauwatch/source-metadata-extractor';
 import { afterEach, expect, it } from 'bun:test';
 
 import { mergeCandidate, toCandidate } from '../src/normalize/candidate';
@@ -214,6 +215,31 @@ it('offers http candidates keyed by their file, only to callers that accept them
   expect(again.hash).toBe(candidate.hash);
   const merged: SourceCandidate = mergeCandidate(candidate, { ...again, accuracy: 'high' });
   expect(merged).toMatchObject({ magnetLink: '', httpRef: candidate.httpRef, accuracy: 'high' });
+});
+
+it("takes a direct link's quality and codec from its file when its name gives none", () => {
+  const candidateFor = (title: string, filename: string) =>
+    toCandidate(
+      streamToResult(
+        { title, url: 'https://cdn.example/x/master.m3u8', behaviorHints: { filename } },
+        'tt0000001',
+        'movie'
+      )!,
+      provider,
+      'imdb',
+      { kind: 'movie' },
+      { ...movie, acceptHttp: true },
+      seal
+    )!;
+  expect(candidateFor('Example Movie 2020', 'Example.Movie.2020.720p.x264.ITA')).toMatchObject({
+    quality: Quality.HD,
+    videoCodec: VideoCodec.X264,
+  });
+  // The release name's own quality wins over its file's
+  expect(candidateFor('Example Movie 2020 1080p', 'Example.Movie.2020.360p.ITA').quality).toBe(
+    Quality.FHD
+  );
+  expect(candidateFor('Example Movie 2020', 'Example.Movie.2020.ITA').quality).toBeNull();
 });
 
 it('keeps two titles apart when their links share a generic path', () => {

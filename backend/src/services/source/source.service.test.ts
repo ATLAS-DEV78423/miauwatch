@@ -821,6 +821,20 @@ describe('SourceService', () => {
       expect(offered).toEqual([]);
     });
 
+    it('shares in-flight metadata between preload and Watch and releases it after completion', async () => {
+      const { service, mockContentSourceRepository } = withCeiling('all');
+      const known = { ...torrentStored(), file: Buffer.from('cached') };
+      mockContentSourceRepository.findById.mockResolvedValue(known);
+      const both = await Promise.all([
+        service.processSourceMetadata(72),
+        service.processSourceMetadata(72),
+      ]);
+      expect(both).toEqual([known, known]);
+      expect(mockContentSourceRepository.findById).toHaveBeenCalledTimes(1);
+      await service.processSourceMetadata(72);
+      expect(mockContentSourceRepository.findById).toHaveBeenCalledTimes(2);
+    });
+
     it('http-only ceiling: torrent stats scrapes and metadata fetches never run', async () => {
       const {
         service,
@@ -1390,6 +1404,29 @@ describe('SourceService', () => {
     expect(mockContentSourceRepository.updateSourceFile).not.toHaveBeenCalled();
   });
 
+  it('asks the sources service once for a missing file, unless peers can resolve it too', async () => {
+    const {
+      service,
+      mockContentSource1,
+      mockContentSourceRepository,
+      mockSourcesClient,
+      mockSourceMetadataFileService,
+    } = setupTest();
+    mockContentSourceRepository.findById.mockResolvedValue({
+      ...mockContentSource1,
+      file: undefined,
+    });
+    mockSourcesClient.torrentFile.mockResolvedValue(null);
+    mockSourceMetadataFileService.resolvesBeyondSources.mockReturnValue(false);
+    await service.processSourceMetadata(mockContentSource1.id).catch(() => undefined);
+    expect(mockSourcesClient.torrentFile).toHaveBeenCalledTimes(1);
+    expect(mockSourceMetadataFileService.getSourceMetadataFile).not.toHaveBeenCalled();
+
+    mockSourceMetadataFileService.resolvesBeyondSources.mockReturnValue(true);
+    await service.processSourceMetadata(mockContentSource1.id).catch(() => undefined);
+    expect(mockSourceMetadataFileService.getSourceMetadataFile).toHaveBeenCalledTimes(1);
+  });
+
   it('fetches a queued source file only for a source that keeps one', async () => {
     const { service, mockContentSource1, mockContentSourceRepository, mockConfigService } =
       setupTest();
@@ -1572,7 +1609,10 @@ describe('SourceService', () => {
 
       // But we only return one source so it should be called only once
       expect(mockSourceMetadataFileService.getStats).toHaveBeenCalledTimes(1);
-      expect(mockSourceMetadataFileService.getStats).toHaveBeenCalledWith(sourceToUpdate.hash);
+      expect(mockSourceMetadataFileService.getStats).toHaveBeenCalledWith(
+        sourceToUpdate.hash,
+        sourceToUpdate.magnetLink
+      );
 
       // And it should update the stats for the source
       expect(mockContentSourceRepository.updateStats).toHaveBeenCalledWith(
@@ -1581,6 +1621,27 @@ describe('SourceService', () => {
         newWatchers,
         expect.any(Date)
       );
+    });
+
+    it("asks the torrent file's trackers once its magnet link was cleared", async () => {
+      const { service, mockSource1, mockContentSourceRepository, mockSourceMetadataFileService } =
+        setupTest();
+      const tracker = 'udp://own.example:6969/announce';
+      (parseTorrent as unknown as jest.Mock).mockResolvedValueOnce({
+        name: 'Release',
+        announce: [tracker],
+      });
+      const stored = createMockSourceForStats({
+        hash: mockSource1.hash,
+        magnetLink: '',
+        file: Buffer.from('torrent'),
+      });
+      mockContentSourceRepository.findSourceThatNeedsStatsUpdate.mockResolvedValueOnce([stored]);
+
+      await service.syncStatsForSources();
+
+      const [, magnet] = mockSourceMetadataFileService.getStats.mock.calls[0]!;
+      expect(magnet).toContain(`tr=${encodeURIComponent(tracker)}`);
     });
 
     it('should update stats also for sources without file', async () => {
@@ -1606,7 +1667,10 @@ describe('SourceService', () => {
 
       // It can't getStats if there's no file to load
       expect(mockSourceMetadataFileService.getStats).toHaveBeenCalledTimes(1);
-      expect(mockSourceMetadataFileService.getStats).toHaveBeenCalledWith(sourceWithoutFile.hash);
+      expect(mockSourceMetadataFileService.getStats).toHaveBeenCalledWith(
+        sourceWithoutFile.hash,
+        sourceWithoutFile.magnetLink
+      );
 
       // And it should update the stats for the source
       expect(mockContentSourceRepository.updateStats).toHaveBeenCalledWith(
@@ -1632,7 +1696,10 @@ describe('SourceService', () => {
       await service.syncStatsForSources();
 
       // getStats was correctly called but it failed
-      expect(mockSourceMetadataFileService.getStats).toHaveBeenCalledWith(sourceToUpdate.hash);
+      expect(mockSourceMetadataFileService.getStats).toHaveBeenCalledWith(
+        sourceToUpdate.hash,
+        sourceToUpdate.magnetLink
+      );
 
       // So it should not update the stats for the source
       expect(mockContentSourceRepository.updateStats).not.toHaveBeenCalled();

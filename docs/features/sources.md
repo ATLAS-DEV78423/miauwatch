@@ -4,7 +4,7 @@
 
 A source is a particular downloadable release of a movie or episode. Several sources might offer the same title in different qualities, languages, or file formats. Miauwatch searches for these releases and checks them before playback.
 
-Media is downloaded through BitTorrent, which transfers pieces of a file between participating computers. The group sharing a particular download is called its swarm. A provider, sometimes called an indexer, helps locate a release; it does not guarantee the swarm has enough people online to play it smoothly.
+Most media is downloaded through BitTorrent, which transfers pieces of a file between participating computers. The group sharing a particular download is called its swarm. A provider, sometimes called an indexer, helps locate a release; it does not guarantee the swarm has enough people online to play it smoothly. Some Stremio addons give direct links instead (see [Adding Stremio addons](#adding-stremio-addons)), which have no swarm.
 
 ## Adding providers
 
@@ -57,9 +57,19 @@ This is a working integration. An arbitrary website address is not enough to cre
 
 ## Adding Stremio addons
 
-Stremio addons that return torrents can be added by pasting the addon's install link under Sources → Advanced setup. Configure the addon on its own page first, because its settings (and any keys) are part of the link; Miauwatch keeps the link hidden after saving it.
+Stremio addons can be added by pasting the addon's install link under Sources → Advanced setup. Configure the addon on its own page first, because its settings (and any keys) are part of the link; Miauwatch keeps the link hidden after saving it. An addon that says it must be configured first is refused until you paste the configured link.
 
-Only results that are torrents are used. Results that come from debrid services or other direct links are skipped for now, and anime is searched only through providers that support it.
+An addon can return two kinds of result, and Miauwatch uses both:
+
+- **Torrents**, which play like any other torrent source.
+- **Direct links** (HTTP streams) from debrid services, file hosts or streaming sites. The server downloads the file itself, the same way it downloads a torrent, encrypted on disk, and sends the request headers the addon asks for (such as a Referer). A link to an HLS playlist (`.m3u8`) is downloaded as a single video file. When the playlist serves each language's audio separately, up to eight of those languages are joined into that file as audio tracks. Direct sources have no seeders, so the Audio menu shows them as Direct.
+
+Some results can't be used and are skipped:
+
+- Results that only open a web page (Stremio's `externalUrl`) rather than giving a torrent or a file. Some addons use these pages to find the video from the viewer's own browser; Miauwatch's server can't run them, so such an addon returns nothing.
+- Direct links to a private or local network address, including after a redirect. An addon itself may run on your own network if you add its host to `SOURCES_TRUSTED_HOSTS`, but the files it links to must still be on the public internet.
+
+Addons are searched by IMDb id, and for anime also by Kitsu id when the addon supports it. Anime is otherwise searched only through providers that support it.
 
 ## Administrator source controls
 

@@ -52,4 +52,10 @@ export const migrations = [
   // how many reached the provider, and how many of them answered or failed. Kept for 30 days.
   `CREATE TABLE provider_search_hour (provider_id TEXT NOT NULL, hour INTEGER NOT NULL, searches INTEGER NOT NULL DEFAULT 0, succeeded INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(provider_id, hour));
    CREATE INDEX provider_search_hour_by_hour ON provider_search_hour (hour);`,
+  `CREATE TABLE provider_scripts (provider_id TEXT PRIMARY KEY, digest TEXT NOT NULL, code TEXT NOT NULL);
+   CREATE TRIGGER script_removed AFTER DELETE ON providers WHEN OLD.kind='script' BEGIN
+     DELETE FROM provider_scripts WHERE provider_id=OLD.id;
+     DELETE FROM query_cache WHERE provider_id=OLD.id;
+     DELETE FROM search_memory WHERE provider_id=OLD.id;
+   END;`,
 ];

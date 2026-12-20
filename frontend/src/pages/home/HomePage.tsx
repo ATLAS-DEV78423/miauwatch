@@ -5,9 +5,14 @@ import { useTraktPrompt } from '@features/integrations/hooks/useTraktPrompt';
 import { TraktModal } from '@features/integrations/ui/TraktModal';
 import type { NotificationItem } from '@features/notifications/api/notifications.api';
 import { notificationPlayable } from '@features/notifications/lib/notification-copy';
+import { getAvplay } from '@features/player/lib/avplay-media';
 import { storedLanguageChoice } from '@features/player/lib/language-choice';
-import { preferredAudioLanguage } from '@features/player/lib/language-options';
+import {
+  preferredAudioLanguage,
+  preferredAudioLanguageOfUnknownTitle,
+} from '@features/player/lib/language-options';
 import { getPlayerTitle } from '@features/player/lib/playback-copy';
+import { playbackPreferences } from '@features/player/lib/playback-request';
 import { subtitleLanguageForMedia } from '@features/player/lib/subtitle-language';
 import { PlayerView } from '@features/player/ui/PlayerView';
 import { TvPrebuffer } from '@features/player/ui/TvPrebuffer';
@@ -331,6 +336,31 @@ const HomeContent: FC<HomePageProps> = ({ route, interactive = true, onHydrated 
       : view === 'player' && playable?.kind === 'episode'
         ? playable
         : null;
+  const detailTarget: PlayableRef | null =
+    selectedMedia?._type === 'movie'
+      ? { kind: 'movie', mediaId: selectedMedia.mediaId }
+      : episodeFocus;
+  const audioLanguage =
+    (detailTarget
+      ? storedLanguageChoice(progressEntries, detailTarget).audioLanguage
+      : undefined) ??
+    (titleLanguage
+      ? preferredAudioLanguage(
+          titleLanguages(languagePreferencesOf(currentUser), titleLanguage.anime),
+          titleLanguage.originalLanguage
+        )
+      : preferredAudioLanguageOfUnknownTitle(languagePreferencesOf(currentUser)));
+  const preferences = useMemo(() => {
+    if (typeof document === 'undefined') return undefined;
+    const caps = playbackPreferences(builtForTizen && !!getAvplay(), audioLanguage);
+    return {
+      audioLanguage,
+      audioLanguages: caps.audioLanguages,
+      allowHevc: caps.allowHevc || caps.supportedMseVideoCodecs?.includes('hevc') === true,
+      supportedVideoCodecs: caps.supportedVideoCodecs,
+      maxBitrateKbps: caps.maxBitrateKbps,
+    };
+  }, [audioLanguage]);
   const publishInterestAfterScroll = useRealtimeInterest({
     episodeFocus,
     sessionId,
@@ -338,6 +368,7 @@ const HomeContent: FC<HomePageProps> = ({ route, interactive = true, onHydrated 
     rowCount: displayCategories.length,
     activeCategory,
     selectedMedia,
+    preferences,
     subtitleLanguage,
     view,
   });
@@ -357,6 +388,7 @@ const HomeContent: FC<HomePageProps> = ({ route, interactive = true, onHydrated 
     sessionId,
     selectedMedia,
     view,
+    preferences,
     subtitleLanguage,
   });
 
@@ -709,10 +741,6 @@ const HomeContent: FC<HomePageProps> = ({ route, interactive = true, onHydrated 
     );
   }
 
-  const detailTarget: PlayableRef | null =
-    view === 'details' && selectedMedia?._type === 'movie'
-      ? { kind: 'movie', mediaId: selectedMedia.mediaId }
-      : episodeFocus;
   return (
     <main ref={navigation.attachPage} className={styles.page} tabIndex={-1}>
       {builtForTizen &&
@@ -721,17 +749,7 @@ const HomeContent: FC<HomePageProps> = ({ route, interactive = true, onHydrated 
         sessionId &&
         titleLanguage &&
         detailTarget && (
-          <TvPrebuffer
-            session={sessionId}
-            playable={detailTarget}
-            audioLanguage={
-              storedLanguageChoice(progressEntries, detailTarget).audioLanguage ??
-              preferredAudioLanguage(
-                titleLanguages(languagePreferencesOf(currentUser), titleLanguage.anime),
-                titleLanguage.originalLanguage
-              )
-            }
-          />
+          <TvPrebuffer session={sessionId} playable={detailTarget} audioLanguage={audioLanguage} />
         )}
       <FocusPrefetch
         focused={selectedMedia}

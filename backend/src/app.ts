@@ -229,7 +229,8 @@ try {
     playablePreparationService,
     sourceWarmupController,
     db.getProgressRepository(),
-    sourceJourneys
+    sourceJourneys,
+    () => audioPlaybackService.canConvertHevc()
   );
   const clamAvHost = configurationService.getOrThrow('CLAMAV_HOST');
   if (!clamAvHost)

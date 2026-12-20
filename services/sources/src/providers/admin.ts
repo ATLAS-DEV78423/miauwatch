@@ -5,10 +5,11 @@ import type {
   ProviderView,
 } from '@miauwatch/service-contracts';
 
-import type { ProviderRow, Store } from '../db/store';
+import { BudgetExceeded, type ProviderRow, type Store } from '../db/store';
 import type { HttpClient } from '../http/http-client';
 import { languageCodes } from '../util/language';
 import type { DefinitionIndex, IndexRow } from './cardigann/definition-index';
+import { configureSession, options } from './script/session';
 import {
   addonGuard,
   normalizeManifestUrl,
@@ -16,6 +17,7 @@ import {
   StremioProvider,
   unusableReason,
 } from './stremio/stremio';
+import { providerHttp } from './budget';
 import { MASK, type Registry } from './registry';
 
 export class AdminError extends Error {
@@ -188,10 +190,37 @@ export class ProviderAdmin {
         else settings[name] = value;
       }
     }
+    if (row.kind === 'script') {
+      try {
+        const input = patch.settings?.session;
+        if (settings) configureSession(settings, input !== undefined && input !== MASK);
+        if ((patch.enabled ?? row.enabled) && !options(settings ?? saved ?? {}).hosts.length)
+          throw Error('Approve script hosts before enabling');
+      } catch (error) {
+        throw new AdminError(
+          'bad_request',
+          error instanceof Error ? error.message : 'Invalid script settings'
+        );
+      }
+    }
     if (patch.enabled) {
       const problem = await this.prepare(row, signal);
       const reason = problem ?? this.registry.unsupportedReason(row);
       if (reason) throw new AdminError('bad_request', `Cannot enable ${row.name}: ${reason}`);
+    }
+    if (row.kind === 'script') {
+      const current = this.store.provider(id);
+      if (
+        !current ||
+        current.definition !== row.definition ||
+        current.version !== row.version ||
+        current.settings !== row.settings
+      )
+        throw new AdminError('bad_request', 'Provider changed. Reload settings.');
+      if (settings) {
+        this.store.db.query('DELETE FROM query_cache WHERE provider_id=?').run(id);
+        this.store.db.query('DELETE FROM search_memory WHERE provider_id=?').run(id);
+      }
     }
     if (patch.enabled !== undefined) this.store.setEnabled(id, patch.enabled);
     if (patch.priority !== undefined) this.store.setPriorities([[id, patch.priority]]);
@@ -215,7 +244,11 @@ export class ProviderAdmin {
     this.changed();
     return this.list();
   }
-  async test(id: string, signal: AbortSignal): Promise<{ success: boolean; message: string }> {
+  async test(
+    id: string,
+    signal: AbortSignal,
+    isProtected?: (signal: AbortSignal) => Promise<boolean>
+  ): Promise<{ success: boolean; message: string }> {
     const row = this.store.provider(id);
     if (!row) throw new AdminError('not_found', `Unknown provider ${id}`);
     const problem = await this.prepare(row, signal);
@@ -227,11 +260,20 @@ export class ProviderAdmin {
         message: this.registry.unsupportedReason(row) ?? 'This provider type is not supported yet',
       };
     try {
-      return await instance.test({ signal, http: this.http });
+      const http =
+        row.kind === 'script'
+          ? providerHttp(this.http, this.store, instance, signal, 'interactive')
+          : this.http;
+      return await instance.test({ signal, http, ...(isProtected ? { isProtected } : {}) });
     } catch (error) {
       return {
         success: false,
-        message: error instanceof Error ? error.message.slice(0, 300) : 'Test failed',
+        message:
+          error instanceof BudgetExceeded
+            ? 'Daily request budget reached'
+            : error instanceof Error
+              ? error.message.slice(0, 300)
+              : 'Test failed',
       };
     }
   }

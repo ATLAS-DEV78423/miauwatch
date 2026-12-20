@@ -118,6 +118,7 @@ const audioSource = (id: number, overrides: Partial<AudioSourceDto>): AudioSourc
   sourceType: 'WEB' as AudioSourceDto['sourceType'],
   videoCodec: 'X264' as AudioSourceDto['videoCodec'],
   size: 2.4 * 1024 ** 3,
+  transport: 'torrent',
   broadcasters: 20,
   watchers: 6,
   releaseLanguages: [],
@@ -136,6 +137,8 @@ const knownSources = [
     releaseLanguages: ['lt'],
   }),
   audioSource(4, { releaseLanguages: ['it'] }),
+  // A direct link: no swarm, so a Direct badge in place of its peers
+  audioSource(5, { transport: 'http', broadcasters: 0, watchers: 0, releaseLanguages: ['it'] }),
 ];
 
 /** The audio panel: the file's tracks, and sources in other languages to search and play. */

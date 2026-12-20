@@ -1,4 +1,5 @@
-import type { TitleLanguages } from '@features/profiles/lib/language-preferences';
+import { type TitleLanguages, titleLanguages } from '@features/profiles/lib/language-preferences';
+import type { LanguagePreferences } from '@miauwatch/backend';
 import { mediaLanguage, ORIGINAL_LANGUAGE } from '@shared/i18n';
 
 /** An audio track as the delivery lists it. */
@@ -86,6 +87,19 @@ export function preferredAudioLanguage(
 ): string | undefined {
   if (preferences.audio === ORIGINAL_LANGUAGE) return mediaLanguage(originalLanguage);
   return mediaLanguage(preferences.audio);
+}
+
+/**
+ * The audio language to ask for when it isn't known yet whether the title is anime (a row on the
+ * home page carries neither that nor its original language): one only where every kind of title
+ * would get the same, so an anime doesn't start in the language meant for everything else.
+ */
+export function preferredAudioLanguageOfUnknownTitle(
+  preferences: LanguagePreferences
+): string | undefined {
+  const plain = preferredAudioLanguage(titleLanguages(preferences, false), null);
+  const anime = preferredAudioLanguage(titleLanguages(preferences, true), null);
+  return plain === anime ? plain : undefined;
 }
 
 /**

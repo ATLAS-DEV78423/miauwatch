@@ -19,6 +19,8 @@ export const audio = {
   'audio.cannotPlayHere': "Can't play on this device",
   'audio.inPlace': 'Switches instantly, without reloading',
   'audio.inPlaceBadge': 'Instant',
+  'audio.direct': 'Direct link: streamed from a server, not from peers',
+  'audio.directBadge': 'Direct',
   'audio.back': 'Back',
   'audio.count': '({count})',
   'audio.trackCount': {

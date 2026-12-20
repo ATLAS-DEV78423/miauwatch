@@ -2,10 +2,8 @@ import { Quality, VideoCodec } from '@miauwatch/source-metadata-extractor';
 
 import type { ContentSource, SourceQuality } from '@entities/content-source.entity';
 
-export type StreamingScoreInput = Pick<
-  ContentSource,
-  'broadcasters' | 'quality' | 'sourceUploadedAt' | 'videoCodec' | 'watchers'
->;
+export type StreamingScoreInput = Partial<Pick<ContentSource, 'transport'>> &
+  Pick<ContentSource, 'broadcasters' | 'quality' | 'sourceUploadedAt' | 'videoCodec' | 'watchers'>;
 
 /** Quality points, capped at 3000: 2K and above score the same, so seeds decide between them. */
 const QUALITY_SCORES: Record<SourceQuality, number> = {
@@ -43,24 +41,37 @@ const YEAR_MS = 365 * 24 * 60 * 60 * 1000;
 const UNSEEDED_DIVISOR = 100;
 
 /**
+ * A direct link's availability and activity points: it has no swarm to count, and is served
+ * whole by its host. As much as a torrent with 50 seeders (and a little activity): below a
+ * well-seeded release of the same quality, above a weak swarm.
+ */
+const DIRECT_LINK_AVAILABILITY = 2000;
+const DIRECT_LINK_ACTIVITY = 500;
+
+/**
  * How well a source can be streamed, 0-10,000: availability (4000) + quality (3000) +
  * codec (2000) + activity (1000), scaled down for older uploads. Sources are ranked by it
- * wherever several copies of the same media compete. A source with no seeders scores at most
- * 60, below any seeded one: leechers alone (watchers) can't serve the file.
+ * wherever several copies of the same media compete. A torrent with no seeders scores at most
+ * 60, below any seeded one: leechers alone (watchers) can't serve the file. A direct link counts
+ * as fairly available (`DIRECT_LINK_AVAILABILITY`).
  */
 export function calculateStreamingScore(source: StreamingScoreInput, now = Date.now()): number {
   const broadcasters = source.broadcasters ?? 0;
   const watchers = source.watchers ?? 0;
+  const direct = source.transport === 'http';
 
   let availabilityScore = 0;
-  if (broadcasters > 0) {
+  if (direct) availabilityScore = DIRECT_LINK_AVAILABILITY;
+  else if (broadcasters > 0) {
     availabilityScore = watchers
       ? Math.min(4000, (broadcasters * 30 + (broadcasters / watchers) * 100) * 1.33)
       : Math.min(4000, broadcasters * 40);
   }
   const qualityScore = source.quality ? QUALITY_SCORES[source.quality] : 1000;
   const codecScore = source.videoCodec ? CODEC_SCORES[source.videoCodec] : 1000;
-  const activityScore = Math.min(1000, (broadcasters + watchers) * 10);
+  const activityScore = direct
+    ? DIRECT_LINK_ACTIVITY
+    : Math.min(1000, (broadcasters + watchers) * 10);
 
   let agePenalty = 0.9; // Unknown upload date
   if (source.sourceUploadedAt) {
@@ -69,7 +80,7 @@ export function calculateStreamingScore(source: StreamingScoreInput, now = Date.
   }
 
   const score = (availabilityScore + qualityScore + codecScore + activityScore) * agePenalty;
-  return Math.round(broadcasters > 0 ? score : score / UNSEEDED_DIVISOR);
+  return Math.round(direct || broadcasters > 0 ? score : score / UNSEEDED_DIVISOR);
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -94,14 +105,17 @@ export function provenPlayBoost(lastPlayedOn: string | null | undefined, now = D
   return Math.round(PROVEN_PLAY_BOOST * 0.5 ** (ageDays / PROVEN_PLAY_HALF_LIFE_DAYS));
 }
 
-type RankedSource = Pick<ContentSource, 'broadcasters' | 'lastPlayedOn' | 'streamingScore'>;
+type RankedSource = Partial<Pick<ContentSource, 'transport'>> &
+  Pick<ContentSource, 'broadcasters' | 'lastPlayedOn' | 'streamingScore'>;
 
 /**
  * The score sources are ranked by for playback: the streaming score plus a proven-play boost. An
- * unseeded source gets no boost, so it stays below every seeded one however well it once played.
+ * unseeded torrent gets no boost, so it stays below every seeded one however well it once played;
+ * a direct link, which has no seeders to count, does.
  */
 export function playbackRank(source: RankedSource, now = Date.now()): number {
-  const boost = (source.broadcasters ?? 0) > 0 ? provenPlayBoost(source.lastPlayedOn, now) : 0;
+  const available = source.transport === 'http' || (source.broadcasters ?? 0) > 0;
+  const boost = available ? provenPlayBoost(source.lastPlayedOn, now) : 0;
   return (source.streamingScore || 0) + boost;
 }
 

@@ -11,6 +11,7 @@ import type { SourcesConfigService } from '../config/config.service';
 import { BudgetExceeded, ProviderCoolingDown, type Store } from '../db/store';
 import { HttpClient, RateLimitError } from '../http/http-client';
 import { mergeCandidate, toCandidate } from '../normalize/candidate';
+import { providerHttp } from '../providers/budget';
 import type { Registry } from '../providers/registry';
 import type { Provider, ProviderQuery, RawResult } from '../providers/types';
 import { SingleFlight } from '../util/single-flight';
@@ -46,19 +47,7 @@ export class Planner {
       `${provider.id}:renew:${key}`,
       signal,
       async sharedSignal => {
-        const beforeRequest = () => {
-          sharedSignal.throwIfAborted();
-          this.store.reserve(provider.id, provider.rate.dailyBudget, 'interactive');
-        };
-        const scoped = Object.create(this.http) as HttpClient;
-        scoped.request = (url, options = {}) =>
-          this.http.request(url, {
-            ...options,
-            ...provider.rate,
-            signal: sharedSignal,
-            beforeRequest,
-            maxRateWaitMs: 1000,
-          });
+        const scoped = providerHttp(this.http, this.store, provider, sharedSignal, 'interactive');
         const page = await provider.search(query, { signal: sharedSignal, http: scoped });
         // The provider answered: its failures are cleared, as after a search.
         this.store.success(provider.id);
@@ -195,19 +184,13 @@ export class Planner {
                 `${provider.id}:${request.purpose}:${key}`,
                 signal,
                 async sharedSignal => {
-                  const beforeRequest = () => {
-                    sharedSignal.throwIfAborted();
-                    this.store.reserve(provider.id, provider.rate.dailyBudget, request.purpose);
-                  };
-                  const scoped = Object.create(this.http) as HttpClient;
-                  scoped.request = (url, options = {}) =>
-                    this.http.request(url, {
-                      ...options,
-                      ...provider.rate,
-                      signal: sharedSignal,
-                      beforeRequest,
-                      maxRateWaitMs: request.purpose === 'interactive' ? 1000 : 0,
-                    });
+                  const scoped = providerHttp(
+                    this.http,
+                    this.store,
+                    provider,
+                    sharedSignal,
+                    request.purpose
+                  );
                   const result = await provider.search(query, {
                     signal: sharedSignal,
                     http: scoped,

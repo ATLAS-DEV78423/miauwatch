@@ -111,11 +111,15 @@ export interface PlaybackDeliveryUpdate {
   userId: string;
   sessionId?: string;
   playbackId: string;
-  /** `audio-found`: another source has audio in the viewer's language, which this one lacks. */
+  /**
+   * `audio-found`: another source has audio in the viewer's language, which this one lacks.
+   * `recreate` with `sourceFailed`: the session's source stopped delivering data, so a new session
+   * should not ask for it again, even when the viewer chose it.
+   */
   update:
     | { type: 'audio-found'; sourceId: number; language: string }
     | { type: 'delivery'; delivery: PlaybackDelivery; streamUrl: string }
-    | { type: 'recreate'; reason: string }
+    | { type: 'recreate'; reason: string; sourceFailed?: boolean }
     | { type: 'unprobed' };
 }
 
@@ -337,7 +341,7 @@ export interface PlaybackSessionServiceOptions {
   warmup?: SourceWarmupController;
   storage?: Pick<MediaLoadClientService, 'getStorageState'>;
   audioPlaybackService?: AudioPlaybackService;
-  sourceHealth?: Pick<SourceHealthService, 'markFailed' | 'onFailed'>;
+  sourceHealth?: Pick<SourceHealthService, 'hasFailed' | 'markFailed' | 'onFailed'>;
   downloads?: Pick<
     MediaLoadClientService,
     'getPlaybackHealth' | 'getWarmupTargetBytes' | 'releaseClaims' | 'warmSource'
@@ -420,7 +424,10 @@ export class PlaybackSessionService {
   private readonly warmup?: SourceWarmupController;
   private readonly storage?: Pick<MediaLoadClientService, 'getStorageState'>;
   private readonly audioPlaybackService?: AudioPlaybackService;
-  private readonly sourceHealth?: Pick<SourceHealthService, 'markFailed' | 'onFailed'>;
+  private readonly sourceHealth?: Pick<
+    SourceHealthService,
+    'hasFailed' | 'markFailed' | 'onFailed'
+  >;
   private readonly downloads?: Pick<
     MediaLoadClientService,
     'getPlaybackHealth' | 'getWarmupTargetBytes' | 'releaseClaims' | 'warmSource'
@@ -1452,7 +1459,13 @@ export class PlaybackSessionService {
         },
       });
     if (verdict === 'weak' && !live.hedge) this.startHedge(playbackId, live, health.readFraction);
-    else if (verdict === 'failed') this.sourceHealth?.markFailed(live.sourceId);
+    else if (verdict === 'failed' && this.sourceHealth) {
+      // A failure is announced once while remembered: a session started on the source again (the
+      // viewer chose it) would starve on, so it is moved here instead.
+      const announced = this.sourceHealth.hasFailed(live.sourceId);
+      this.sourceHealth.markFailed(live.sourceId);
+      if (announced) this.failOver(live.sourceId);
+    }
   }
 
   /**
@@ -1612,7 +1625,11 @@ export class PlaybackSessionService {
           userId: live.userId,
           sessionId: live.sessionId,
           playbackId,
-          update: { type: 'recreate', reason: 'The source stopped delivering data.' },
+          update: {
+            type: 'recreate',
+            reason: 'The source stopped delivering data.',
+            sourceFailed: true,
+          },
         });
       }
     }

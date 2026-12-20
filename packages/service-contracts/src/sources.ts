@@ -55,7 +55,8 @@ export interface HttpLink {
   expiresAt?: string;
   /**
    * What `url` names: one file (the default), or an HLS playlist (master or media) whose
-   * MPEG-TS segments are stored, concatenated, as one `.ts` file.
+   * MPEG-TS segments are stored, concatenated, as one `.ts` file (audio renditions served apart
+   * are interleaved into it as extra audio tracks).
    */
   format?: 'file' | 'hls';
   /**
@@ -159,7 +160,7 @@ export interface SourceCandidate {
    * the same release found by several is merged into one candidate.
    */
   providers?: string[];
-  providerKind: 'cardigann' | 'torznab' | 'stremio' | 'http';
+  providerKind: 'cardigann' | 'torznab' | 'stremio' | 'http' | 'script';
   matchedBy: MatchedBy;
   accuracy: Accuracy;
   quality: Quality | null;
@@ -371,7 +372,7 @@ export interface ProviderSearchHour {
 
 export const sources = contract('sources', '1.10', {
   search: stream<SourceSearchRequest, SourceSearchItem, 'vpn_required'>(),
-  /** Bytes of the .torrent (base64), or null. Tries fileRef → itorrents → torrage. */
+  /** Bytes of the .torrent (base64), or null. Tries fileRef → torrage. */
   torrentFile: call<{ hash: string; fileRef?: string }, string | null, 'vpn_required'>(),
   providers: call<void, ProviderView[]>({ since: 1 }),
   updateProvider: call<

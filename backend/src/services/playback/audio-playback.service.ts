@@ -49,6 +49,8 @@ export interface PlaybackDelivery {
   mimeType: string;
   audioTracks?: PlaybackAudioTrack[];
   defaultAudioTrackIndex?: number;
+  /** The source is MPEG-TS: it has no index, so a conversion starts a little early. */
+  mpegTs?: boolean;
 }
 
 export interface AudioPlaybackPreferences {
@@ -586,7 +588,20 @@ export function deliveryFromProbe(
     durationSeconds,
     ...skipFields,
     mimeType: audio?.mimeType ?? `video/mp4; codecs="${videoCodec}, mp4a.40.2"`,
+    ...(isMpegTs(probe.format?.format_name) ? { mpegTs: true } : {}),
   };
+}
+
+/**
+ * How far before the requested time a conversion of an MPEG-TS source starts. Without an index,
+ * FFmpeg finds the time by bisecting the file and starts at the next keyframe, which can be after
+ * it; the player needs the first frame at the time or before.
+ */
+export const MPEG_TS_SEEK_LEAD_SECONDS = 8;
+
+/** Where FFmpeg is asked to start, for a playback that starts at `startSeconds`. */
+export function conversionSeekSeconds(startSeconds: number, mpegTs = false): number {
+  return mpegTs ? Math.max(0, startSeconds - MPEG_TS_SEEK_LEAD_SECONDS) : startSeconds;
 }
 
 export function audioConversionArgs(
@@ -598,7 +613,9 @@ export function audioConversionArgs(
   conversion: Pick<VideoConversionPlan, 'frameRate' | 'maxHeight' | 'threads'> = {
     maxHeight: 1080,
     threads: 1,
-  }
+  },
+  /** The copied track's codec, when `copyAudio`. */
+  audioCodec?: string | null
 ): string[] {
   const maxWidth = conversion.maxHeight === 1080 ? 1920 : 1280;
   return [
@@ -650,6 +667,9 @@ export function audioConversionArgs(
           ['copy', '-bsf:v', 'h264_redundant_pps']),
     '-c:a',
     ...(copyAudio ? ['copy'] : ['aac', '-ac', '2', '-b:a', '192k']),
+    // MPEG-TS carries AAC in ADTS frames, which a fragmented MP4 refuses: FFmpeg only converts
+    // them on its own for a plain MP4. AAC that is already raw (Matroska, MP4) passes unchanged.
+    ...(copyAudio && audioCodec === 'aac' ? ['-bsf:a', 'aac_adtstoasc'] : []),
     '-threads',
     String(videoMode === 'transcode' ? conversion.threads : 1),
     '-avoid_negative_ts',
@@ -1135,11 +1155,12 @@ export class AudioPlaybackService {
         'ffmpeg',
         audioConversionArgs(
           input.url,
-          startSeconds,
+          conversionSeekSeconds(startSeconds, delivery.mpegTs),
           selectedAudioTrack,
           copyAudio,
           delivery.transcodeVideo ? 'transcode' : delivery.videoCodec === 'hevc' ? 'hevc' : 'copy',
-          conversion
+          conversion,
+          delivery.audioTracks?.find(track => track.index === selectedAudioTrack)?.codec
         ),
         {
           stdio: ['ignore', 'pipe', 'pipe'],

@@ -199,6 +199,74 @@ export function parseManifest(body: unknown): StremioManifest {
 const FACTS = /👤|💾|⚙️|🔗|🌐|📹|🔊|🔍|🔎|⬇️|⬆️|🧲/u;
 const LEADING_SYMBOLS = /^[^\p{L}\p{N}[(]+/u;
 
+/**
+ * The release-name word for the language each country's flag stands for: addons mark a stream's
+ * audio with flags (`🗣️ 🇮🇹`, `🇬🇧 / 🇮🇹`), which the language estimate reads only as words.
+ */
+const FLAG_LANGUAGES: Record<string, string> = {
+  GB: 'ENG',
+  US: 'ENG',
+  IT: 'ITA',
+  FR: 'FRENCH',
+  DE: 'GERMAN',
+  AT: 'GERMAN',
+  ES: 'SPANISH',
+  MX: 'LATINO',
+  AR: 'LATINO',
+  PT: 'PORTUGUESE',
+  BR: 'PORTUGUESE',
+  JP: 'JAPANESE',
+  KR: 'KOREAN',
+  CN: 'CHINESE',
+  TW: 'CHINESE',
+  RU: 'RUSSIAN',
+  UA: 'UKRAINIAN',
+  PL: 'POLISH',
+  NL: 'DUTCH',
+  SE: 'SWEDISH',
+  DK: 'DANISH',
+  NO: 'NORWEGIAN',
+  FI: 'FINNISH',
+  CZ: 'CZECH',
+  SK: 'SLOVAK',
+  HU: 'HUNGARIAN',
+  RO: 'ROMANIAN',
+  TR: 'TURKISH',
+  GR: 'GREEK',
+  IL: 'HEBREW',
+  SA: 'ARABIC',
+  TH: 'THAI',
+  VN: 'VIETNAMESE',
+  IN: 'HINDI',
+  LT: 'LITHUANIAN',
+};
+const FLAG = /([\u{1F1E6}-\u{1F1FF}])([\u{1F1E6}-\u{1F1FF}])/gu;
+// A subtitle label ("Subs:", "Subtitles", "Sub ITA", "Sottotitoli"), not a title that merely
+// contains the letters ("The Substance").
+const SUBTITLES_LINE = /\b(?:subs?|subtitles?|subbed|sottotitoli|vostfr)\b/i;
+
+/** The languages a stream's flags name, as release-name words; a subtitle line's flags aren't. */
+export function flaggedLanguages(text: string): string[] {
+  const words: string[] = [];
+  for (const line of text.split('\n')) {
+    if (SUBTITLES_LINE.test(line)) continue;
+    for (const [, first, second] of line.matchAll(FLAG)) {
+      const country = [first!, second!]
+        .map(letter => String.fromCharCode(letter.codePointAt(0)! - 0x1f1e6 + 65))
+        .join('');
+      const word = FLAG_LANGUAGES[country];
+      if (word && !words.includes(word)) words.push(word);
+    }
+  }
+  return words;
+}
+
+/** The release name with the languages its stream's flags name and it doesn't. */
+function withLanguages(title: string, words: string[]): string {
+  const missing = words.filter(word => !new RegExp(`\\b${word}\\b`, 'i').test(title));
+  return missing.length ? `${title} ${missing.join(' ')}` : title;
+}
+
 /** The release a stream comes from: its first line of plain text, else its file name. */
 function releaseName(text: string, filename?: string, name?: string): string {
   for (const line of text.split('\n')) {
@@ -232,15 +300,19 @@ export function streamToResult(
   const hash = normalizeHash(stream.infoHash ?? '');
   const text = stream.description ?? stream.title ?? '';
   const filename = stream.behaviorHints?.filename;
-  const title = releaseName(text, filename, stream.name);
-  if (!title) return null;
+  const named = releaseName(text, filename, stream.name);
+  if (!named) return null;
+  const title = withLanguages(named, flaggedLanguages(`${stream.name ?? ''}\n${text}`));
   const seeders = /👤\s*(\d+)/u.exec(text)?.[1];
   const size = /💾\s*([\d.,]+\s*[KMGTP]i?B)/iu.exec(text)?.[1];
-  if (!hash) return stream.url ? urlStreamToResult(stream, title, imdbid, kind, asked) : null;
+  if (!hash)
+    return stream.url ? urlStreamToResult(stream, title, named, imdbid, kind, asked) : null;
   const trackers = (stream.sources ?? [])
     .filter(source => source.startsWith('tracker:'))
     .map(source => source.slice('tracker:'.length));
-  const files = filename && filename !== title ? [filename] : undefined;
+  // Against the name before the flags' languages were added: a stream named by its own file is no
+  // pack because its title gained "ITA".
+  const files = filename && filename !== named ? [filename] : undefined;
   const params = new URLSearchParams();
   for (const tracker of trackers) params.append('tr', tracker);
   return {
@@ -335,6 +407,8 @@ function mergeSubtitles(standard: unknown, extension: unknown): unknown[] {
 function urlStreamToResult(
   stream: z.infer<typeof streamSchema>,
   title: string,
+  /** The release name without the flags' languages: the file is named, and so keyed, by it. */
+  named: string,
   imdbid: string,
   kind: 'movie' | 'tv',
   asked?: StreamEpisode
@@ -359,7 +433,7 @@ function urlStreamToResult(
   // A playlist's own name (`index.m3u8`) says nothing: an HLS file is named for its release.
   // The URL's last segment only when it names a file: `/resolve/<token>` or `/stream` don't.
   const segment = link.format === 'hls' ? '' : lastSegment(link.url);
-  const name = hints.filename?.trim() || (/\.[a-z0-9]{2,4}$/i.test(segment) ? segment : title);
+  const name = hints.filename?.trim() || (/\.[a-z0-9]{2,4}$/i.test(segment) ? segment : named);
   const files = [httpFilename(name, link)];
   return {
     title,

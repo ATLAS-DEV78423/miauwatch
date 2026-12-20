@@ -3,7 +3,7 @@ import type { Database } from 'bun:sqlite';
 import type { ProviderPage } from '../providers/types';
 export interface ProviderRow {
   id: string;
-  kind: 'cardigann' | 'torznab' | 'stremio' | 'http';
+  kind: 'cardigann' | 'torznab' | 'stremio' | 'http' | 'script';
   repository_id: string | null;
   name: string;
   version: string | null;

@@ -20,6 +20,7 @@ const source = (id: number, overrides: Partial<AudioSourceDto> = {}): AudioSourc
   sourceType: 'WEB' as AudioSourceDto['sourceType'],
   videoCodec: 'X264' as AudioSourceDto['videoCodec'],
   size: 2 * 1024 ** 3,
+  transport: 'torrent',
   broadcasters: 10,
   watchers: 3,
   releaseLanguages: [],
@@ -167,6 +168,23 @@ describe('AudioMenu', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Back' }));
     fireEvent.click(screen.getByRole('radio', { name: 'Italian' }));
     expect(onPlaySource).toHaveBeenCalledWith(7, 'it');
+  });
+
+  it('marks a direct link instead of showing peers it does not have', () => {
+    renderMenu({
+      tracks: [track(0, 'eng')],
+      sources: [
+        source(8, { transport: 'http', broadcasters: 0, watchers: 0, releaseLanguages: ['it'] }),
+      ],
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Italian tracks and sources' }));
+    const row = within(screen.getByRole('region', { name: 'Other sources' })).getByRole('button', {
+      name: '1080p · WEB',
+    });
+    expect(row).toHaveAccessibleDescription(
+      expect.stringContaining('Direct link: streamed from a server, not from peers')
+    );
+    expect(row).not.toHaveAccessibleDescription(expect.stringContaining('seeders'));
   });
 
   it('switches a source again for another of its languages, not for the same one', () => {

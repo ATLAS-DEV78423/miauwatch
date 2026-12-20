@@ -92,6 +92,23 @@ describe('AudioSourcesService', () => {
     );
   });
 
+  it('says how each source is fetched: torrent, or a direct http link', async () => {
+    const { service, sources } = setup();
+    sources.getSourcesForMovie.mockResolvedValue([
+      source(1, { transport: 'http', broadcasters: 0, watchers: 0 }),
+      source(2, { transport: 'torrent' }),
+      source(3),
+    ]);
+
+    const { sources: listed } = await service.list({ kind: 'movie', mediaId: 10 });
+
+    expect(Object.fromEntries(listed.map(item => [item.id, item.transport]))).toEqual({
+      1: 'http',
+      2: 'torrent',
+      3: 'torrent',
+    });
+  });
+
   it("gives a release's estimated audio languages over its name's tags", async () => {
     const { service, sources, probes } = setup();
     // A Dual-Audio anime release: tagged MULTI, which names no language

@@ -266,7 +266,17 @@ describe('useAudioDelivery', () => {
     const { rerender, options } = renderAudio(sessionWith({}), video);
     rerender({ ...options, deliveryUpdate: { type: 'recreate' } as never });
     expect(options.restartSession).toHaveBeenCalledTimes(1);
-    expect(options.restartSession).toHaveBeenCalledWith(false);
+    expect(options.restartSession).toHaveBeenCalledWith(false, { sourceFailed: false });
+  });
+
+  it('says when the source stopped delivering, so the new session avoids it', () => {
+    const video = { currentTime: 0, paused: false } as PlayerMedia;
+    const { rerender, options } = renderAudio(sessionWith({}), video);
+    rerender({
+      ...options,
+      deliveryUpdate: { type: 'recreate', reason: 'stopped', sourceFailed: true } as never,
+    });
+    expect(options.restartSession).toHaveBeenCalledWith(false, { sourceFailed: true });
   });
 
   it('keeps the converted picture on a TV while the new session takes over', () => {
@@ -278,7 +288,7 @@ describe('useAudioDelivery', () => {
     expect(startAudioPlayback).toHaveBeenCalledTimes(1);
 
     rerender({ ...options, deliveryUpdate: { type: 'recreate' } as never });
-    expect(options.restartSession).toHaveBeenCalledWith(true);
+    expect(options.restartSession).toHaveBeenCalledWith(true, { sourceFailed: false });
 
     // The new session plays the TV version in AVPlay: converted audio stops, its frame stays.
     rerender({ ...options, session: sessionWith({ mode: 'remux' }), pictureHeld: true });

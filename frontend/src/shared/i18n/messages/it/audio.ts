@@ -19,6 +19,8 @@ export const audio: Translation<typeof english> = {
   'audio.cannotPlayHere': 'Non riproducibile su questo dispositivo',
   'audio.inPlace': 'Cambio immediato, senza ricaricare',
   'audio.inPlaceBadge': 'Immediato',
+  'audio.direct': 'Link diretto: trasmesso da un server, non da altri utenti',
+  'audio.directBadge': 'Diretto',
   'audio.back': 'Indietro',
   'audio.count': '({count})',
   'audio.trackCount': {
