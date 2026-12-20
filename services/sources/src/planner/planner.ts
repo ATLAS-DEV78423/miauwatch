@@ -1,19 +1,28 @@
-import type {
-  SourceCandidate,
-  SourceSearchItem,
-  SourceSearchRequest,
+import {
+  type ProviderSearchTiming,
+  redactSourceIdentifiers,
+  type SourceCandidate,
+  type SourceSearchItem,
+  type SourceSearchRequest,
 } from '@miauwatch/service-contracts';
 
 import type { AnimeResolver } from '../anime/resolver';
 import type { SourcesConfigService } from '../config/config.service';
-import { BudgetExceeded, type Store } from '../db/store';
+import { BudgetExceeded, ProviderCoolingDown, type Store } from '../db/store';
 import { HttpClient, RateLimitError } from '../http/http-client';
 import { mergeCandidate, toCandidate } from '../normalize/candidate';
+import { providerHttp } from '../providers/budget';
 import type { Registry } from '../providers/registry';
-import type { Provider } from '../providers/types';
+import type { Provider, ProviderQuery, RawResult } from '../providers/types';
 import { SingleFlight } from '../util/single-flight';
 import { builtForAnime, variantsFor } from './query-variants';
 import { isSufficient } from './sufficiency';
+/** A failure's message as a search summary reports it: no query strings (API keys), no hashes. */
+const failureMessage = (error: unknown) =>
+  redactSourceIdentifiers(error instanceof Error ? error.message : String(error))
+    .replace(/\?\S*/g, '?…')
+    .slice(0, 160);
+
 export class Planner {
   private flights = new SingleFlight();
   constructor(
@@ -24,6 +33,33 @@ export class Planner {
     private now = Date.now,
     private anime?: AnimeResolver
   ) {}
+  /**
+   * One provider asked again, live, for the query that found an http source: the cached answer
+   * holds the same expired links. Rate-limited and budgeted like an interactive search; the fresh
+   * answer replaces the cached one. Concurrent renewals of one query share a single ask. A
+   * provider in its failure cooldown is not asked, as a search would skip it.
+   */
+  async renew(provider: Provider, query: ProviderQuery, signal: AbortSignal): Promise<RawResult[]> {
+    const row = this.store.providers().find(r => r.id === provider.id);
+    if ((row?.cooldown_until ?? 0) > this.now()) throw new ProviderCoolingDown(provider.id);
+    const key = JSON.stringify(query);
+    const result = await this.flights.runCancelable(
+      `${provider.id}:renew:${key}`,
+      signal,
+      async sharedSignal => {
+        const scoped = providerHttp(this.http, this.store, provider, sharedSignal, 'interactive');
+        const page = await provider.search(query, { signal: sharedSignal, http: scoped });
+        // The provider answered: its failures are cleared, as after a search.
+        this.store.success(provider.id);
+        // The shortest search TTL: a renewed link is the kind that expires. An empty answer
+        // expires the cached page at once, so a search doesn't offer the file that's gone.
+        this.store.putCache(provider.id, key, page, page.results.length ? 1800_000 : 0);
+        return page;
+      }
+    );
+    return result.results;
+  }
+
   async *search(
     request: SourceSearchRequest,
     signal: AbortSignal
@@ -44,6 +80,8 @@ export class Planner {
       failed = new Set<string>(),
       skipped = new Set<string>();
     const retryTimes: number[] = [];
+    const startedAt = this.now();
+    const timings: Record<string, ProviderSearchTiming> = {};
     // A search in a language is remembered apart: it doesn't stand for the title's own search.
     // So is a search for one transport: searching torrents doesn't stand for having asked for
     // http, whose only capable provider may be the one the torrent search just asked.
@@ -90,10 +128,39 @@ export class Planner {
           memory.searched_at + ttl > this.now())
       ) {
         skipped.add(provider.id);
-        if ((row.cooldown_until ?? 0) > this.now()) retryTimes.push(row.cooldown_until!);
+        const cooling = (row.cooldown_until ?? 0) > this.now();
+        if (cooling) retryTimes.push(row.cooldown_until!);
+        timings[provider.id] = {
+          outcome: 'skipped',
+          reason: cooling
+            ? 'cooldown'
+            : provider.requiresFlareSolverr && !this.config.value('FLARESOLVERR_URL')
+              ? 'flaresolverr'
+              : 'searched_recently',
+        };
         return;
       }
       let count = 0;
+      const timing: ProviderSearchTiming = {
+        outcome: 'searched',
+        startMs: this.now() - startedAt,
+        queries: 0,
+        cached: 0,
+        releases: 0,
+      };
+      timings[provider.id] = timing;
+      const finish = (outcome: ProviderSearchTiming['outcome'], extra = {}) => {
+        Object.assign(timing, extra, {
+          outcome,
+          durationMs: this.now() - startedAt - timing.startMs!,
+          releases: count,
+        });
+        try {
+          this.store.recordSearch(provider.id, outcome);
+        } catch {
+          console.warn('Sources: could not record provider search history');
+        }
+      };
       try {
         for (const variant of variantsFor(provider, request, anime)) {
           for (
@@ -109,25 +176,21 @@ export class Planner {
             };
             const key = JSON.stringify(query);
             const cached = this.store.cache(provider.id, key);
+            timing.queries!++;
+            if (cached) timing.cached!++;
             const result =
               cached ??
               (await this.flights.runCancelable(
                 `${provider.id}:${request.purpose}:${key}`,
                 signal,
                 async sharedSignal => {
-                  const beforeRequest = () => {
-                    sharedSignal.throwIfAborted();
-                    this.store.reserve(provider.id, provider.rate.dailyBudget, request.purpose);
-                  };
-                  const scoped = Object.create(this.http) as HttpClient;
-                  scoped.request = (url, options = {}) =>
-                    this.http.request(url, {
-                      ...options,
-                      ...provider.rate,
-                      signal: sharedSignal,
-                      beforeRequest,
-                      maxRateWaitMs: request.purpose === 'interactive' ? 1000 : 0,
-                    });
+                  const scoped = providerHttp(
+                    this.http,
+                    this.store,
+                    provider,
+                    sharedSignal,
+                    request.purpose
+                  );
                   const result = await provider.search(query, {
                     signal: sharedSignal,
                     http: scoped,
@@ -164,11 +227,18 @@ export class Planner {
           if (sufficient()) break;
         }
         searched.add(provider.id);
+        finish('searched');
         this.store.remember(memoryKey, provider.id, count);
         this.store.success(provider.id);
       } catch (error) {
-        if (signal.aborted) return;
+        if (signal.aborted) {
+          finish('aborted');
+          return;
+        }
         if (error instanceof BudgetExceeded || error instanceof RateLimitError) {
+          finish('skipped', {
+            reason: error instanceof RateLimitError ? 'rate_limited' : 'budget',
+          });
           skipped.add(provider.id);
           retryTimes.push(
             error instanceof RateLimitError
@@ -176,6 +246,7 @@ export class Planner {
               : Date.parse(this.store.day()) + 86400_000
           );
         } else {
+          finish('failed', { reason: 'error', error: failureMessage(error) });
           failed.add(provider.id);
           this.store.failure(provider.id, error);
         }
@@ -328,6 +399,8 @@ export class Planner {
       if (retryTimes.length) retry = Math.min(retry, ...retryTimes);
       retryAfter = new Date(retry).toISOString();
     }
+    // Eligible providers never asked: the search had enough before their turn.
+    for (const provider of providers) timings[provider.id] ??= { outcome: 'not_needed' };
     yield {
       type: 'summary',
       providersSearched: [...searched],
@@ -336,6 +409,7 @@ export class Planner {
       complete,
       retryAfter,
       category: isAnime ? 'anime' : kind,
+      providers: timings,
     };
   }
 }

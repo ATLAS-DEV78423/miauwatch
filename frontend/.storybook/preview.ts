@@ -18,6 +18,7 @@ sb.mock(import('../src/features/progress/api/progress.api.ts'));
 sb.mock(import('../src/features/config/api/config.api.ts'));
 sb.mock(import('../src/features/sources/api/sources.api.ts'));
 sb.mock(import('../src/features/storage/api/storage.api.ts'));
+sb.mock(import('../src/features/diagnostics/api/diagnostics.api.ts'));
 
 const preview: Preview = {
   // Design system density is only the root font size (docs/plans/style-guide.md)

@@ -5,9 +5,14 @@ import { useTraktPrompt } from '@features/integrations/hooks/useTraktPrompt';
 import { TraktModal } from '@features/integrations/ui/TraktModal';
 import type { NotificationItem } from '@features/notifications/api/notifications.api';
 import { notificationPlayable } from '@features/notifications/lib/notification-copy';
+import { getAvplay } from '@features/player/lib/avplay-media';
 import { storedLanguageChoice } from '@features/player/lib/language-choice';
-import { preferredAudioLanguage } from '@features/player/lib/language-options';
+import {
+  preferredAudioLanguage,
+  preferredAudioLanguageOfUnknownTitle,
+} from '@features/player/lib/language-options';
 import { getPlayerTitle } from '@features/player/lib/playback-copy';
+import { playbackPreferences } from '@features/player/lib/playback-request';
 import { subtitleLanguageForMedia } from '@features/player/lib/subtitle-language';
 import { PlayerView } from '@features/player/ui/PlayerView';
 import { TvPrebuffer } from '@features/player/ui/TvPrebuffer';
@@ -78,7 +83,7 @@ import { useRestedRow } from './hooks/useRestedRow';
 import { useSessionChange } from './hooks/useSessionChange';
 import { useSmoothScroller } from './hooks/useSmoothScroller';
 import { CONTINUE_CATEGORY } from './home-feed';
-import { homeMountedRows, homeRowLoadState, WARM_ROWS } from './home-layout';
+import { homeMountedRows, homeRowLoadState, type RowLoadState, WARM_ROWS } from './home-layout';
 import { HOME_GL_LAYERS } from './homeGlLayers';
 import { homeLayout } from './homeLayout';
 import { HOME_NAV } from './homeNav';
@@ -122,6 +127,86 @@ const HomeRow = memo(function HomeRow({
 const HeroContext = createContext<ReactNode>(null);
 function BrowseHero() {
   return useContext(HeroContext);
+}
+
+/**
+ * What changes as focus moves between rows and the slide settles: which rows are mounted, the
+ * focused row and how each row loads. Read by the rows list and HomeBrowse only, so a move doesn't
+ * rebuild the browse layout (the focus scope, the GL surface, its layers and scroller).
+ */
+interface RowsWindow {
+  mountedRows: readonly number[];
+  activeCategory: number;
+  rowLoadState: RowLoadState;
+  initialRowSlug: string | undefined;
+}
+const RowsWindowContext = createContext<RowsWindow>({
+  mountedRows: [],
+  activeCategory: 0,
+  rowLoadState: { visible: new Set(), prefetch: new Set(), warm: new Set() },
+  initialRowSlug: undefined,
+});
+
+/** HomeBrowse with the focused row from the rows window (it focuses that row on arrival). */
+function RowsBrowse(props: Omit<ComponentProps<typeof HomeBrowse>, 'initialRowSlug'>) {
+  const { initialRowSlug } = useContext(RowsWindowContext);
+  return <HomeBrowse {...props} initialRowSlug={initialRowSlug} />;
+}
+
+interface RowCallbacks {
+  ref: (handle: CategoryRowHandle | null) => void;
+  onSelectionChange: (index: number) => void;
+}
+
+/** The mounted rows, from the rows window; unchanged rows stay as they are (HomeRow is memoized). */
+function HomeRows({
+  categories,
+  callbacksForRow,
+  continueMedia,
+  ...row
+}: Omit<
+  ComponentProps<typeof HomeRow>,
+  | 'top'
+  | 'rowRef'
+  | 'category'
+  | 'categoryIndex'
+  | 'onSelectionChange'
+  | 'loadIntent'
+  | 'visible'
+  | 'isCurrentRow'
+  | 'mediaOverride'
+> & {
+  categories: readonly ComponentProps<typeof HomeRow>['category'][];
+  callbacksForRow: (slug: string, index: number) => RowCallbacks;
+  continueMedia: ComponentProps<typeof HomeRow>['mediaOverride'];
+}) {
+  const { mountedRows, activeCategory, rowLoadState } = useContext(RowsWindowContext);
+  return mountedRows.map(index => {
+    const category = categories[index];
+    if (!category) return null;
+    const callbacks = callbacksForRow(category.slug, index);
+    return (
+      <HomeRow
+        key={category.slug}
+        {...row}
+        top={index * row.rowHeight}
+        rowRef={callbacks.ref}
+        category={category}
+        categoryIndex={index}
+        onSelectionChange={callbacks.onSelectionChange}
+        loadIntent={
+          rowLoadState.visible.has(index)
+            ? 'visible'
+            : rowLoadState.prefetch.has(index) || rowLoadState.warm.has(index)
+              ? 'prefetch'
+              : 'dormant'
+        }
+        visible={rowLoadState.visible.has(index)}
+        isCurrentRow={activeCategory === index}
+        mediaOverride={category.slug === CONTINUE_CATEGORY.slug ? continueMedia : undefined}
+      />
+    );
+  });
 }
 
 interface HomePageProps {
@@ -251,6 +336,31 @@ const HomeContent: FC<HomePageProps> = ({ route, interactive = true, onHydrated 
       : view === 'player' && playable?.kind === 'episode'
         ? playable
         : null;
+  const detailTarget: PlayableRef | null =
+    selectedMedia?._type === 'movie'
+      ? { kind: 'movie', mediaId: selectedMedia.mediaId }
+      : episodeFocus;
+  const audioLanguage =
+    (detailTarget
+      ? storedLanguageChoice(progressEntries, detailTarget).audioLanguage
+      : undefined) ??
+    (titleLanguage
+      ? preferredAudioLanguage(
+          titleLanguages(languagePreferencesOf(currentUser), titleLanguage.anime),
+          titleLanguage.originalLanguage
+        )
+      : preferredAudioLanguageOfUnknownTitle(languagePreferencesOf(currentUser)));
+  const preferences = useMemo(() => {
+    if (typeof document === 'undefined') return undefined;
+    const caps = playbackPreferences(builtForTizen && !!getAvplay(), audioLanguage);
+    return {
+      audioLanguage,
+      audioLanguages: caps.audioLanguages,
+      allowHevc: caps.allowHevc || caps.supportedMseVideoCodecs?.includes('hevc') === true,
+      supportedVideoCodecs: caps.supportedVideoCodecs,
+      maxBitrateKbps: caps.maxBitrateKbps,
+    };
+  }, [audioLanguage]);
   const publishInterestAfterScroll = useRealtimeInterest({
     episodeFocus,
     sessionId,
@@ -258,6 +368,7 @@ const HomeContent: FC<HomePageProps> = ({ route, interactive = true, onHydrated 
     rowCount: displayCategories.length,
     activeCategory,
     selectedMedia,
+    preferences,
     subtitleLanguage,
     view,
   });
@@ -277,6 +388,7 @@ const HomeContent: FC<HomePageProps> = ({ route, interactive = true, onHydrated 
     sessionId,
     selectedMedia,
     view,
+    preferences,
     subtitleLanguage,
   });
 
@@ -416,34 +528,9 @@ const HomeContent: FC<HomePageProps> = ({ route, interactive = true, onHydrated 
         { parent: { type: 'home' } }
       );
   });
-  const rowCallbacks = useRef(
-    new Map<
-      string,
-      {
-        ref: (handle: CategoryRowHandle | null) => void;
-        onSelectionChange: (index: number) => void;
-      }
-    >()
-  );
-  const hero = (
-    <PreparedMediaHero
-      media={selectedMedia}
-      preparationInputs={preparationInputs}
-      onReady={onHeroReady}
-    />
-  );
-  const { hasMoreRows, requestNextPage } = feed;
-  const contentRef = content.ref;
-  const browseInteractive = interactive && !trakt.open;
-  const browseLayout = useMemo(() => {
-    if (!browsing) return null;
-    const layout = homeLayout({ width: windowWidth, height: windowHeight }, geometry);
-    const mountedRows = withRowsAround(
-      homeMountedRows(loadAnchor, firstShownRow, displayCategories.length, warmUntil),
-      activeCategory,
-      displayCategories.length
-    );
-    const callbacksForRow = (slug: string, index: number) => {
+  const rowCallbacks = useRef(new Map<string, RowCallbacks>());
+  const callbacksForRow = useCallback(
+    (slug: string, index: number) => {
       const key = `${slug}:${index}`;
       let callbacks = rowCallbacks.current.get(key);
       if (!callbacks) {
@@ -458,7 +545,46 @@ const HomeContent: FC<HomePageProps> = ({ route, interactive = true, onHydrated 
         rowCallbacks.current.set(key, callbacks);
       }
       return callbacks;
-    };
+    },
+    [dispatch]
+  );
+  const hero = (
+    <PreparedMediaHero
+      media={selectedMedia}
+      preparationInputs={preparationInputs}
+      onReady={onHeroReady}
+    />
+  );
+  const initialRowSlug = displayCategories[activeCategory]?.slug;
+  const rowsWindow = useMemo<RowsWindow>(
+    () => ({
+      mountedRows: withRowsAround(
+        homeMountedRows(loadAnchor, firstShownRow, displayCategories.length, warmUntil),
+        activeCategory,
+        displayCategories.length
+      ),
+      activeCategory,
+      rowLoadState,
+      initialRowSlug,
+    }),
+    [
+      loadAnchor,
+      firstShownRow,
+      displayCategories.length,
+      warmUntil,
+      activeCategory,
+      rowLoadState,
+      initialRowSlug,
+    ]
+  );
+  const { hasMoreRows, requestNextPage } = feed;
+  const contentRef = content.ref;
+  const browseInteractive = interactive && !trakt.open;
+  // Rebuilt only when the page itself changes (size, the categories, their data): moves between
+  // rows reach the rows list and HomeBrowse through RowsWindowContext.
+  const browseLayout = useMemo(() => {
+    if (!browsing) return null;
+    const layout = homeLayout({ width: windowWidth, height: windowHeight }, geometry);
 
     const rowsContent = (
       <div
@@ -487,49 +613,28 @@ const HomeContent: FC<HomePageProps> = ({ route, interactive = true, onHydrated 
               ),
             }}
           >
-            {mountedRows.map(index => {
-              const category = displayCategories[index];
-              return (
-                <HomeRow
-                  key={category.slug}
-                  top={index * rowHeight}
-                  rowHeight={rowHeight}
-                  rowRef={callbacksForRow(category.slug, index).ref}
-                  category={category}
-                  categoryIndex={index}
-                  initialIndexOf={initialIndexOf}
-                  onSelectionChange={callbacksForRow(category.slug, index).onSelectionChange}
-                  loadIntent={
-                    rowLoadState.visible.has(index)
-                      ? 'visible'
-                      : rowLoadState.prefetch.has(index) || rowLoadState.warm.has(index)
-                        ? 'prefetch'
-                        : 'dormant'
-                  }
-                  visible={rowLoadState.visible.has(index)}
-                  geometry={geometry}
-                  isCurrentRow={activeCategory === index}
-                  onDataReady={onRowReady}
-                  onActive={onRowActive}
-                  onInterest={publishInterestAfterScroll}
-                  onMediaLoaded={onRowMediaLoaded}
-                  progress={progressEntries}
-                  mediaOverride={
-                    category.slug === CONTINUE_CATEGORY.slug ? continueMedia : undefined
-                  }
-                  onSelect={onRowSelect}
-                />
-              );
-            })}
+            <HomeRows
+              categories={displayCategories}
+              callbacksForRow={callbacksForRow}
+              rowHeight={rowHeight}
+              initialIndexOf={initialIndexOf}
+              geometry={geometry}
+              onDataReady={onRowReady}
+              onActive={onRowActive}
+              onInterest={publishInterestAfterScroll}
+              onMediaLoaded={onRowMediaLoaded}
+              progress={progressEntries}
+              continueMedia={continueMedia}
+              onSelect={onRowSelect}
+            />
           </div>
         </FocusGroup>
       </div>
     );
 
     return (
-      <HomeBrowse
+      <RowsBrowse
         interactive={browseInteractive}
-        initialRowSlug={displayCategories[activeCategory]?.slug}
         firstRowSlug={displayCategories[0]?.slug}
         onRowFocus={onRowFocus}
         onSearch={onSidebarSearch}
@@ -586,19 +691,15 @@ const HomeContent: FC<HomePageProps> = ({ route, interactive = true, onHydrated 
             {rowsContent}
           </>
         )}
-      </HomeBrowse>
+      </RowsBrowse>
     );
   }, [
     browsing,
     windowWidth,
     windowHeight,
     geometry,
-    loadAnchor,
-    firstShownRow,
     displayCategories,
-    warmUntil,
-    activeCategory,
-    dispatch,
+    callbacksForRow,
     contentRef,
     glRows,
     handleContentScroll,
@@ -606,7 +707,6 @@ const HomeContent: FC<HomePageProps> = ({ route, interactive = true, onHydrated 
     requestNextPage,
     rowHeight,
     initialIndexOf,
-    rowLoadState,
     onRowReady,
     onRowActive,
     publishInterestAfterScroll,
@@ -641,10 +741,6 @@ const HomeContent: FC<HomePageProps> = ({ route, interactive = true, onHydrated 
     );
   }
 
-  const detailTarget: PlayableRef | null =
-    view === 'details' && selectedMedia?._type === 'movie'
-      ? { kind: 'movie', mediaId: selectedMedia.mediaId }
-      : episodeFocus;
   return (
     <main ref={navigation.attachPage} className={styles.page} tabIndex={-1}>
       {builtForTizen &&
@@ -653,17 +749,7 @@ const HomeContent: FC<HomePageProps> = ({ route, interactive = true, onHydrated 
         sessionId &&
         titleLanguage &&
         detailTarget && (
-          <TvPrebuffer
-            session={sessionId}
-            playable={detailTarget}
-            audioLanguage={
-              storedLanguageChoice(progressEntries, detailTarget).audioLanguage ??
-              preferredAudioLanguage(
-                titleLanguages(languagePreferencesOf(currentUser), titleLanguage.anime),
-                titleLanguage.originalLanguage
-              )
-            }
-          />
+          <TvPrebuffer session={sessionId} playable={detailTarget} audioLanguage={audioLanguage} />
         )}
       <FocusPrefetch
         focused={selectedMedia}
@@ -674,7 +760,11 @@ const HomeContent: FC<HomePageProps> = ({ route, interactive = true, onHydrated 
       <div inert={trakt.open} className={styles.contents}>
         {view === 'browse' ? (
           <NavigationProvider>
-            <HeroContext.Provider value={hero}>{browseLayout}</HeroContext.Provider>
+            <HeroContext.Provider value={hero}>
+              <RowsWindowContext.Provider value={rowsWindow}>
+                {browseLayout}
+              </RowsWindowContext.Provider>
+            </HeroContext.Provider>
             {/* A Dialog: it contains Home's navigation while open and gives focus back after */}
             {interactive && trakt.open && sessionId && (
               <TraktModal

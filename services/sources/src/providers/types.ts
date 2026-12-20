@@ -85,7 +85,7 @@ export interface Provider {
   readonly targetLanguages?: readonly string[];
   readonly id: string;
   readonly name: string;
-  readonly kind: 'cardigann' | 'torznab' | 'stremio' | 'http';
+  readonly kind: 'cardigann' | 'torznab' | 'stremio' | 'http' | 'script';
   readonly caps: ProviderCaps;
   /** The transports this provider can serve; a transport search asks only those that can. */
   readonly transports: SourceTransport[];
@@ -105,5 +105,7 @@ export interface Provider {
   test(ctx: {
     signal: AbortSignal;
     http: HttpClient;
+    /** Whether the connection is protected, asked right before a script's live sample. */
+    isProtected?: (signal: AbortSignal) => Promise<boolean>;
   }): Promise<{ success: boolean; message: string }>;
 }

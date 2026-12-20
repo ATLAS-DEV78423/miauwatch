@@ -16,4 +16,6 @@ export interface UserDto {
   avatarVersion: number | null;
   languagePreferences: LanguagePreferences;
   watchOnce: boolean;
+  /** Show the playing source's live peers and speeds in the player; off unless turned on. */
+  showSourceStats: boolean;
 }

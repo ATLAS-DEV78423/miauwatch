@@ -166,15 +166,23 @@ export class MediaLoadRuntime {
     if (restartKeys.length)
       logger.warn('MediaLoad', `Restart the service to apply: ${restartKeys.join(', ')}`);
     const { downloads, storage } = this.running;
-    downloads.client.throttleDownload?.(Number(next.CONTENT_DOWNLOAD_LIMIT));
-    downloads.client.throttleUpload?.(Number(next.CONTENT_UPLOAD_LIMIT));
-    if (previous?.CONTENT_SEED_DURATION_SECONDS !== next.CONTENT_SEED_DURATION_SECONDS) {
-      await downloads.rescheduleSeedExpiry();
+    try {
+      if (previous?.HTTP_ALLOWED && !next.HTTP_ALLOWED) await downloads.stopHttpDownloads();
+      downloads.client.throttleDownload?.(Number(next.CONTENT_DOWNLOAD_LIMIT));
+      downloads.client.throttleUpload?.(Number(next.CONTENT_UPLOAD_LIMIT));
+      if (previous?.CONTENT_SEED_DURATION_SECONDS !== next.CONTENT_SEED_DURATION_SECONDS) {
+        await downloads.rescheduleSeedExpiry();
+      }
+      if (previous?.TORRENTS_ALLOWED !== next.TORRENTS_ALLOWED) {
+        await downloads.setTorrentAllowed(next.TORRENTS_ALLOWED);
+      }
+      await storage.reload();
+    } catch (error) {
+      // Not applied in full: put back the settings from before, so the host's retry compares
+      // against them and applies the changes again, instead of finding nothing changed.
+      if (this.settings === next) this.settings = previous;
+      throw error;
     }
-    if (previous?.TORRENTS_ALLOWED !== next.TORRENTS_ALLOWED) {
-      await downloads.setTorrentAllowed(next.TORRENTS_ALLOWED);
-    }
-    await storage.reload();
     return { restartKeys };
   }
 

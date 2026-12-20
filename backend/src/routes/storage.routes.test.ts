@@ -31,6 +31,16 @@ const setupTest = (
     torrentLoaded: true,
     seedEndsAt: null,
     remuxBytes: 20,
+    transfer: {
+      downloadSpeed: 2000,
+      uploadSpeed: 100,
+      peers: 3,
+      totalDownloaded: 10,
+      totalUploaded: 5,
+      httpDownloadSpeed: 500,
+      seeders: 1,
+      leechers: 2,
+    },
   };
   const mediaLoadClient = {
     getInventory: jest.fn().mockResolvedValue({
@@ -131,6 +141,13 @@ describe('storage routes', () => {
           torrentLoaded: true,
           activeStreams: 0,
           seedEndsAt: null,
+          transfer: {
+            downloadSpeed: 2000,
+            httpDownloadSpeed: 500,
+            uploadSpeed: 100,
+            seeders: 1,
+            leechers: 2,
+          },
         },
       ],
     });

@@ -1,7 +1,14 @@
 import { logger } from '@logger';
 
+import type { MediaIntentRef } from '@mytypes/playable.types';
 import { playableFromKey } from '@mytypes/playable.types';
 import type { CacheService } from '@services/cache/cache.service';
+import {
+  playableJourneyKey,
+  type SourceJourneyHandle,
+  type SourceJourneyRecorder,
+  withJourney,
+} from '@services/diagnostics/source-journey.recorder';
 import type { ListClientService } from '@services/list/list-client.service';
 import type { ListService } from '@services/media/list.service';
 import type { MediaService } from '@services/media/media.service';
@@ -20,6 +27,22 @@ import type { BackgroundJobService } from './background-job.service';
 import type { BackgroundJobWorker } from './background-job.worker';
 
 const AVAILABILITY_CHECK_PAGE_SIZE = 50;
+
+/** How a watchlist download ended, for its journey. */
+interface WatchlistOutcome {
+  status: 'failed' | 'ready' | 'skipped';
+  reason: string;
+  sourceId?: number;
+}
+
+/**
+ * A watchlist run is kept out of the database this long, so one ending as the title's last did
+ * (a scan every 15 minutes renewing a complete download) can be dropped instead of recorded.
+ */
+const WATCHLIST_HOLD_MS = 5 * 60_000;
+
+const episodeLabel = (show: string, season: number, episode: number) =>
+  `${show} S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}`;
 
 /**
  * Handler registration for the backend-owned queues. Catalog maintenance
@@ -43,6 +66,7 @@ export function registerBackgroundJobHandlers({
   securityCleanup,
   storageCleanup,
   worker,
+  journeys,
 }: {
   backgroundJobs: BackgroundJobService;
   cacheService: CacheService;
@@ -59,7 +83,45 @@ export function registerBackgroundJobHandlers({
   securityCleanup: () => Promise<void>;
   storageCleanup: Pick<StorageCleanupService, 'cleanup'>;
   worker: BackgroundJobWorker;
+  /** Records watchlist downloads as `watchlist` journeys, for a later Watch to link to. */
+  journeys?: Pick<SourceJourneyRecorder, 'begin'>;
 }): void {
+  /**
+   * Run a watchlist download as a journey of `ref`, ended the way the run says. A run that throws
+   * is retried by the queue: its journey ends failed (`discovery_pending` while sources are still
+   * being looked for).
+   */
+  const lastOutcome = new Map<string, string>();
+  const recordWatchlist = async (
+    ref: MediaIntentRef,
+    run: (journey: SourceJourneyHandle | undefined) => Promise<WatchlistOutcome>
+  ): Promise<void> => {
+    const journey = journeys?.begin('watchlist', ref, null, { holdMs: WATCHLIST_HOLD_MS });
+    const end = (outcome: WatchlistOutcome) => {
+      if (!journey) return;
+      const key = playableJourneyKey(ref);
+      const summary = `${outcome.status}|${outcome.reason}|${outcome.sourceId ?? ''}`;
+      // Only a change is news: the same outcome as the title's last run is dropped.
+      if (lastOutcome.get(key) === summary && journey.discard()) return;
+      lastOutcome.delete(key);
+      lastOutcome.set(key, summary);
+      if (lastOutcome.size > 5_000) lastOutcome.delete(lastOutcome.keys().next().value!);
+      journey.finish(outcome.status, outcome.reason, outcome.sourceId);
+    };
+    try {
+      end(await withJourney(journey, () => run(journey)));
+    } catch (error) {
+      end({
+        status: 'failed',
+        reason:
+          error instanceof Error && /discovery is still pending/.test(error.message)
+            ? 'discovery_pending'
+            : 'error',
+      });
+      throw error;
+    }
+  };
+
   worker.register('list.refresh.plan', {
     concurrency: 1,
     leaseMs: 2 * 60 * 1000,
@@ -253,45 +315,56 @@ export function registerBackgroundJobHandlers({
   worker.register('watchlist.movie.download', {
     concurrency: 1,
     leaseMs: 10 * 60 * 1000,
-    run: async ({ movieMediaId }) => {
-      if (!(await listService.hasAnyMovieWatchlistInterest(movieMediaId))) return;
-      const media = await mediaService.getMovieByMediaId(movieMediaId);
-      if (!media) return;
-      const sources = await sourceService.getSourcesForMovieWithOnDemandSearch(
-        {
-          id: media.local.id,
-          mediaId: media.local.mediaId,
-          releaseDate: media.local.releaseDate,
-          imdbId: media.local.imdbId,
-          title: media.local.title,
-          contentDirectoriesSearched: media.local.contentDirectoriesSearched,
-        },
-        3000
-      );
-      // Known fakes never become background downloads.
-      let source = sources
-        .filter(candidate => knowsFiles(candidate) && candidate.hasVideo !== false)
-        .sort(byPlaybackRank())[0];
-      if (!source && sources[0]) {
-        await sourceService.processSourceMetadata(sources[0].id);
-        source = (await sourceService.getSourcesForMovie(media.local.id))
+    run: ({ movieMediaId }) =>
+      recordWatchlist({ kind: 'movie', mediaId: movieMediaId }, async journey => {
+        if (!(await listService.hasAnyMovieWatchlistInterest(movieMediaId)))
+          return { status: 'skipped', reason: 'no_interest' };
+        const media = await mediaService.getMovieByMediaId(movieMediaId);
+        if (!media) return { status: 'skipped', reason: 'media_missing' };
+        journey?.label(media.local.title);
+        const sources = await sourceService.getSourcesForMovieWithOnDemandSearch(
+          {
+            id: media.local.id,
+            mediaId: media.local.mediaId,
+            releaseDate: media.local.releaseDate,
+            imdbId: media.local.imdbId,
+            title: media.local.title,
+            contentDirectoriesSearched: media.local.contentDirectoriesSearched,
+          },
+          3000
+        );
+        // Known fakes never become background downloads.
+        let source = sources
           .filter(candidate => knowsFiles(candidate) && candidate.hasVideo !== false)
           .sort(byPlaybackRank())[0];
-      }
-      if (!source) {
-        if (sourceService.isOnDemandSearchPending(media.local.id))
-          throw new Error('Watchlist source discovery is still pending');
-        return;
-      }
-      // Re-check after source discovery and after the settling delay. A removal
-      // during discovery must never turn into a new background download.
-      if (!(await listService.hasAnyMovieWatchlistInterest(movieMediaId))) return;
-      await mediaLoadClient.predownload(await playbackTargets.forMovie(media.local.id, source), {
-        kind: 'watchlist',
-        ownerKey: `watchlist:movie:${movieMediaId}`,
-        ttlMs: null,
-      });
-    },
+        if (!source && sources[0]) {
+          await sourceService.processSourceMetadata(sources[0].id);
+          source = (await sourceService.getSourcesForMovie(media.local.id))
+            .filter(candidate => knowsFiles(candidate) && candidate.hasVideo !== false)
+            .sort(byPlaybackRank())[0];
+        }
+        if (!source) {
+          if (sourceService.isOnDemandSearchPending(media.local.id))
+            throw new Error('Watchlist source discovery is still pending');
+          return { status: 'failed', reason: sources.length ? 'no_playable_source' : 'no_source' };
+        }
+        // Re-check after source discovery and after the settling delay. A removal
+        // during discovery must never turn into a new background download.
+        if (!(await listService.hasAnyMovieWatchlistInterest(movieMediaId)))
+          return { status: 'skipped', reason: 'no_interest' };
+        journey?.activated(source.id);
+        const started = await mediaLoadClient.predownload(
+          await playbackTargets.forMovie(media.local.id, source),
+          {
+            kind: 'watchlist',
+            ownerKey: `watchlist:movie:${movieMediaId}`,
+            ttlMs: null,
+          }
+        );
+        return started
+          ? { status: 'ready', reason: 'downloading', sourceId: source.id }
+          : { status: 'skipped', reason: 'network_fenced', sourceId: source.id };
+      }),
   });
   worker.register('watchlist.tv.scan', {
     concurrency: 1,
@@ -328,11 +401,17 @@ export function registerBackgroundJobHandlers({
     concurrency: 1,
     leaseMs: 10 * 60 * 1000,
     run: async ({ showMediaId }) => {
-      if (!(await sourceService.canRunPeerJobs())) return;
+      // Recorded against the show until an episode is reached, then against each episode.
+      const skip = (reason: string) =>
+        recordWatchlist({ kind: 'show', mediaId: showMediaId }, async () => ({
+          status: 'skipped',
+          reason,
+        }));
+      if (!(await sourceService.canRunPeerJobs())) return skip('peers_unavailable');
       const owners = await listService.getLocalTVWatchlistOwners(showMediaId);
-      if (!owners.length) return;
+      if (!owners.length) return skip('no_interest');
       const show = await mediaService.getTVShowByMediaId(showMediaId);
-      if (!show) return;
+      if (!show) return skip('media_missing');
       const progress = await progressService.findEpisodeProgressForShow(showMediaId, owners);
       const episodes: Array<{
         id: number;
@@ -361,7 +440,7 @@ export function registerBackgroundJobHandlers({
         (left, right) =>
           left.seasonNumber - right.seasonNumber || left.episodeNumber - right.episodeNumber
       );
-      if (!episodes.length) return;
+      if (!episodes.length) return skip('no_episodes');
 
       const episodeIndex = new Map(
         episodes.map((episode, index) => [
@@ -383,68 +462,105 @@ export function registerBackgroundJobHandlers({
             : lastWatchedIndex;
 
       const candidates = episodes.slice(startAt);
+      if (!candidates.length) return skip('watched_all');
       for (const [offset, episode] of candidates.entries()) {
-        if (!(await listService.hasAnyTVWatchlistInterest(showMediaId))) return;
+        if (!(await listService.hasAnyTVWatchlistInterest(showMediaId)))
+          return offset ? undefined : skip('no_interest');
         const airTime = episode.airDate ? Date.parse(episode.airDate) : NaN;
         if (!Number.isFinite(airTime)) continue;
         const now = Date.now();
         // Unaired episodes are searched once they enter the configured LEAK_TOLERANCE window.
-        if (!sourceService.isEpisodeWithinLeakTolerance(episode.airDate, now)) return;
+        // Only the first episode looked at tells: later ones are expected to stop the scan.
+        if (!sourceService.isEpisodeWithinLeakTolerance(episode.airDate, now))
+          return offset ? undefined : skip('not_aired');
         // Always keep the immediate next episode eligible. Beyond that, background
         // acquisition follows recent releases instead of filling old back catalogs.
         if (offset > 0 && now - airTime > 45 * 86_400_000) return;
-        const matches = await sourceService.getSourcesForEpisodeWithOnDemandSearch({
-          episodeId: episode.id,
-          showMediaId,
-          showTitle: show.local.name,
-          showTmdbId: show.local.mediaId,
-          showYear: show.local.firstAirDate ? Number(show.local.firstAirDate.slice(0, 4)) : null,
-          showImdbId: show.local.imdbId ?? null,
-          seasonNumber: episode.seasonNumber,
-          episodeNumber: episode.episodeNumber,
-          providerSeasonNumber: episode.providerSeasonNumber,
-          providerEpisodeNumber: episode.providerEpisodeNumber,
-          airDate: episode.airDate,
-        });
-        const rank = byPlaybackRank(now);
-        const allUsable = matches
-          .filter(match => match.videoFilePath)
-          .sort((left, right) => rank(left.source, right.source));
-        const exactMatches = allUsable.filter(match => match.matchKind === 'single');
-        const usable = exactMatches.length ? exactMatches : allUsable;
-        if (!usable.length) return;
-        const completeFlags = await Promise.all(
-          usable.map(match => mediaLoadClient.isFileComplete(match.source.id, match.videoFilePath!))
-        );
-        const completeMatch = usable.find((_, index) => completeFlags[index]);
-        if (completeMatch) {
-          // Renew the claim so storage cleanup does not reclaim the completed file.
-          // Layout resolution may itself fetch metadata from peers.
-          if (!(await sourceService.canRunPeerJobs())) return;
-          const target = (await playbackTargets.forEpisode(completeMatch))!;
-          if (!(await sourceService.canRunPeerJobs())) return;
-          await mediaLoadClient.predownload(target, {
-            kind: 'watchlist',
-            ownerKey: `watchlist:tv:${showMediaId}`,
-          });
-          continue;
-        }
+        let stop = false;
+        await recordWatchlist(
+          {
+            kind: 'episode',
+            showMediaId,
+            seasonNumber: episode.seasonNumber,
+            episodeNumber: episode.episodeNumber,
+          },
+          async journey => {
+            journey?.label(
+              episodeLabel(show.local.name, episode.seasonNumber, episode.episodeNumber)
+            );
+            const matches = await sourceService.getSourcesForEpisodeWithOnDemandSearch({
+              episodeId: episode.id,
+              showMediaId,
+              showTitle: show.local.name,
+              showTmdbId: show.local.mediaId,
+              showYear: show.local.firstAirDate
+                ? Number(show.local.firstAirDate.slice(0, 4))
+                : null,
+              showImdbId: show.local.imdbId ?? null,
+              seasonNumber: episode.seasonNumber,
+              episodeNumber: episode.episodeNumber,
+              providerSeasonNumber: episode.providerSeasonNumber,
+              providerEpisodeNumber: episode.providerEpisodeNumber,
+              airDate: episode.airDate,
+            });
+            const rank = byPlaybackRank(now);
+            const allUsable = matches
+              .filter(match => match.videoFilePath)
+              .sort((left, right) => rank(left.source, right.source));
+            const exactMatches = allUsable.filter(match => match.matchKind === 'single');
+            const usable = exactMatches.length ? exactMatches : allUsable;
+            stop = true;
+            if (!usable.length)
+              return {
+                status: 'failed',
+                reason: matches.length ? 'no_playable_source' : 'no_source',
+              };
+            const completeFlags = await Promise.all(
+              usable.map(match =>
+                mediaLoadClient.isFileComplete(match.source.id, match.videoFilePath!)
+              )
+            );
+            const completeMatch = usable.find((_, index) => completeFlags[index]);
+            if (completeMatch) {
+              // Renew the claim so storage cleanup does not reclaim the completed file.
+              // Layout resolution may itself fetch metadata from peers.
+              if (!(await sourceService.canRunPeerJobs()))
+                return { status: 'skipped', reason: 'peers_unavailable' };
+              const target = (await playbackTargets.forEpisode(completeMatch))!;
+              if (!(await sourceService.canRunPeerJobs()))
+                return { status: 'skipped', reason: 'peers_unavailable' };
+              await mediaLoadClient.predownload(target, {
+                kind: 'watchlist',
+                ownerKey: `watchlist:tv:${showMediaId}`,
+              });
+              stop = false;
+              return { status: 'ready', reason: 'complete', sourceId: completeMatch.source.id };
+            }
 
-        const selected = usable[0];
-        try {
-          // Each scan renews the claim; it lapses once the show leaves every watchlist.
-          if (!(await sourceService.canRunPeerJobs())) return;
-          const target = (await playbackTargets.forEpisode(selected))!;
-          if (!(await sourceService.canRunPeerJobs())) return;
-          await mediaLoadClient.predownload(target, {
-            kind: 'watchlist',
-            ownerKey: `watchlist:tv:${showMediaId}`,
-          });
-        } catch (error) {
-          if (error instanceof Error && /insufficient .* capacity/i.test(error.message)) return;
-          throw error;
-        }
-        return;
+            const selected = usable[0]!;
+            try {
+              // Each scan renews the claim; it lapses once the show leaves every watchlist.
+              if (!(await sourceService.canRunPeerJobs()))
+                return { status: 'skipped', reason: 'peers_unavailable' };
+              const target = (await playbackTargets.forEpisode(selected))!;
+              if (!(await sourceService.canRunPeerJobs()))
+                return { status: 'skipped', reason: 'peers_unavailable' };
+              journey?.activated(selected.source.id);
+              const started = await mediaLoadClient.predownload(target, {
+                kind: 'watchlist',
+                ownerKey: `watchlist:tv:${showMediaId}`,
+              });
+              return started
+                ? { status: 'ready', reason: 'downloading', sourceId: selected.source.id }
+                : { status: 'skipped', reason: 'network_fenced', sourceId: selected.source.id };
+            } catch (error) {
+              if (error instanceof Error && /insufficient .* capacity/i.test(error.message))
+                return { status: 'failed', reason: 'insufficient_storage' };
+              throw error;
+            }
+          }
+        );
+        if (stop) return;
       }
     },
   });

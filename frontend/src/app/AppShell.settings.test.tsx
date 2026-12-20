@@ -153,6 +153,7 @@ describe('Settings areas', () => {
     ['configuration', '/settings/configuration'],
     ['storage', '/settings/storage'],
     ['sources', '/settings/sources'],
+    ['diagnostics', '/settings/diagnostics'],
   ] as const)('sends a non-admin opening %s directly to Home', async (type, path) => {
     state.admin = false;
     store = createTestStore();

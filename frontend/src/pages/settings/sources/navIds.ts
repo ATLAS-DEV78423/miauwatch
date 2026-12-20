@@ -22,6 +22,7 @@ export const ADD_SOURCE_NAV = {
   more: 'indexers-more',
   stremioUrl: 'stremio-url',
   stremioSubmit: 'stremio-submit',
+  stremioBrowse: 'stremio-browse',
   torznabName: 'torznab-name',
   torznabUrl: 'torznab-url',
   torznabKey: 'torznab-key',

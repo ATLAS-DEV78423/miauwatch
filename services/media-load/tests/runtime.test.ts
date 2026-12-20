@@ -18,7 +18,12 @@ const setupTest = () => {
   runtime.attach(Buffer.alloc(32, 7).toString('base64'));
   const throttleDownload = jest.fn();
   const engine = {
-    downloads: { client: { throttleDownload }, rescheduleSeedExpiry: jest.fn() },
+    downloads: {
+      client: { throttleDownload },
+      rescheduleSeedExpiry: jest.fn(async () => undefined),
+      stopHttpDownloads: jest.fn(async () => undefined),
+      setTorrentAllowed: jest.fn(async () => undefined),
+    },
     storage: { reload: jest.fn(async () => undefined) },
   } as unknown as Engine;
   let finish!: (error?: Error) => void;
@@ -33,7 +38,13 @@ const setupTest = () => {
       })
   );
   (runtime as unknown as { start: typeof start }).start = start;
-  return { runtime, start, throttleDownload, finish: (error?: Error) => finish(error) };
+  return {
+    runtime,
+    start,
+    engine,
+    throttleDownload,
+    finish: (error?: Error) => finish(error),
+  };
 };
 
 describe('MediaLoadRuntime', () => {
@@ -65,5 +76,42 @@ describe('MediaLoadRuntime', () => {
     expect(start).toHaveBeenCalledTimes(2);
     finish();
     await third;
+  });
+
+  it('stops active HTTP downloads when switching to torrent-only', async () => {
+    const { runtime, engine, finish } = setupTest();
+    const started = runtime.activate(settings('1MB'));
+    await Bun.sleep(0);
+    finish();
+    await started;
+    await runtime.activate({ ...settings('1MB'), MEDIA_LOAD_ALLOWED_TRANSPORTS: 'torrent-only' });
+    expect(engine.downloads.stopHttpDownloads).toHaveBeenCalledTimes(1);
+    expect(engine.downloads.setTorrentAllowed).not.toHaveBeenCalled();
+  });
+
+  it('applies a transport change again when an earlier apply failed partway', async () => {
+    const { runtime, engine, finish } = setupTest();
+    const started = runtime.activate(settings('1MB'));
+    await Bun.sleep(0);
+    finish();
+    await started;
+    const { downloads } = engine as unknown as {
+      downloads: { rescheduleSeedExpiry: jest.Mock; setTorrentAllowed: jest.Mock };
+    };
+    const httpOnly = {
+      ...settings('1MB'),
+      CONTENT_SEED_DURATION_SECONDS: '60',
+      MEDIA_LOAD_ALLOWED_TRANSPORTS: 'http-only',
+    };
+    downloads.rescheduleSeedExpiry.mockImplementationOnce(async () => {
+      throw new Error('database busy');
+    });
+
+    await expect(runtime.activate(httpOnly)).rejects.toThrow('database busy');
+    expect(downloads.setTorrentAllowed).not.toHaveBeenCalled();
+    await runtime.activate(httpOnly);
+
+    expect(downloads.rescheduleSeedExpiry).toHaveBeenCalledTimes(2);
+    expect(downloads.setTorrentAllowed).toHaveBeenCalledWith(false);
   });
 });

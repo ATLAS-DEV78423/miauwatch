@@ -43,12 +43,20 @@ describe('useRealtimeInterest', () => {
       activeCategory: 0,
       selectedMedia: card(1) as MediaDto | null,
       subtitleLanguage: 'en',
+      preferences: { audioLanguage: 'it', allowHevc: true },
       view: 'browse' as const,
       sessionId: 's1' as string | null,
     };
     const hook = renderHook(p => useRealtimeInterest(p), { initialProps: props });
     return { ...hook, props, window };
   };
+
+  it('republishes the audio choice without a navigation change', () => {
+    const { props, rerender } = setup();
+    expect(published('focus')[0].payload.preferences).toEqual(props.preferences);
+    rerender({ ...props, preferences: { ...props.preferences, audioLanguage: 'fr' } });
+    expect(published('focus')[1].payload.preferences.audioLanguage).toBe('fr');
+  });
 
   it('keeps focus on the actual episode during the details to player transition', () => {
     const { props } = setup();

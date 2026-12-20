@@ -19,6 +19,7 @@ import { TORRENT_STORE_CACHE_SLOTS, VPN_REQUIRED_MESSAGE } from './constants';
 import { HlsReader } from './hls-source';
 import { HttpTorrent, type HttpTorrentOptions } from './http-torrent';
 import { storeEncryptionOptions } from './layout';
+import type { Download } from './types';
 
 export interface TorrentAttacherOptions {
   /** DHT bootstrap nodes (`ip:port`); see `resolveDhtBootstrap`. Default: the DHT's own. */
@@ -55,7 +56,7 @@ export type AttachSource = Pick<ContentSource, 'file' | 'hash' | 'magnetLink'> &
 export class TorrentAttacher {
   readonly client: WebTorrent;
   /** Torrent adds in flight, by lower-case info hash; a second start joins the first. */
-  private readonly torrentStartPromises = new Map<string, Promise<Torrent>>();
+  private readonly torrentStartPromises = new Map<string, Promise<Download>>();
   /** The highest priority asked of each start in flight, raised by callers that join it. */
   private readonly torrentStartPriorities = new Map<string, number>();
   /**
@@ -143,35 +144,40 @@ export class TorrentAttacher {
   }
 
   /** The attached torrent (or http source) stored at `location`, if any. */
-  torrentAt(location: string | undefined): Torrent | undefined {
+  torrentAt(location: string | undefined): Download | undefined {
     return this.all().find(item => item.path === location);
   }
 
-  /**
-   * Every attached download: WebTorrent's torrents and the http sources. An http source offers
-   * the part of `Torrent` the engine uses (see `HttpTorrent`), so it is handed out as one.
-   */
-  all(): Torrent[] {
-    return [
-      ...this.client.torrents,
-      ...(this.httpTorrents.values() as Iterable<unknown> as Iterable<Torrent>),
-    ];
+  /** All active transports share the same engine contract. */
+  all(): Download[] {
+    return [...this.client.torrents, ...this.httpTorrents.values()];
   }
 
   /** The attached download with this hash (info hash or http key), if any. */
-  get(hash: string): Torrent | undefined {
+  get(hash: string): Download | undefined {
     const key = hash.toLowerCase();
     return this.all().find(item => item.infoHash?.toLowerCase() === key);
   }
 
   /** Detaches a download; `destroyStore` also deletes its stored data. */
-  async remove(torrent: Torrent, opts: { destroyStore: boolean }): Promise<void> {
-    const download: unknown = torrent;
-    if (download instanceof HttpTorrent) {
-      await new Promise<void>(resolve => download.destroy(opts, () => resolve()));
+  async remove(torrent: Download, opts: { destroyStore: boolean }): Promise<void> {
+    if (torrent instanceof HttpTorrent) {
+      await new Promise<void>((resolve, reject) =>
+        torrent.destroy(opts, error => (error ? reject(error) : resolve()))
+      );
       return;
     }
-    await Promise.resolve(this.client.remove(torrent, opts));
+    const attached = this.client.torrents.find(item => item === torrent);
+    if (attached) await this.client.remove(attached, opts);
+  }
+
+  /** Stop all requests, including pending probes, before waiting for any store to close. */
+  async stopHttpDownloads(): Promise<void> {
+    await Promise.all(
+      [...this.httpTorrents.values()].map(download =>
+        this.remove(download, { destroyStore: false })
+      )
+    );
   }
 
   /** Records an http source's current link, and lets a download waiting on it go on. */
@@ -191,10 +197,12 @@ export class TorrentAttacher {
   setNetworkAllowed(allowed: boolean): void {
     this.networkAllowed = allowed;
     for (const torrent of this.client.torrents) this.safeFence(torrent, !allowed);
-    // Http requests leave through the same egress: they stop and start with the torrents.
+    // Http requests leave through the same egress: they stop and start with the torrents, and so
+    // do the HLS layouts being learned, which no single download owns.
     for (const torrent of this.httpTorrents.values())
       if (allowed) torrent.resume();
       else torrent.pause();
+    if (!allowed) this.hlsReader.stop();
     if (allowed)
       logger.info('DownloadService', 'Connection is protected: torrents are reconnected');
     else logger.warn('DownloadService', 'Connection is not protected: torrents are disconnected');
@@ -408,7 +416,7 @@ export class TorrentAttacher {
     storage: AttachedStorage,
     priority = 1,
     timeout: number = 30000
-  ): Promise<Torrent> {
+  ): Promise<Download> {
     if (isHttpSource(source)) return this.addHttpSource(source, storage, priority, timeout);
     this.assertTorrentsAllowed();
     let { file } = source;
@@ -552,11 +560,14 @@ export class TorrentAttacher {
     storage: AttachedStorage,
     priority: number,
     timeout: number
-  ): Promise<Torrent> {
+  ): Promise<Download> {
+    // Torrent-only: an http source is never fetched, whoever asks (admission, a restore).
+    if (this.config.get('HTTP_ALLOWED') === false)
+      throw new ErrorWithStatus('Http sources are off (torrent-only mode)', 'torrent_closed');
     this.assertNetworkAllowed();
     const key = source.hash.toLowerCase();
     const existing = this.httpTorrents.get(key);
-    if (existing && !existing.destroyed) return existing as unknown as Torrent;
+    if (existing && !existing.destroyed) return existing;
     const sourceId = source.id;
     if (sourceId === undefined) throw new Error('An http source is attached by its id');
     const encryption = {
@@ -573,7 +584,10 @@ export class TorrentAttacher {
       priority,
       bitfield: storage.downloadedPieces?.length ? storage.downloadedPieces : undefined,
       link: () => this.links.get(sourceId),
-      onLinkRefused: () => this.links.delete(sourceId),
+      // Only the refused link: one `putLink` sent since is newer, and stays.
+      onLinkRefused: refused => {
+        if (this.links.get(sourceId) === refused) this.links.delete(sourceId);
+      },
       openStore: (pieceLength, length, files) =>
         new EncryptedChunkStore(pieceLength, {
           path: storage.location,
@@ -598,7 +612,7 @@ export class TorrentAttacher {
       throw error;
     }
     if (!this.networkAllowed) torrent.pause();
-    return torrent as unknown as Torrent;
+    return torrent;
   }
 
   /** Add a torrent, or join the add already in flight for its info hash. */
@@ -606,7 +620,7 @@ export class TorrentAttacher {
     source: AttachSource,
     storage: AttachedStorage,
     priority = 1
-  ): Promise<Torrent> {
+  ): Promise<Download> {
     const key = source.hash.toLowerCase();
     const inFlight = this.torrentStartPromises.get(key);
     if (inFlight) {
@@ -632,7 +646,7 @@ export class TorrentAttacher {
     return start;
   }
 
-  private waitForTorrentReady(torrent: Torrent, timeout: number): Promise<Torrent> {
+  private waitForTorrentReady(torrent: Torrent, timeout: number): Promise<Download> {
     // A removed torrent keeps `ready` but has lost its files and store.
     if (torrent.destroyed)
       return Promise.reject(
@@ -676,10 +690,13 @@ export class TorrentAttacher {
     });
   }
 
-  close(): Promise<void> {
-    return new Promise<void>((resolve, reject) => {
-      this.client.destroy(error => (error ? reject(error) : resolve()));
-    });
+  async close(): Promise<void> {
+    await Promise.all([
+      this.stopHttpDownloads(),
+      new Promise<void>((resolve, reject) => {
+        this.client.destroy(error => (error ? reject(error) : resolve()));
+      }),
+    ]);
   }
 }
 

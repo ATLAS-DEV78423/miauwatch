@@ -42,6 +42,7 @@ export const api = {
   'api.failedToLoadPlaybackProgress': 'Failed to load playback progress',
   'api.failedToSavePlaybackProgress': 'Failed to save playback progress',
   'api.failedToLoadStorage': 'Could not load storage information',
+  'api.failedToLoadDiagnostics': 'Could not load diagnostics',
   'api.failedToFreeStorage': 'Failed to free storage',
   'api.failedToDeleteBackups': 'Failed to delete backups',
   'api.failedToLoadDatabaseSpace': 'Failed to measure the database',

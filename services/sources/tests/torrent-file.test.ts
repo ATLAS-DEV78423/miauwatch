@@ -65,23 +65,18 @@ it('ignores legacy raw URLs and invalid references, using the bounded cache path
   expect(await client.torrentFile({ hash, fileRef: 'https://legacy.invalid/file' })).toBe(
     file.toString('base64')
   );
-  expect(calls[0]).toBe(`https://itorrents.org/torrent/${hash.toUpperCase()}.torrent`);
+  expect(calls[0]).toStartWith(`https://torrage.info/torrent.php?h=${hash}&ttl=`);
 });
-it('falls through invalid cache bytes and decodes the torrage TTL exchange', async () => {
+it('decodes the torrage TTL exchange and never asks itorrents', async () => {
   const calls: string[] = [];
   const { client } = await setup(url => {
     calls.push(url.pathname);
-    if (url.host === 'itorrents.org') return new Response('not bencode');
     if (url.pathname === '/torrent.php') return new Response('getTTL("onm")');
     expect(url.searchParams.get('ttl')).toBe('abc');
     return new Response(file);
   });
   expect(await client.torrentFile({ hash })).toBe(file.toString('base64'));
-  expect(calls).toEqual([
-    `/torrent/${hash.toUpperCase()}.torrent`,
-    '/torrent.php',
-    '/download.php',
-  ]);
+  expect(calls).toEqual(['/torrent.php', '/download.php']);
 });
 it('returns null for exhausted fallbacks and rejects invalid hashes without HTTP', async () => {
   const calls: string[] = [];

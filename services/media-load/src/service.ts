@@ -1,10 +1,12 @@
 import { type CallContext, defineService, type Service } from '@miauwatch/contract';
-import { mediaLoad } from '@miauwatch/service-contracts';
+import { mediaLoad, type SwarmCounts } from '@miauwatch/service-contracts';
 import { VpnGuard, vpnSettingsFrom } from '@miauwatch/vpn-guard';
 
 import { MediaLoadConfigService } from './config/config.service';
 import { InvalidSettingsError } from './engine/engine-config';
 import { ErrorWithStatus } from './lib/errors';
+import { logger } from './lib/logger';
+import { DhtPeerCounter, type DhtPeerCounterOptions, type PeerDht } from './scrape/dht-peers';
 import { ScrapeBatcher, type ScrapeBatcherOptions, ScrapeError } from './scrape/scrape-batcher';
 import { MediaLoadRuntime } from './runtime';
 
@@ -17,8 +19,13 @@ export interface MediaLoadServiceOptions {
   legacyDownloadPath?: string;
   /** Scrape timing, for tests. */
   scrape?: ScrapeBatcherOptions;
+  /** DHT peer counts: the DHT to ask (tests; default the engine's) and lookup timing. */
+  dht?: () => PeerDht | null;
+  dhtPeers?: DhtPeerCounterOptions;
   /** Fetches the VPN check's JSON, for tests. */
   vpnFetchJson?: (url: string, init: { signal?: AbortSignal }) => Promise<unknown>;
+  /** How often the VPN state is recorded for its uptime (tests shorten it). */
+  vpnRecordMs?: number;
 }
 
 /** Runs an engine call, turning its coded failures into contract errors. */
@@ -55,8 +62,11 @@ export function createMediaLoadService(options: MediaLoadServiceOptions = {}): {
     () => vpn.state !== 'unprotected'
   );
   /** Checks the connection (cached) and applies the result to the engine's fence. */
+  /** The VPN state is `unprotected` until the first check: not worth recording until then. */
+  let vpnKnown = false;
   const checkVpn = async (signal?: AbortSignal): Promise<boolean> => {
     const isProtected = await vpn.isProtected(signal);
+    vpnKnown = true;
     await runtime.refreshNetwork();
     return isProtected;
   };
@@ -130,6 +140,13 @@ export function createMediaLoadService(options: MediaLoadServiceOptions = {}): {
   });
 
   const engine = () => runtime.running;
+  /** The engine's DHT, once it runs with discovery on. */
+  const engineDht = (): PeerDht | null => {
+    if (!runtime.started) return null;
+    const dht = runtime.running.downloads.client.dht as unknown;
+    return dht && typeof (dht as PeerDht).lookup === 'function' ? (dht as PeerDht) : null;
+  };
+  const dhtPeers = new DhtPeerCounter(options.dht ?? engineDht, options.dhtPeers);
 
   const service = defineService({
     // Shared secret every connection must present (SERVICE_TOKEN, unset: no check)
@@ -165,6 +182,7 @@ export function createMediaLoadService(options: MediaLoadServiceOptions = {}): {
     },
     onStop: async () => {
       stopVpnWatch();
+      clearInterval(vpnTimer);
       scrapes?.batcher.close();
       scrapes = null;
       await runtime.stop();
@@ -178,17 +196,31 @@ export function createMediaLoadService(options: MediaLoadServiceOptions = {}): {
       }
     },
 
-    swarmStats: async ({ hash }, ctx) => {
+    swarmStats: async ({ hash, trackers }, ctx) => {
       if (typeof hash !== 'string') return ctx.fail('invalid_hash', 'hash must be a string');
+      const own = Array.isArray(trackers)
+        ? trackers.filter((url): url is string => typeof url === 'string')
+        : [];
       return peerCall(ctx, async () => {
         if (runtime.started && !engine().downloads.torrentsAllowed())
           return ctx.fail('scrape_unavailable', 'Torrents are off (http-only mode)');
+        let counts: SwarmCounts | null = null;
+        let failure: ScrapeError | null = null;
         try {
-          return await batcher().scrape(hash);
+          counts = await batcher().scrape(hash, own);
         } catch (error) {
-          if (error instanceof ScrapeError) return ctx.fail(error.code, error.message);
-          throw error;
+          if (!(error instanceof ScrapeError)) throw error;
+          if (error.code === 'invalid_hash') return ctx.fail(error.code, error.message);
+          failure = error;
         }
+        // No tracker reports anyone (or none answered): many releases are shared through the
+        // DHT alone, so count the peers it knows
+        if (!counts?.complete && !counts?.incomplete) {
+          const peers = await dhtPeers.count(hash);
+          if (peers !== null) return { complete: 0, incomplete: 0, dhtPeers: peers };
+        }
+        if (counts) return counts;
+        return ctx.fail(failure!.code, failure!.message);
       });
     },
 
@@ -214,10 +246,16 @@ export function createMediaLoadService(options: MediaLoadServiceOptions = {}): {
       engineCall(ctx, async () =>
         engine().downloads.prepareSubtitleFiles(await runtime.target(target), paths)
       ),
-    playbackHealth: async ({ sourceId, filePath }) => {
+    playbackHealth: async ({ sourceId, filePath, includeTransfer }) => {
       const health = await engine().downloads.getPlaybackHealth(sourceId, filePath);
       // The same view of the connection as the engine's fence.
-      return health && { ...health, networkProtected: vpn.state !== 'unprotected' };
+      return (
+        health && {
+          ...health,
+          networkProtected: vpn.state !== 'unprotected',
+          ...(includeTransfer ? { transfer: engine().transfers.liveFor(sourceId) } : {}),
+        }
+      );
     },
     releaseClaims: ({ sourceId, ownerKey, kind }) =>
       engine().downloads.releaseClaims(sourceId, ownerKey, kind),
@@ -260,6 +298,14 @@ export function createMediaLoadService(options: MediaLoadServiceOptions = {}): {
     piecesChanged: (emit, filter) => runtime.onPieces(emit, filter?.sourceIds),
     transferHistory: ({ sourceId, since }) =>
       engine().database.getTransferRepository().history(sourceId, since),
+    transferBuckets: ({ since }) =>
+      engine()
+        .database.getTransferRepository()
+        .buckets(Number(since) || 0),
+    vpnHistory: ({ since }) =>
+      engine()
+        .database.getTransferRepository()
+        .vpnHours(Number(since) || 0),
 
     importStatus: () => runtime.importStatus(),
     importStorage: ({ items }, ctx) => engineCall(ctx, () => runtime.importStorage(items)),
@@ -285,9 +331,21 @@ export function createMediaLoadService(options: MediaLoadServiceOptions = {}): {
         )
       ),
   });
+  /** The VPN connection's state each minute, for its uptime (once the engine has a database). */
+  const recordVpn = () => {
+    if (!vpnKnown || !runtime.started) return;
+    try {
+      engine().database.getTransferRepository().recordVpn(Date.now(), vpn.state);
+    } catch (error) {
+      logger.warn('MediaLoad', 'Failed to record the VPN state', error);
+    }
+  };
+  const vpnTimer = setInterval(recordVpn, options.vpnRecordMs ?? 60_000);
+  vpnTimer.unref?.();
   const stopVpnWatch = vpn.watch(() => {
     void runtime.refreshNetwork();
     service.notifyStatus();
+    recordVpn();
   });
   // Readiness also depends on the engine, which starts after the configuration is applied, and
   // on the storage import (listeners hear both).

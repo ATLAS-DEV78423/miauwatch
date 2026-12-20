@@ -78,6 +78,7 @@ export const sources: Translation<typeof english> = {
   'sources.kind.torznab': 'La tua fonte Jackett o Prowlarr',
   'sources.kind.stremio': 'Addon di Stremio',
   'sources.kind.http': 'Fonte esterna',
+  'sources.kind.script': 'Fonte da script',
   'sources.disabledUsage': 'Disattivata',
   'sources.usageBudget': '{today} / {budget} richieste oggi',
   'sources.usage': '{today} richieste oggi',

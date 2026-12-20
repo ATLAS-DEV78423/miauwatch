@@ -83,6 +83,7 @@ const PROVIDER_FIELDS = [
 /** Columns the streaming score is computed from. */
 const SCORE_FIELDS: Array<keyof ContentSource> = [
   'id',
+  'transport',
   'broadcasters',
   'watchers',
   'quality',

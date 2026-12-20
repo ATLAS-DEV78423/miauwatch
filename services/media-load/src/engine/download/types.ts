@@ -1,5 +1,6 @@
+import type { EventEmitter } from 'node:events';
+
 import type { StorageActivity } from '@miauwatch/service-contracts';
-import type { Torrent } from 'webtorrent';
 
 import type { EncryptedStorageLayout, Storage } from '../../storage/types';
 
@@ -11,7 +12,7 @@ export type EngineStatus =
 
 export interface GreedyDownload {
   sourceId: number;
-  torrent: Torrent | null;
+  torrent: Download | null;
   storage: Storage;
   layout: EncryptedStorageLayout;
   startTime: Date;
@@ -35,8 +36,49 @@ export interface StorageActivitySnapshot {
   torrentLoaded: boolean;
 }
 
-/** WebTorrent's stream selections (what its own file streams use), missing from its typings. */
-export type StreamSelectingTorrent = Torrent & {
+/** A single file in the engine's piece address space. */
+export interface DownloadFile {
+  readonly path: string;
+  readonly name: string;
+  readonly length: number;
+  readonly offset: number;
+  select(priority?: number): void;
+  deselect(): void;
+}
+
+/** The data and operations used by claims, playback, storage and transfer accounting. */
+export interface Download extends Pick<EventEmitter, 'on' | 'once' | 'removeListener'> {
+  /** Stable storage key for both torrents and HTTP sources. */
+  readonly infoHash: string;
+  readonly name: string;
+  readonly path: string;
+  readonly files: readonly DownloadFile[];
+  readonly length: number;
+  readonly pieceLength: number;
+  readonly pieces: readonly unknown[];
+  readonly bitfield: {
+    readonly buffer: Uint8Array;
+    get(index: number): boolean;
+    set(index: number, value: boolean): void;
+  };
+  readonly store?: unknown;
+  readonly ready: boolean;
+  readonly destroyed: boolean;
+  done: boolean;
+  readonly progress: number;
+  readonly downloaded: number;
+  readonly received: number;
+  readonly uploaded: number;
+  readonly downloadSpeed: number;
+  readonly numPeers: number;
+  readonly priority?: number;
+  setPriority?(priority: number): void;
+  throttleDownloadSpeed?(rate: number): void;
+  select(start: number, end: number, priority?: number): void;
+  deselect(start: number, end: number): void;
+  critical(start: number, end: number): void;
+  _markUnverified?(index: number): void;
+  /** Stream selections survive ordinary claim changes. */
   _select(
     start: number,
     end: number,
@@ -45,7 +87,14 @@ export type StreamSelectingTorrent = Torrent & {
     isStreamSelection: true
   ): void;
   _deselect(start: number, end: number, isStreamSelection: true): void;
-  /** WebTorrent's selections, each one an object of its own (`notify` tells them apart). */
+  /** Optional WebTorrent bookkeeping for peer diagnostics, reclaim and tagged selections. */
+  readonly wires?: readonly {
+    type?: string;
+    downloaded?: number;
+    isSeeder?: boolean;
+    requests?: readonly ({ piece: number } | null)[];
+  }[];
+  _reservations?: unknown[];
   _selections?: { _items: Array<{ notify?: () => void }> };
   _updateSelections?(): void;
-};
+}

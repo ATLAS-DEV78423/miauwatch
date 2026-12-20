@@ -7,6 +7,7 @@ import type { DragEvent, ReactNode } from 'react';
 import { describeProvider, usageLabel } from './descriptions';
 import * as styles from './sources.css';
 
+import ChartIcon from '~icons/mdi/chart-line';
 import MoreIcon from '~icons/mdi/dots-horizontal';
 import DragIcon from '~icons/mdi/drag';
 import PlayIcon from '~icons/mdi/play-outline';
@@ -16,6 +17,7 @@ const providerNav = (id: string) => ({
   row: `source:${id}`,
   enabled: `source:${id}:enabled`,
   test: `source:${id}:test`,
+  activity: `source:${id}:activity`,
   more: `source:${id}:more`,
   settings: `source:${id}:settings`,
 });
@@ -33,6 +35,10 @@ interface ProviderRowProps {
   armed: boolean;
   onToggle: (enabled: boolean) => void;
   onTest: () => void;
+  /** Show or hide the source's search charts under the row. */
+  onActivity: () => void;
+  /** Its search charts are open. */
+  activityOpen: boolean;
   onSettings: () => void;
   onMove: (offset: -1 | 1) => void;
   onRemove?: () => void;
@@ -113,6 +119,14 @@ export function ProviderRow(props: ProviderRowProps) {
               icon={<PlayIcon />}
               loading={props.testing}
               onClick={props.onTest}
+            />
+            <IconButton
+              navId={nav.activity}
+              label={t('diagnostics.chart.activityOf', { name: provider.name })}
+              tooltip={t('diagnostics.chart.showActivity')}
+              icon={<ChartIcon />}
+              aria-expanded={props.activityOpen}
+              onClick={props.onActivity}
             />
             <Menu
               label={t('sources.options', { name: provider.name })}

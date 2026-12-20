@@ -1,9 +1,9 @@
 import type { LookupAddress } from 'node:dns';
 
 import {
+  type ExternalSubtitleFetchOptions,
   ExternalSubtitleRefusedError,
   fetchExternalSubtitle,
-  type ExternalSubtitleFetchOptions,
 } from './external-subtitle-fetch';
 
 const pub = async (hostname: string): Promise<LookupAddress[]> =>
@@ -132,7 +132,7 @@ describe('guarded external subtitle fetch', () => {
     expect(fetchFn).not.toHaveBeenCalled();
   });
 
-  it('strips credentials and referer on a cross-origin redirect, keeps them same-origin', async () => {
+  it('strips all but non-sensitive provider headers on a cross-origin redirect, keeps them same-origin', async () => {
     const mk = (next: string) => {
       const calls: Headers[] = [];
       const fetchFn = jest.fn<ReturnType<FetchFn>, Parameters<FetchFn>>(async (_url, init) => {
@@ -149,7 +149,8 @@ describe('guarded external subtitle fetch', () => {
         cookie: 'a=1',
         authorization: 'Bearer x',
         referer: 'https://ref.example/',
-        'x-keep': 'yes',
+        'x-api-key': 'secret',
+        'user-agent': 'Provider/1.0',
       },
     };
 
@@ -159,13 +160,59 @@ describe('guarded external subtitle fetch', () => {
     expect(cross.calls[1].get('authorization')).toBeNull();
     expect(cross.calls[1].get('referer')).toBeNull();
     expect(cross.calls[1].get('origin')).toBeNull();
-    expect(cross.calls[1].get('x-keep')).toBe('yes');
+    // A custom header may be a credential too: only the non-sensitive allowlist crosses origins.
+    expect(cross.calls[1].get('x-api-key')).toBeNull();
+    expect(cross.calls[1].get('user-agent')).toBe('Provider/1.0');
 
     const same = mk('/en2.srt');
     await fetchExternalSubtitle(track, { fetch: same.fetchFn, resolve: pub });
     expect(same.calls[1].get('cookie')).toBe('a=1');
     expect(same.calls[1].get('authorization')).toBe('Bearer x');
     expect(same.calls[1].get('referer')).toBe('https://ref.example/');
+    expect(same.calls[1].get('x-api-key')).toBe('secret');
+  });
+
+  it('never sends provider credentials over plain http', async () => {
+    const fetchFn = jest
+      .fn<ReturnType<FetchFn>, Parameters<FetchFn>>()
+      .mockResolvedValue(ok('1\n'));
+    const credentials: Array<Record<string, string>> = [
+      { authorization: 'Bearer x' },
+      { cookie: 'a=1' },
+      { 'x-api-key': 'k' },
+    ];
+    for (const headers of credentials)
+      await expect(
+        fetchExternalSubtitle(
+          { url: 'http://subs.example/en.srt', headers },
+          { fetch: fetchFn, resolve: pub }
+        )
+      ).rejects.toThrow(/plain http/);
+    expect(fetchFn).not.toHaveBeenCalled();
+
+    // Without credentials plain http is still allowed.
+    await expect(
+      fetchExternalSubtitle(
+        { url: 'http://subs.example/en.srt', headers: { 'user-agent': 'Provider/1.0' } },
+        { fetch: fetchFn, resolve: pub }
+      )
+    ).resolves.toBe('1\n');
+  });
+
+  it('drops credentials when an https track redirects to http on the same host', async () => {
+    const calls: Array<{ url: string; headers: Headers }> = [];
+    const fetchFn = jest.fn<ReturnType<FetchFn>, Parameters<FetchFn>>(async (url, init) => {
+      calls.push({ url: String(url), headers: new Headers(init?.headers) });
+      return calls.length === 1
+        ? new Response(null, { status: 302, headers: { location: 'http://subs.example/en.srt' } })
+        : ok('body');
+    });
+    await fetchExternalSubtitle(
+      { url: 'https://subs.example/en.srt', headers: { authorization: 'Bearer x' } },
+      { fetch: fetchFn, resolve: pub }
+    );
+    expect(calls[1].url).toBe('http://subs.example/en.srt');
+    expect(calls[1].headers.get('authorization')).toBeNull();
   });
 
   it('aborts a body over the size cap', async () => {

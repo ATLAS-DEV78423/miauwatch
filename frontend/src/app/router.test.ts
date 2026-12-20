@@ -28,6 +28,7 @@ describe('application routes', () => {
     ],
     [{ type: 'configuration' }, '/settings/configuration'],
     [{ type: 'storage' }, '/settings/storage'],
+    [{ type: 'diagnostics' }, '/settings/diagnostics'],
     [{ type: 'sources' }, '/settings/sources'],
     [{ type: 'qrApproval', approvalToken: 'approval token' }, '/auth/qr/approval%20token'],
     [{ type: 'profiles' }, '/profiles'],

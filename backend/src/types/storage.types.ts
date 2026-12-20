@@ -28,6 +28,20 @@ export interface StorageItemView {
   torrentLoaded: boolean;
   activeStreams: number;
   seedEndsAt: string | null;
+  /**
+   * The last 5 seconds' transfer while its torrent is loaded: bytes per second (`httpDownload`
+   * is the part from HTTP web seeds) and connected peers; null when not loaded.
+   */
+  transfer: StorageTransferView | null;
+}
+
+export interface StorageTransferView {
+  downloadSpeed: number;
+  httpDownloadSpeed: number;
+  uploadSpeed: number;
+  /** Connected peers with every piece, and the others; null from a media-load before 1.5. */
+  seeders: number | null;
+  leechers: number | null;
 }
 
 /**

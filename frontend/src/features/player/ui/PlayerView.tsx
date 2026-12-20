@@ -44,6 +44,7 @@ import { AvplayVideo, type PlayerMediaEvents } from './AvplayVideo';
 import { LanguageButtons } from './LanguageButtons';
 import { PlayerControls, PlayerHeader, PlayerPrompt } from './PlayerControls';
 import * as styles from './playerView.css';
+import { PeerCounts, TransferRates } from './SourceStats';
 import { SubtitleCaption } from './SubtitleCaption';
 import { TvPrebuffer } from './TvPrebuffer';
 
@@ -428,8 +429,9 @@ function PlayerScreen({
     if (!session || session.delivery?.mode !== 'remux')
       return {
         src: session?.streamUrl ?? '',
-        start: handoff?.start,
-        autoplay: handoff?.autoplay ?? true,
+        // Leaving converted audio for a track AVPlay decodes: it opens where the audio was.
+        start: handoff?.start ?? audio.avplayReturn?.start,
+        autoplay: handoff?.autoplay ?? audio.avplayReturn?.autoplay ?? true,
       };
     if (avplayStart.current?.streamUrl === session.streamUrl) return avplayStart.current;
     const holding = pictureHeld && !!videoElement.current;
@@ -624,6 +626,23 @@ function PlayerScreen({
                       </Button>
                     </PlayerPrompt>
                   )}
+                  {source.rejectedChoice &&
+                    !audioOffer &&
+                    prompts.skipCountdown === null &&
+                    prompts.nextCountdown === null && (
+                      <PlayerPrompt
+                        label={t('player.audioUnavailable', {
+                          language: languageName(source.rejectedChoice),
+                        })}
+                      >
+                        <Button
+                          navId="player-audio-unavailable-ok"
+                          onClick={source.dismissRejectedChoice}
+                        >
+                          {t('player.audioUnavailableOk')}
+                        </Button>
+                      </PlayerPrompt>
+                    )}
                   {audioOffer &&
                     session &&
                     prompts.skipCountdown === null &&
@@ -692,6 +711,25 @@ function PlayerScreen({
                 />
               }
               downloadedRanges={source.downloadedRanges}
+              sourceStats={
+                // Off unless the profile turned it on in Preferences
+                currentUser?.showSourceStats ? (
+                  <>
+                    <PeerCounts
+                      seeders={source.transfer?.seeders}
+                      leechers={source.transfer?.leechers}
+                    />
+                    {source.transfer && (
+                      <span className={styles.transferRates}>
+                        <TransferRates
+                          download={source.transfer.downloadSpeed}
+                          upload={source.transfer.uploadSpeed}
+                        />
+                      </span>
+                    )}
+                  </>
+                ) : undefined
+              }
               durationSeconds={audioDelivery?.durationSeconds}
               pendingPosition={audio.pendingPosition}
               audioTracks={audioTracks}
@@ -708,6 +746,7 @@ function PlayerScreen({
                 sources: audioSources.sources,
                 sourcesFailed: audioSources.sourcesFailed,
                 currentSourceId: session.source.id,
+                playbackId: session.playbackId,
                 searching: audioSources.searching,
                 searchFailed: audioSources.searchFailed,
                 onSearch: audioSources.searchLanguage,

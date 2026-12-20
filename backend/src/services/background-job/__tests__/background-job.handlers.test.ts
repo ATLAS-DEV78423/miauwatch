@@ -4,6 +4,8 @@ jest.mock('@logger', () => ({
 
 import { configureFakerSeed } from '@__test-utils__/utils';
 
+import type { SourceJourney } from '@entities/source-journey.entity';
+import { SourceJourneyRecorder } from '@services/diagnostics/source-journey.recorder';
 import { PlaybackTargetService } from '@services/playback/playback-target.service';
 
 import { registerBackgroundJobHandlers } from '../background-job.handlers';
@@ -80,6 +82,13 @@ const setupTest = () => {
   const notificationService = {
     requestedPlayableKeys: jest.fn().mockResolvedValue([]),
   };
+  const journeyRows: SourceJourney[] = [];
+  const journeys = new SourceJourneyRecorder({
+    save: async rows => {
+      journeyRows.push(...rows);
+    },
+    latestPreparations: async () => [],
+  });
 
   registerBackgroundJobHandlers({
     backgroundJobs: backgroundJobs as never,
@@ -97,6 +106,7 @@ const setupTest = () => {
     notificationService,
     storageCleanup: { cleanup: jest.fn() },
     worker,
+    journeys,
   });
 
   return {
@@ -109,6 +119,12 @@ const setupTest = () => {
     downloadService,
     notificationService,
     episodeSource,
+    journeys,
+    /** The journeys written, each as last saved. */
+    savedJourneys: async () => {
+      await journeys.flush();
+      return [...new Map(journeyRows.map(row => [row.id, row])).values()];
+    },
   };
 };
 
@@ -220,6 +236,42 @@ describe('watchlist TV acquisition', () => {
       expect(downloadService.predownload).not.toHaveBeenCalled();
     }
   );
+
+  it('records a skipped run against the show, once while it keeps being skipped', async () => {
+    const { handlers, sourceService, savedJourneys } = setupTest();
+    sourceService.canRunPeerJobs.mockResolvedValue(false);
+
+    await handlers.get('watchlist.tv.acquire')!.run({ showMediaId: 9001 });
+    await handlers.get('watchlist.tv.acquire')!.run({ showMediaId: 9001 });
+
+    const saved = await savedJourneys();
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({
+      kind: 'watchlist',
+      playable: 's:9001',
+      userId: null,
+      status: 'skipped',
+      outcomeReason: 'peers_unavailable',
+    });
+  });
+
+  it("records an episode's download as a journey of the episode", async () => {
+    const { handlers, savedJourneys } = setupTest();
+
+    await handlers.get('watchlist.tv.acquire')!.run({ showMediaId: 9001 });
+
+    expect(await savedJourneys()).toEqual([
+      expect.objectContaining({
+        kind: 'watchlist',
+        playable: 'e:9001:1:8',
+        label: 'Show S01E08',
+        status: 'ready',
+        outcomeReason: 'downloading',
+        finalSourceId: 45,
+        sourcesActivated: 1,
+      }),
+    ]);
+  });
 
   it('starts at the episode after the latest watched episode', async () => {
     const { handlers, sourceService, downloadService, episodeSource } = setupTest();

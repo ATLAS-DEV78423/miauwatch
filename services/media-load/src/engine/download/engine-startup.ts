@@ -133,8 +133,12 @@ export class EngineStartup {
   }
 
   private async restoreCompletedDownloads(): Promise<void> {
-    // Torrents off (http-only): nothing restores, and nothing is left pending for later.
-    if (!this.torrentsAllowed()) return;
+    // Torrents off (http-only): nothing restores, and nothing is left pending for later. An http
+    // source's window still ends: it is scheduled (or ended) here, as the restore would.
+    if (!this.torrentsAllowed()) {
+      await this.endHttpWindows();
+      return;
+    }
     // Seeding reaches peers: wait for a protected connection (`setNetworkAllowed`).
     if (!this.torrents.isNetworkAllowed) {
       this.restorePending = true;
@@ -179,6 +183,21 @@ export class EngineStartup {
     ) {
       this.restorePending = false;
       await this.restoreCompletedDownloads();
+    }
+  }
+
+  /** Schedules the end of every completed http source's window, and ends those already over. */
+  private async endHttpWindows(): Promise<void> {
+    const completed = (await this.storageService.getStoragesWithCompletion()) ?? [];
+    for (const storage of completed) {
+      if (storage.localOnly || !storage.contentSource || !isHttpSource(storage.contentSource))
+        continue;
+      if (this.seeding.seedDeadline(storage.videoCompletedAt!) <= Date.now())
+        await this.seeding.detachOrRetry(
+          storage.sourceId,
+          `Could not detach expired source ${storage.sourceId}`
+        );
+      else this.seeding.scheduleSeedExpiry(storage);
     }
   }
 

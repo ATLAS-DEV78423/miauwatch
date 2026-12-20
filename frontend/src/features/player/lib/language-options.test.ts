@@ -4,6 +4,7 @@ import {
   isForeignAudio,
   languageOptions,
   preferredAudioLanguage,
+  preferredAudioLanguageOfUnknownTitle,
   withTrackLanguages,
 } from './language-options';
 
@@ -71,6 +72,30 @@ describe('preferredAudioLanguage', () => {
     expect(preferredAudioLanguage({ audio: 'original', subtitles: null }, null)).toBeUndefined();
     expect(preferredAudioLanguage({ audio: 'it', subtitles: null }, 'ja')).toBe('it');
     expect(preferredAudioLanguage({ audio: null, subtitles: null }, 'ja')).toBeUndefined();
+  });
+});
+
+describe('preferredAudioLanguageOfUnknownTitle', () => {
+  const preferences = (audio: { default: string | null; anime: string | null }) => ({
+    interface: null,
+    audio,
+    subtitles: { default: null, anime: null },
+    autoSubtitles: false,
+  });
+
+  it('asks for a language only where anime and everything else would get the same', () => {
+    expect(preferredAudioLanguageOfUnknownTitle(preferences({ default: 'it', anime: null }))).toBe(
+      'it'
+    );
+    expect(
+      preferredAudioLanguageOfUnknownTitle(preferences({ default: 'it', anime: 'ja' }))
+    ).toBeUndefined();
+    expect(
+      preferredAudioLanguageOfUnknownTitle(preferences({ default: 'it', anime: 'original' }))
+    ).toBeUndefined();
+    expect(preferredAudioLanguageOfUnknownTitle(preferences({ default: 'en', anime: 'en' }))).toBe(
+      'en'
+    );
   });
 });
 

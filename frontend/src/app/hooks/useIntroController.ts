@@ -80,8 +80,11 @@ export function scheduleWhenSettled(callback: () => void): () => void {
 export function useIntroController(
   appState: AppState,
   homeEligible: boolean,
-  /** The shared logo was hidden (a page drew its own): it reappears centred, without moving. */
-  logoWasHiddenRef?: { readonly current: boolean }
+  /**
+   * The shared logo is already centred: it was hidden (a page drew its own) and reappears there
+   * without moving, or it finished moving there before Home became eligible.
+   */
+  logoCentredRef?: { readonly current: boolean }
 ) {
   const dispatch = useAppDispatch();
   const introPhase = useAppSelector(selectIntroPhase);
@@ -113,7 +116,7 @@ export function useIntroController(
 
   useEffect(() => {
     if (homeEligible && introPhase === 'pending') {
-      setLogoCentered(!hasShownScreenRef.current || !!logoWasHiddenRef?.current);
+      setLogoCentered(!hasShownScreenRef.current || !!logoCentredRef?.current);
     }
     dispatch(setIntroEligible(homeEligible));
     if (!homeEligible) {
@@ -123,7 +126,7 @@ export function useIntroController(
       setIntroHasStarted(false);
       setLogoSettled(false);
     }
-  }, [dispatch, homeEligible, introPhase, logoWasHiddenRef]);
+  }, [dispatch, homeEligible, introPhase, logoCentredRef]);
 
   // Everything the intro needs is ready; the loading pulse stops and settles before it plays.
   const introReady =

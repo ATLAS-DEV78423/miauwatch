@@ -41,10 +41,12 @@ export const home: Translation<typeof english> = {
   'home.area.configuration': 'Configurazione',
   'home.area.storage': 'Archiviazione',
   'home.area.sources': 'Fonti',
+  'home.area.diagnostics': 'Diagnostica',
   'home.area.server': 'Cambia server',
   'home.areaDescription.configuration': 'Impostazioni del server e integrazioni',
   'home.areaDescription.storage': 'Download e spazio occupato',
   'home.areaDescription.sources': 'Gestisci le fonti e scegli quali controllare per prime',
+  'home.areaDescription.diagnostics': 'Come ogni Guarda ha trovato e avviato la sua fonte',
   'home.noSource': 'Nessuna fonte',
   'home.checking': 'Verifica…',
 };

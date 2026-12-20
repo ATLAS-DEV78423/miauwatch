@@ -30,7 +30,7 @@ repository `builtin:miauwatch` holds the default providers. Admins manage them t
 (`providers`, `updateProvider`, `reorderProviders`, `testProvider`, `repositories`, `addRepository`,
 `removeRepository`, `refreshRepository`). The backend exposes them under `/api/sources`.
 
-A repository is a JSON array fetched over HTTP(S) (256 KB maximum, refreshed daily):
+The service accepts a native JSON array or a Nuvio manifest. Here is a native repository example.
 
 ```json
 [
@@ -47,12 +47,37 @@ A repository is a JSON array fetched over HTTP(S) (256 KB maximum, refreshed dai
 ]
 ```
 
-The implemented provider kinds are `cardigann` (needs `cardigann`), `torznab` (needs
-`baseUrl`) and `stremio` (needs `baseUrl`, the addon's `manifest.json` URL). Shared types also declare `http`, but the runtime registry does not create an HTTP
-provider; do not advertise or install it as a working integration. A repository never overwrites a provider owned by another repository; the conflict is
-reported in its `lastError`. Refreshing updates a provider's definition when its `version` changes
-and keeps the admin's `enabled`, `priority` and settings. Settings named like passwords or API keys
-are masked in responses.
+The service supports `cardigann` (needs `cardigann`), `torznab` (needs `baseUrl`),
+`stremio` (needs the addon's manifest URL in `baseUrl`) and `script`. The registry does
+not implement the shared `http` kind. A repository conflict appears in `lastError`.
+Version updates preserve admin preferences except for scripts, which require fresh approval.
+
+### External scripts
+
+Add a Nuvio manifest URL with a `scrapers` array. Use a URL pinned to a reviewed revision.
+The service resolves each scraper's `filename` on the manifest origin and installs it disabled.
+The first test or enable pins the downloaded bundle by SHA-256. Nuvio does not supply a trusted
+digest. A version change disables the script and clears its settings and session.
+
+1. Test while disabled to load the bundle and check its digest without running a live search.
+2. Enter approved HTTPS hostnames in `allowedHosts`, separated by commas. Include metadata,
+   redirect, media and subtitle hosts. A pattern like `*.media.example.com` covers subdomains
+   only. Enable and test to run a sample search and see missing hosts. Review each before adding it.
+3. Optionally enter `scriptSettings` as a flat JSON object of strings, numbers and booleans.
+   The script can read these through `globalThis.SCRAPER_SETTINGS`. Keep credentials out.
+4. For a reviewed script, the optional `session` field accepts `https://site.example.com sid=value`.
+   Approve the exact hostname first. The service encrypts the cookie jar, applies rotations on
+   requests to that origin and withholds its cookies from the script and playback links.
+   Scripts can read authenticated responses. Clear the field to disconnect or replace the cookie
+   after expiration. There is no background keep-alive.
+
+Bundles export `getStreams` on `module.exports` or `globalThis`. Nuvio receives the TMDB ID
+as a string, `movie` or `tv`, season and episode. Native `kind: "script"` entries supply
+`scriptUrl` and `sha256` and receive one context object including `ids` and `settings`.
+Each call runs in a fresh QuickJS worker. Return an array of HTTPS files or HLS streams.
+
+Run `NUVIO_PROVIDERS_DIR=/path/to/checkout/providers bun test tests/script.test.ts` here to
+validate an external checkout offline. Its `manifest.json` must sit beside the `providers` directory.
 
 ### Target languages
 

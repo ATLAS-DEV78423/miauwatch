@@ -350,25 +350,38 @@ describe('StorageService', () => {
         {} as never,
         {} as never
       );
-      const reservationOf = (
+      const reservation = (
         lifecycle as unknown as {
           getSelectedFilesReservation: (
             source: unknown,
-            paths: string[],
-            knownLayout?: EncryptedStorageLayout
+            filePath: string,
+            claim: unknown,
+            options: unknown,
+            storage: unknown,
+            layout: EncryptedStorageLayout
           ) => Promise<{ bytes: number; known: boolean }>;
         }
       ).getSelectedFilesReservation.bind(lifecycle);
+      // The other paths count once they are claimed live, beside the file being claimed.
+      const reservationOf = (paths: string[]) => {
+        storageService.getLiveClaims = async () =>
+          paths.slice(1).map(path => ({ path, kind: 'playback' })) as never;
+        return reservation(
+          { id: source.id, size: 0 },
+          paths[0]!,
+          { kind: 'playback' },
+          {},
+          null,
+          layout
+        );
+      };
 
       // Claiming all 11 files adds 2 boundary pieces each (2272 uncapped); the min() caps at the pack.
-      await expect(
-        reservationOf(
-          { size: 0 },
-          files.map(file => file.path),
-          layout
-        )
-      ).resolves.toEqual({ bytes: packBytes, known: true });
-      await expect(reservationOf({ size: 0 }, ['movie.mkv'], layout)).resolves.toEqual({
+      await expect(reservationOf(files.map(file => file.path))).resolves.toEqual({
+        bytes: packBytes,
+        known: true,
+      });
+      await expect(reservationOf(['movie.mkv'])).resolves.toEqual({
         bytes: 1600 + 2 * pieceLength,
         known: true,
       });

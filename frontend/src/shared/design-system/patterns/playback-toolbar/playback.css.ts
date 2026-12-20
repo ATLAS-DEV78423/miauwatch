@@ -70,6 +70,15 @@ export const controlsEnd = style({
   },
 });
 
+/** Read-only details above the seek bar, at the end of the line. */
+export const status = style({
+  display: 'flex',
+  justifyContent: 'flex-end',
+  marginBottom: space.xs,
+  fontSize: typeScale.caption.fontSize,
+  lineHeight: typeScale.caption.lineHeight,
+});
+
 /** The primary control (play/pause), then the seek bar filling the rest. */
 export const seekRow = style({
   display: 'flex',

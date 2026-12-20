@@ -80,7 +80,11 @@ const playbackDeliveryFrameSchema = z.object({
       delivery: playbackDeliveryDetailsSchema,
       streamUrl: backendStreamUrlSchema,
     }),
-    z.object({ type: z.literal('recreate'), reason: z.string() }),
+    z.object({
+      type: z.literal('recreate'),
+      reason: z.string(),
+      sourceFailed: z.boolean().optional(),
+    }),
     z.object({ type: z.literal('unprobed') }),
     z.object({
       type: z.literal('audio-found'),
@@ -239,7 +243,8 @@ export interface RealtimePlaybackDelivery {
         delivery: NonNullable<CreatePlaybackSessionResponse['delivery']>;
         streamUrl: string;
       }
-    | { type: 'recreate'; reason: string }
+    /** `sourceFailed`: the session's source stopped delivering data; don't ask for it again. */
+    | { type: 'recreate'; reason: string; sourceFailed?: boolean }
     /** The probe gave up: the direct stream stands. */
     | { type: 'unprobed' }
     /** Another source has audio in the viewer's language, which this one lacks. */
@@ -251,6 +256,16 @@ export interface RealtimePlaybackPieces {
   type: 'playback-pieces';
   playbackId: string;
   ranges: Array<[number, number]>;
+  /** How fast the playback's source moves data (bytes per second, 5-second averages). */
+  transfer?: RealtimePlaybackTransfer;
+}
+
+export interface RealtimePlaybackTransfer {
+  seeders?: number;
+  leechers?: number;
+  downloadSpeed: number;
+  uploadSpeed: number;
+  peers: number;
 }
 
 /**
@@ -274,6 +289,7 @@ export interface RealtimeServerNetwork {
 
 export interface RealtimeFocus {
   type: 'focus';
+  preferences?: import('@features/preload/api/preload.api').PreloadPreferences;
   subtitleLanguage?: string;
   clientSequence: number;
   navigationRevision: number;

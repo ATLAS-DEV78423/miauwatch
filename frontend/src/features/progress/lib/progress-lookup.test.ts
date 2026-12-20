@@ -41,6 +41,12 @@ describe('progressByMedia', () => {
     expect(progressByMedia([completed, suggestion]).get('show:7')).toBe(suggestion);
   });
 
+  it('builds one lookup per progress array, shared by every row', () => {
+    const progress = [entry({})];
+    expect(progressByMedia(progress)).toBe(progressByMedia(progress));
+    expect(progressByMedia([...progress])).not.toBe(progressByMedia(progress));
+  });
+
   it('passes over playback Continue watching skips, as its row does', () => {
     const episode = (episodeNumber: number, overrides: Partial<ProgressEntry>) =>
       entry({

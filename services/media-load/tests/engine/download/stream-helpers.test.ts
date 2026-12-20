@@ -2,7 +2,7 @@ import { resumeRangeStart } from '../../../src/engine/download/claim-requests';
 import { claimInput } from '../../../src/engine/download/claim-selection';
 import { READAHEAD_PRIORITY, RESUME_HEADER_BYTES } from '../../../src/engine/download/constants';
 import { ReadaheadWindow, streamHeaders } from '../../../src/engine/download/file-streamer';
-import type { StreamSelectingTorrent } from '../../../src/engine/download/types';
+import type { Download } from '../../../src/engine/download/types';
 import type { AnyMock } from '../../helpers/engine';
 
 const MiB = 1024 * 1024;
@@ -38,7 +38,7 @@ describe('ReadaheadWindow', () => {
 
   it('moves one stream selection with the reader, within the file', () => {
     const selecting = torrent();
-    const window = new ReadaheadWindow(selecting as unknown as StreamSelectingTorrent, 4, 10);
+    const window = new ReadaheadWindow(selecting as unknown as Download, 4, 10);
 
     window.move(2);
     window.move(2);
@@ -58,11 +58,7 @@ describe('ReadaheadWindow', () => {
   it('deselects its window when the torrent stops being attached', () => {
     const selecting = torrent();
     let attached: typeof selecting | undefined = selecting;
-    const window = new ReadaheadWindow(
-      () => attached as unknown as StreamSelectingTorrent | undefined,
-      4,
-      10
-    );
+    const window = new ReadaheadWindow(() => attached as unknown as Download | undefined, 4, 10);
     window.move(2);
     attached = undefined;
     window.move(3);
@@ -74,9 +70,9 @@ describe('ReadaheadWindow', () => {
 
   it('selects nothing for an inspection read or a destroyed torrent', () => {
     const selecting = torrent();
-    new ReadaheadWindow(selecting as unknown as StreamSelectingTorrent, 0, 10).move(1);
+    new ReadaheadWindow(selecting as unknown as Download, 0, 10).move(1);
     selecting.destroyed = true;
-    new ReadaheadWindow(selecting as unknown as StreamSelectingTorrent, 4, 10).move(1);
+    new ReadaheadWindow(selecting as unknown as Download, 4, 10).move(1);
     new ReadaheadWindow(null, 4, 10).move(1);
     expect(selecting._select).not.toHaveBeenCalled();
   });
@@ -94,7 +90,7 @@ describe('ReadaheadWindow following the attached torrent', () => {
   it('selects on a torrent attached after the stream opened, its missing pieces first', () => {
     const source: { attached?: ReturnType<typeof torrent> } = {};
     const window = new ReadaheadWindow(
-      () => source.attached as unknown as StreamSelectingTorrent | undefined,
+      () => source.attached as unknown as Download | undefined,
       4,
       10
     );
@@ -110,12 +106,7 @@ describe('ReadaheadWindow following the attached torrent', () => {
   it('prioritizes the window again once the network is back', () => {
     const selecting = torrent();
     let online = true;
-    const window = new ReadaheadWindow(
-      selecting as unknown as StreamSelectingTorrent,
-      4,
-      10,
-      () => online
-    );
+    const window = new ReadaheadWindow(selecting as unknown as Download, 4, 10, () => online);
     window.move(2);
     expect(selecting.critical).not.toHaveBeenCalled();
     online = false;

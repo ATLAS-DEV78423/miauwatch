@@ -3,7 +3,9 @@ import { FocusScope, NavigationProvider } from '@shared/navigation';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 
+import { LanguageButtons } from './LanguageButtons';
 import { PlayerControls } from './PlayerControls';
+import { PeerCounts, TransferRates } from './SourceStats';
 
 /** The player's navigation layer, as PlayerView provides it. */
 const PlayerScope = ({ children }: { children: ReactNode }) => (
@@ -116,7 +118,9 @@ const audioSource = (id: number, overrides: Partial<AudioSourceDto>): AudioSourc
   sourceType: 'WEB' as AudioSourceDto['sourceType'],
   videoCodec: 'X264' as AudioSourceDto['videoCodec'],
   size: 2.4 * 1024 ** 3,
+  transport: 'torrent',
   broadcasters: 20,
+  watchers: 6,
   releaseLanguages: [],
   audioTracks: null,
   ...overrides,
@@ -133,6 +137,8 @@ const knownSources = [
     releaseLanguages: ['lt'],
   }),
   audioSource(4, { releaseLanguages: ['it'] }),
+  // A direct link: no swarm, so a Direct badge in place of its peers
+  audioSource(5, { transport: 'http', broadcasters: 0, watchers: 0, releaseLanguages: ['it'] }),
 ];
 
 /** The audio panel: the file's tracks, and sources in other languages to search and play. */
@@ -166,6 +172,30 @@ function AudioFlow() {
           onSubtitleOffsetChange={() => {}}
           subtitlePreferencesKey={null}
           overlayContainer={player}
+          languageButtons={
+            <LanguageButtons
+              options={[
+                { kind: 'audio', audioLanguage: 'en', audioTrackIndex: 0, subtitleLanguage: null },
+                {
+                  kind: 'subtitled',
+                  audioLanguage: 'en',
+                  audioTrackIndex: 0,
+                  subtitleLanguage: 'en',
+                },
+              ]}
+              audioTrackIndex={trackIndex}
+              subtitleLanguage={null}
+              onChoose={option => setTrackIndex(option.audioTrackIndex)}
+            />
+          }
+          sourceStats={
+            <>
+              <PeerCounts seeders={233} leechers={244} />
+              <span style={{ marginLeft: '0.75em' }}>
+                <TransferRates download={1_240_000} upload={86_000} />
+              </span>
+            </>
+          }
           audioTracks={audioTracks}
           selectedAudioTrackIndex={trackIndex}
           onSelectAudioTrack={setTrackIndex}

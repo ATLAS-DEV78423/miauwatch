@@ -46,6 +46,8 @@ interface HostOptions {
   refuse?: () => boolean;
   ranges?: boolean;
   playlist?: string;
+  /** What a segment holds instead of its TS packets. */
+  segmentBody?: (index: number) => Uint8Array<ArrayBuffer>;
 }
 
 function host(options: HostOptions = {}) {
@@ -75,9 +77,8 @@ function host(options: HostOptions = {}) {
         );
       const segment = /^\/s\/seg_(\d)\.ts\.jpg$/.exec(url.pathname);
       if (!segment) return new Response('missing', { status: 404 });
-      const body = options.prefix
-        ? concat(PREFIX, SEGMENTS[Number(segment[1])]!)
-        : SEGMENTS[Number(segment[1])]!;
+      const own = options.segmentBody?.(Number(segment[1])) ?? SEGMENTS[Number(segment[1])]!;
+      const body = options.prefix ? concat(PREFIX, own) : own;
       const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers.get('range') ?? '');
       if (!range || options.ranges === false)
         return new Response(body, { headers: { 'content-length': String(body.length) } });
@@ -312,11 +313,79 @@ describe('parseHlsPlaylist', () => {
     expect(parsed).toEqual({
       kind: 'media',
       segments: [
-        { url: new URL('https://cdn.example/a/all.ts'), range: { offset: 0, length: 100 } },
-        { url: new URL('https://cdn.example/a/all.ts'), range: { offset: 100, length: 50 } },
-        { url: new URL('https://cdn.example/other.ts') },
+        {
+          url: new URL('https://cdn.example/a/all.ts'),
+          range: { offset: 0, length: 100 },
+          duration: 6,
+        },
+        {
+          url: new URL('https://cdn.example/a/all.ts'),
+          range: { offset: 100, length: 50 },
+          duration: 6,
+        },
+        { url: new URL('https://cdn.example/other.ts'), duration: 6 },
       ],
     });
+  });
+
+  it("lists the chosen variant's audio renditions, the default first", () => {
+    expect(
+      parseHlsPlaylist(
+        '#EXTM3U\n' +
+          '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="lo",NAME="English",LANGUAGE="en",URI="lo-en.m3u8"\n' +
+          '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="hi",NAME="English",LANGUAGE="en",URI="en.m3u8"\n' +
+          '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="hi",NAME="Italiano, doppiato",LANGUAGE="it",DEFAULT=YES,URI="it.m3u8"\n' +
+          '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="hi",NAME="English again",LANGUAGE="en",URI="en.m3u8"\n' +
+          '#EXT-X-STREAM-INF:BANDWIDTH=900,AUDIO="lo"\nlow.m3u8\n' +
+          '#EXT-X-STREAM-INF:BANDWIDTH=5000,AUDIO="hi"\nhigh.m3u8\n',
+        base
+      )
+    ).toEqual({
+      kind: 'master',
+      variant: new URL('https://cdn.example/a/high.m3u8'),
+      subtitles: [],
+      audio: [
+        {
+          url: new URL('https://cdn.example/a/it.m3u8'),
+          language: 'it',
+          name: 'Italiano, doppiato',
+          isDefault: true,
+        },
+        {
+          url: new URL('https://cdn.example/a/en.m3u8'),
+          language: 'en',
+          name: 'English',
+          isDefault: false,
+        },
+      ],
+    });
+  });
+
+  it('names the audio a variant carries itself', () => {
+    expect(
+      parseHlsPlaylist(
+        '#EXTM3U\n' +
+          '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="Deutsch",LANGUAGE="de",DEFAULT=YES\n' +
+          '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="Italiano",LANGUAGE="it",URI="it.m3u8"\n' +
+          '#EXT-X-STREAM-INF:BANDWIDTH=1,AUDIO="a"\nv.m3u8\n',
+        base
+      )
+    ).toMatchObject({
+      muxed: { language: 'de', isDefault: true },
+      audio: [{ language: 'it' }],
+    });
+  });
+
+  it('keeps listed audio the variant carries itself even when no language is named', () => {
+    expect(
+      parseHlsPlaylist(
+        '#EXTM3U\n' +
+          '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="Main",DEFAULT=YES\n' +
+          '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="Italiano",LANGUAGE="it",URI="it.m3u8"\n' +
+          '#EXT-X-STREAM-INF:BANDWIDTH=1,AUDIO="a"\nv.m3u8\n',
+        base
+      )
+    ).toMatchObject({ muxed: { isDefault: true }, audio: [{ language: 'it' }] });
   });
 
   it('refuses streams that cannot be one TS file', () => {
@@ -336,11 +405,6 @@ describe('parseHlsPlaylist', () => {
     expect(
       refused('#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:6,\na.m4s\n#EXT-X-ENDLIST\n')
     ).toContain('fMP4');
-    expect(
-      refused(
-        '#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",URI="audio.m3u8"\n#EXT-X-STREAM-INF:BANDWIDTH=1,AUDIO="a"\nv.m3u8\n'
-      )
-    ).toContain('audio apart');
     expect(refused('#EXTM3U\n#EXT-X-ENDLIST\n')).toContain('no segment');
   });
 });
@@ -362,6 +426,75 @@ it('finds where the TS data starts and which segment holds a byte', () => {
 });
 
 describe('HlsReader', () => {
+  it('keeps layouts separate when the same playlist URL uses different credentials', async () => {
+    const reader = new HlsReader({
+      allowInternal: true,
+      resolve: async () => [],
+      fetch: async (url, init) => {
+        if (url.pathname === '/index.m3u8') {
+          const token = new Headers(init.headers).get('authorization');
+          return new Response(`#EXTM3U\n${token}.ts\n#EXT-X-ENDLIST`);
+        }
+        return new Response(tsPackets(2, 1), { headers: { 'content-length': '376' } });
+      },
+    });
+    const url = 'https://example.org/index.m3u8';
+    const first = { url, headers: { authorization: 'first' } };
+    const second = { url, headers: { authorization: 'second' } };
+    await reader.layout(first, 'video');
+    const layout = await reader.layout(second, 'video');
+    expect(layout.segments[0]!.url.pathname).toBe('/second.ts');
+    reader.forget(first);
+    expect(await reader.layout(second, 'video')).toBe(layout);
+  });
+
+  it('goes on learning after a caller gives up, but stops at the network fence', async () => {
+    let probe: AbortSignal | undefined;
+    const reader = new HlsReader({
+      allowInternal: true,
+      resolve: async () => [],
+      fetch: async (url, init) => {
+        if (url.pathname === '/index.m3u8') return new Response('#EXTM3U\nslow.ts\n#EXT-X-ENDLIST');
+        probe = init.signal!;
+        return new Promise<Response>((_, reject) => {
+          probe!.addEventListener('abort', () => reject(probe!.reason), { once: true });
+        });
+      },
+    });
+    const link = { url: 'https://example.org/index.m3u8', headers: {} };
+    const caller = new AbortController();
+    const waiting = reader.layout(link, 'video', caller.signal);
+    await Bun.sleep(5);
+    caller.abort(new Error('gave up'));
+    await expect(waiting).rejects.toThrow('gave up');
+    expect(probe?.aborted).toBe(false);
+    const shared = reader.layout(link, 'video');
+    reader.stop();
+    await expect(shared).rejects.toThrow('The connection is not protected');
+    expect(probe?.aborted).toBe(true);
+  });
+
+  it('aborts sibling probes when a segment is refused', async () => {
+    let sibling: AbortSignal | undefined;
+    const reader = new HlsReader({
+      allowInternal: true,
+      resolve: async () => [],
+      fetch: async (url, init) => {
+        if (url.pathname === '/index.m3u8')
+          return new Response('#EXTM3U\nfail.ts\nslow.ts\n#EXT-X-ENDLIST');
+        if (url.pathname === '/fail.ts') return new Response(null, { status: 403 });
+        sibling = init.signal!;
+        return new Promise<Response>((_, reject) => {
+          sibling!.addEventListener('abort', () => reject(sibling!.reason), { once: true });
+        });
+      },
+    });
+    await expect(
+      reader.layout({ url: 'https://example.org/index.m3u8', headers: {} }, 'video')
+    ).rejects.toThrow('403');
+    expect(sibling?.aborted).toBe(true);
+  });
+
   it('learns the layout through a master playlist and reads any range of the concatenation', async () => {
     const server = host({ prefix: true });
     stops.push(server.stop);
@@ -446,6 +579,118 @@ describe('HlsReader', () => {
     // The segment is missing (404): the host's own status surfaces.
     expect(error.message).toContain('404');
   });
+
+  it('refuses segments that are not MPEG-TS from their first byte', async () => {
+    // Packed AAC (ADTS frames): sized like any segment, but no TS file.
+    const adts = new Uint8Array(4096).map((_, index) => (index % 256 === 0 ? 0xff : 0xf1));
+    const server = host({ segmentBody: () => adts });
+    stops.push(server.stop);
+    const plain = await reader()
+      .layout({ url: `${server.url}/1080/index.m3u8`, headers: {}, format: 'hls' }, 'video')
+      .catch(error => error);
+    expect(plain).toMatchObject({ status: 'add_error' });
+    expect(plain.message).toContain('MPEG-TS');
+
+    // Byte ranges, whose sizes the playlist gives, are checked too.
+    const ranged = host({
+      segmentBody: () => adts,
+      playlist:
+        '#EXTM3U\n#EXT-X-VERSION:4\n#EXTINF:6,\n#EXT-X-BYTERANGE:2048@0\n/s/seg_0.ts.jpg\n' +
+        '#EXTINF:6,\n#EXT-X-BYTERANGE:2048\n/s/seg_0.ts.jpg\n#EXT-X-ENDLIST\n',
+    });
+    stops.push(ranged.stop);
+    const error = await reader()
+      .layout({ url: `${ranged.url}/1080/index.m3u8`, headers: {}, format: 'hls' }, 'video')
+      .catch(error => error);
+    expect(error).toMatchObject({ status: 'add_error' });
+  });
+
+  it('reads the playlist again once its link was refused', async () => {
+    let refuse = false;
+    const server = host({ refuse: () => refuse });
+    stops.push(server.stop);
+    const link: HttpLink = { url: `${server.url}/1080/index.m3u8`, headers: {}, format: 'hls' };
+    const hls = reader();
+    const download = new HttpTorrent({
+      hash: 'c'.repeat(40),
+      filename: 'Episode 02.ts',
+      size: 0,
+      path: dir,
+      allowInternal: true,
+      hls,
+      link: () => link,
+      onLinkRefused: () => undefined,
+      openStore: (pieceLength, length) =>
+        new EncryptedChunkStore(pieceLength, {
+          path: dir,
+          files: [{ path: 'Episode 02.ts', length, offset: 0 }],
+          length,
+          encryptionKey: 'test-key',
+          encryptionVersion: 2,
+          filenameSalt: 'a'.repeat(64),
+          contentSalt: 'b'.repeat(64),
+        }),
+    });
+    await download.attach();
+    refuse = true;
+    const failed = new Promise(resolve => download.once('error', resolve));
+    download.files[0]!.select();
+    expect(await failed).toMatchObject({ status: 'source_link_expired' });
+
+    // The fresh link (here the same URL, as a cookie refresh would leave it) is read afresh.
+    refuse = false;
+    const playlistReads = () =>
+      server.seen.filter(request => request.path === '/1080/index.m3u8').length;
+    const before = playlistReads();
+    await hls.layout(link, 'video');
+    expect(playlistReads()).toBe(before + 1);
+  });
+
+  it('reads segments with the link its layout came from, even once a newer one is sent', async () => {
+    const server = host();
+    stops.push(server.stop);
+    const first: HttpLink = {
+      url: `${server.url}/1080/index.m3u8`,
+      headers: { referer: 'https://first.example/' },
+      format: 'hls',
+    };
+    let current = first;
+    const download = new HttpTorrent({
+      hash: 'd'.repeat(40),
+      filename: 'Episode 03.ts',
+      size: 0,
+      path: dir,
+      allowInternal: true,
+      hls: reader(),
+      link: () => current,
+      onLinkRefused: () => undefined,
+      openStore: (pieceLength, length) =>
+        new EncryptedChunkStore(pieceLength, {
+          path: dir,
+          files: [{ path: 'Episode 03.ts', length, offset: 0 }],
+          length,
+          encryptionKey: 'test-key',
+          encryptionVersion: 2,
+          filenameSalt: 'a'.repeat(64),
+          contentSalt: 'b'.repeat(64),
+        }),
+    });
+    await download.attach();
+    const asked = server.seen.length;
+    // A second link arrives (two calls resolved one each) while the first's layout is in use.
+    current = {
+      ...first,
+      url: `${server.url}/master.m3u8`,
+      headers: { referer: 'https://second.example/' },
+    };
+    const done = new Promise(resolve => download.once('done', resolve));
+    download.files[0]!.select();
+    await done;
+    expect(
+      server.seen.slice(asked).every(request => request.referer === 'https://first.example/')
+    ).toBe(true);
+    download.destroy();
+  });
 });
 
 describe('HlsReader subtitle rendition learning', () => {
@@ -477,9 +722,16 @@ describe('HlsReader subtitle rendition learning', () => {
         language: 'en',
         length: en0.length + en1.length,
         segments: [
-          { url: new URL(`${server.url}/subs/en0.vtt`), skip: 0, length: en0.length, offset: 0 },
+          {
+            url: new URL(`${server.url}/subs/en0.vtt`),
+            duration: 2,
+            skip: 0,
+            length: en0.length,
+            offset: 0,
+          },
           {
             url: new URL(`${server.url}/subs/en1.vtt`),
+            duration: 2,
             skip: 0,
             length: en1.length,
             offset: en0.length,
@@ -494,6 +746,7 @@ describe('HlsReader subtitle rendition learning', () => {
           {
             url: new URL(`${server.url}/subs/all.vtt`),
             range: { offset: 0, length: 100 },
+            duration: 2,
             skip: 0,
             length: 100,
             offset: 0,
@@ -501,6 +754,7 @@ describe('HlsReader subtitle rendition learning', () => {
           {
             url: new URL(`${server.url}/subs/all.vtt`),
             range: { offset: 100, length: 50 },
+            duration: 2,
             skip: 0,
             length: 50,
             offset: 100,

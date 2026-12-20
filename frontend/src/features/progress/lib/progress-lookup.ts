@@ -13,15 +13,27 @@ const entryKey = (entry: ProgressEntry) =>
       ? `show:${entry.playable.showMediaId}`
       : null;
 
+const EMPTY: ReadonlyMap<string, ProgressEntry> = new Map();
+/** One lookup per progress array: every Home row is given the same one. */
+const lookups = new WeakMap<readonly ProgressEntry[], ReadonlyMap<string, ProgressEntry>>();
+
 /**
- * The progress each card shows, by `progressKey`: the entry Continue watching would pick. Built once per progress change, so a card
- * receives its own entry instead of scanning every entry on each render.
+ * The progress each card shows, by `progressKey`: the entry Continue watching would pick. Built
+ * once per progress array and shared by every row that receives it, so a row mounting on a move
+ * doesn't rebuild it, and a card receives its own entry instead of scanning every entry.
  */
 export function progressByMedia(
   progress: readonly ProgressEntry[] | undefined
-): Map<string, ProgressEntry> {
+): ReadonlyMap<string, ProgressEntry> {
+  if (!progress) return EMPTY;
+  let lookup = lookups.get(progress);
+  if (!lookup) lookups.set(progress, (lookup = buildLookup(progress)));
+  return lookup;
+}
+
+function buildLookup(progress: readonly ProgressEntry[]): Map<string, ProgressEntry> {
   const result = new Map<string, ProgressEntry>();
-  for (const entry of currentProgress(progress ?? [])) {
+  for (const entry of currentProgress(progress)) {
     const key = entryKey(entry);
     if (!key) continue;
     const current = result.get(key);

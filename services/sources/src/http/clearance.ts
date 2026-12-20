@@ -5,6 +5,8 @@ export interface SolverCookie {
   domain?: string;
   path?: string;
   expires?: number;
+  /** Sent only over https. */
+  secure?: boolean;
 }
 export interface Clearance {
   /** The `Cookie` header value to send. */
@@ -20,6 +22,8 @@ interface StoredCookie {
   /** Whether subdomains of `domain` receive it (a `Domain` attribute was set). */
   subdomains: boolean;
   path: string;
+  /** Sent only over https. */
+  secure: boolean;
   expiresAt: number;
 }
 interface Solve {
@@ -55,14 +59,18 @@ export class ClearanceJar {
     const now = this.now();
     const kept = cookies.flatMap((cookie): StoredCookie[] => {
       if (!cookie.name || typeof cookie.value !== 'string') return [];
-      const domain = (cookie.domain ?? '').toLowerCase().replace(/^\./, '');
+      const reported = (cookie.domain ?? '').toLowerCase();
+      // A browser reports a `Domain` cookie with a leading dot; a host-only one by its bare host,
+      // which its subdomains must not receive.
+      const domain = reported.replace(/^\./, '');
       // A solver page may set cookies for other sites (ads, CDNs); keep only ones this host gets.
       const stored: StoredCookie = {
         name: cookie.name,
         value: cookie.value,
         domain: domain || hostname,
-        subdomains: !!domain,
+        subdomains: reported.startsWith('.'),
         path: cookie.path?.startsWith('/') ? cookie.path : '/',
+        secure: cookie.secure === true,
         expiresAt: Math.min(
           cookie.expires && cookie.expires > 0 ? cookie.expires * 1000 : now + SESSION_TTL_MS,
           now + MAX_TTL_MS
@@ -88,7 +96,11 @@ export class ClearanceJar {
     for (const solve of candidates) {
       if (!solve) continue;
       const cookies = solve.cookies.filter(
-        c => c.expiresAt > now && domainMatches(c, hostname) && pathMatches(c, url.pathname || '/')
+        c =>
+          c.expiresAt > now &&
+          domainMatches(c, hostname) &&
+          pathMatches(c, url.pathname || '/') &&
+          (!c.secure || url.protocol === 'https:')
       );
       if (cookies.length)
         return {

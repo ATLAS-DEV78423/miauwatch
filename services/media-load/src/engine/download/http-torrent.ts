@@ -19,12 +19,13 @@ import {
   type RequestOptions,
 } from './http-request';
 import { prefixPieces } from './layout';
+import type { Download, DownloadFile } from './types';
 
 export type { HttpFetch } from './http-request';
 
 /**
  * An http source driven like a torrent. The rest of the engine (claims, readahead, the file
- * streamer, completion, storage) works on WebTorrent's `Torrent`: its selections, critical
+ * streamer, completion, storage) uses the shared `Download` contract: its selections, critical
  * ranges, bitfield, `verified` events and chunk store. This class offers that same surface for
  * one file fetched with HTTP range requests, written piece by piece into the same encrypted
  * store, so an http source needs no other code path once it is attached.
@@ -67,8 +68,11 @@ export interface HttpTorrentOptions {
   ) => EncryptedChunkStore;
   /** The current link; undefined once refused or never sent. */
   link: () => HttpLink | undefined;
-  /** The link was refused: forget it, so the next attach asks the host for another. */
-  onLinkRefused: () => void;
+  /**
+   * `link` was refused: forget it, so the next attach asks the host for another. A newer link
+   * the host sent meanwhile is not the one refused, and stays.
+   */
+  onLinkRefused: (link: HttpLink) => void;
   /** Pieces already in the store (WebTorrent's bitfield bytes). */
   bitfield?: Uint8Array;
   priority?: number;
@@ -113,23 +117,13 @@ interface Selection {
   isStreamSelection: boolean;
 }
 
-/** A file of an http source (the video, plus any HLS subtitle sidecars), as a torrent's entry. */
-export interface HttpTorrentFile {
-  path: string;
-  name: string;
-  length: number;
-  offset: number;
-  select(priority?: number): void;
-  deselect(): void;
-}
-
-export class HttpTorrent extends EventEmitter {
+export class HttpTorrent extends EventEmitter implements Download {
   readonly infoHash: string;
   readonly name: string;
   readonly path: string;
   readonly pieceLength = HTTP_PIECE_LENGTH;
   length: number;
-  files: HttpTorrentFile[] = [];
+  files: DownloadFile[] = [];
   /** A placeholder per piece, null once verified, as WebTorrent keeps them. */
   pieces: Array<object | null> = [];
   bitfield: PieceBitfield = new PieceBitfield(0);
@@ -144,9 +138,6 @@ export class HttpTorrent extends EventEmitter {
   readonly uploaded = 0;
   readonly uploadSpeed = 0;
   readonly numPeers = 0;
-  readonly wires: never[] = [];
-  readonly torrentFile = undefined;
-  readonly magnetURI = '';
   /** Whether the host honours range requests; without them pieces come in order from the start. */
   rangeSupport = true;
 
@@ -159,6 +150,8 @@ export class HttpTorrent extends EventEmitter {
   private readonly hlsReader: HlsReader;
   /** The HLS stream's layout; null for a plain file. */
   private hls: HlsLayout | null = null;
+  /** The link the HLS layout was read with: its segment URLs and credentials belong together. */
+  private hlsLink: HttpLink | null = null;
   private readonly now: () => number;
   private retries = 0;
   private downloadCap = 0;
@@ -196,10 +189,11 @@ export class HttpTorrent extends EventEmitter {
     try {
       if (link.format === 'hls') {
         this.hls = await this.hlsReader.layout(link, videoStem(this.name), probe);
+        this.hlsLink = link;
         videoLength = this.hls.length;
         this.rangeSupport = true;
       } else {
-        const response = await this.request(0, 0, probe);
+        const response = await this.request(link, 0, 0, probe);
         void response.body?.cancel().catch(() => undefined);
         videoLength =
           response.status === 206 ? contentRangeTotal(response) : contentLength(response);
@@ -207,10 +201,16 @@ export class HttpTorrent extends EventEmitter {
       }
     } catch (error) {
       if (this.paused && controller.signal.aborted) throw fenced();
+      // The code the host refreshes links on.
+      if (error instanceof LinkRefusedError) {
+        this.refused(link);
+        throw new ErrorWithStatus(error.message, 'source_link_expired');
+      }
       throw error;
     } finally {
       this.requests.delete(controller);
     }
+    probe.throwIfAborted();
     if (!videoLength)
       throw new ErrorWithStatus('The http source did not report its size', 'add_error');
     // The provider reported the video's size; sidecars appended below are not part of it.
@@ -236,7 +236,7 @@ export class HttpTorrent extends EventEmitter {
       this.bitfield.get(index) ? null : {}
     );
     this.store = this.options.openStore(this.pieceLength, total, specs);
-    this.files = specs.map(spec => {
+    this.files = specs.map((spec): DownloadFile => {
       const { firstPiece, lastPiece } = prefixPieces(
         spec.offset,
         spec.length,
@@ -297,6 +297,18 @@ export class HttpTorrent extends EventEmitter {
 
   _deselect(from: number, to: number, isStreamSelection = false) {
     this.deselect(from, to, isStreamSelection);
+  }
+
+  /**
+   * A piece whose data was deleted (storage reclaimed its file): missing again, so it is fetched
+   * again while something selects it. WebTorrent's own method of the same name.
+   */
+  _markUnverified(index: number) {
+    if (index < 0 || index >= this.pieces.length || this.pieces[index] !== null) return;
+    this.pieces[index] = {};
+    this.bitfield.set(index, false);
+    this.done = false;
+    this.schedule();
   }
 
   /** Fetch these pieces before anything else, until they are verified. */
@@ -392,7 +404,9 @@ export class HttpTorrent extends EventEmitter {
       if (complete) this.criticalRanges.splice(index, 1);
     }
     const limit = this.rangeSupport ? CONNECTIONS : 1;
-    while (this.requests.size < limit) {
+    // A run can fail before its first wait (no current link) and destroy the download, freeing
+    // its slot at once: without this check the loop would start it again forever.
+    while (this.requests.size < limit && !this.destroyed && !this.paused) {
       const first = this.rangeSupport ? this.nextPiece() : this.firstMissingFromStart();
       if (first === undefined) return;
       let last = first;
@@ -428,15 +442,22 @@ export class HttpTorrent extends EventEmitter {
       );
     };
     watch();
+    // The link this run asks with: only it is forgotten if its host refuses it.
+    let link: HttpLink | undefined;
     try {
+      const current = this.currentLink();
+      // An HLS run reads the segments its layout lists, so with the link that layout came from:
+      // a newer link has its own segment URLs, read when the download attaches again.
+      link = this.hlsLink ?? current;
       const start = first * this.pieceLength;
       const end = Math.min(this.length, (last + 1) * this.pieceLength) - 1;
       const chunks = this.hls
-        ? this.hlsChunks(start, end, controller.signal)
-        : await this.fileChunks(first, start, end, controller.signal);
+        ? this.hlsChunks(link, start, end, controller.signal)
+        : await this.fileChunks(link, first, start, end, controller.signal);
       let buffer: Uint8Array = new Uint8Array(0);
       for await (const value of chunks) {
-        watch();
+        // Writing to the store and waiting on the download cap are not the host stalling.
+        clearTimeout(stall);
         this.received += value.length;
         this.samples.push([this.now(), value.length]);
         buffer = concat(buffer, value);
@@ -448,6 +469,7 @@ export class HttpTorrent extends EventEmitter {
         }
         if (this.downloadCap) await this.throttle(value.length);
         if (piece > last || controller.signal.aborted) break;
+        watch();
       }
       const stalled = controller.signal.reason instanceof StallError;
       if (piece <= last && (stalled || !controller.signal.aborted))
@@ -457,7 +479,7 @@ export class HttpTorrent extends EventEmitter {
       if (this.destroyed) return;
       // Paused or destroyed: not a failure. A stall is, and is retried.
       if (controller.signal.aborted && !(controller.signal.reason instanceof StallError)) return;
-      if (error instanceof LinkRefusedError) return this.fail(error, 'source_link_expired');
+      if (error instanceof LinkRefusedError) return this.fail(error, 'source_link_expired', link);
       if (error instanceof ErrorWithStatus) return this.fail(error);
       if (++this.retries > MAX_RETRIES) return this.fail(error, 'add_error');
       logger.debug('HttpSource', `Request for pieces ${piece}-${last} failed, retrying`, error);
@@ -471,33 +493,34 @@ export class HttpTorrent extends EventEmitter {
   }
 
   /**
-   * The bytes `start`-`end` of the HLS piece space, split at file boundaries: each span is
-   * read through its own segment list (the video's, then each sidecar's) with offsets rebased
-   * within that file, so a piece crossing a boundary assembles from both sources. Failures
-   * (expiry included) propagate to fetchRun's retry/`fail()` handling unchanged.
+   * The bytes `start`-`end` of the HLS piece space, split at file boundaries: the video (its
+   * audio renditions interleaved, when it has any), then each subtitle sidecar through its own
+   * segment list, with offsets rebased within that file, so a piece crossing a boundary
+   * assembles from both. Failures (expiry included) propagate to fetchRun's retry/`fail()`
+   * handling unchanged.
    */
   private async *hlsChunks(
+    link: HttpLink,
     start: number,
     end: number,
     signal: AbortSignal
   ): AsyncGenerator<Uint8Array> {
     const layout = this.hls!;
-    const link = this.currentLink();
-    const segmentLists = [layout.segments, ...layout.subtitles.map(subtitle => subtitle.segments)];
-    const lengths = [layout.length, ...layout.subtitles.map(subtitle => subtitle.length)];
-    let fileStart = 0;
-    for (let index = 0; index < segmentLists.length; index++) {
+    if (start < layout.length)
+      yield* this.hlsReader.read(layout, link, start, Math.min(end, layout.length - 1), signal);
+    let fileStart = layout.length;
+    for (const subtitle of layout.subtitles) {
       const from = Math.max(start, fileStart);
-      const to = Math.min(end, fileStart + lengths[index]! - 1);
+      const to = Math.min(end, fileStart + subtitle.length - 1);
       if (from <= to)
         yield* this.hlsReader.readSegments(
-          segmentLists[index]!,
+          subtitle.segments,
           link,
           from - fileStart,
           to - fileStart,
           signal
         );
-      fileStart += lengths[index]!;
+      fileStart += subtitle.length;
     }
   }
 
@@ -530,8 +553,8 @@ export class HttpTorrent extends EventEmitter {
     await new Promise(resolve => setTimeout(resolve, (bytes / share) * 1000));
   }
 
-  private fail(error: unknown, status?: ErrorWithStatus['status']): void {
-    if (status === 'source_link_expired') this.options.onLinkRefused();
+  private fail(error: unknown, status?: ErrorWithStatus['status'], link?: HttpLink): void {
+    if (status === 'source_link_expired' && link) this.refused(link);
     const failure =
       error instanceof ErrorWithStatus
         ? error
@@ -544,19 +567,32 @@ export class HttpTorrent extends EventEmitter {
     if (heard) this.emit('error', failure);
   }
 
+  /** Its host refused `link`: neither it nor the HLS layout read with it is used again. */
+  private refused(link: HttpLink): void {
+    if (link.format === 'hls') this.hlsReader.forget(link);
+    this.options.onLinkRefused(link);
+  }
+
   /** A plain file's bytes from `start` (from its first byte without range support). */
   private async fileChunks(
+    link: HttpLink,
     first: number,
     start: number,
     end: number,
     signal: AbortSignal
   ): Promise<AsyncIterable<Uint8Array>> {
-    const response = await this.request(this.rangeSupport ? start : undefined, end, signal);
+    const response = await this.request(link, this.rangeSupport ? start : undefined, end, signal);
     const offset = response.status === 206 ? contentRangeStart(response) : 0;
     if (response.status === 206 && offset !== start)
       throw new Error(`Range answered from byte ${offset}, not ${start}`);
     if (response.status === 206 && contentRangeTotal(response) !== this.length)
       throw new ErrorWithStatus('The http source changed size', 'source_changed');
+    // The whole file: one of another length is another file, whose bytes must not be stored.
+    const wholeLength = response.status === 200 ? contentLength(response) : 0;
+    if (wholeLength && wholeLength !== this.length) {
+      void response.body?.cancel().catch(() => undefined);
+      throw new ErrorWithStatus('The http source changed size', 'source_changed');
+    }
     if (response.status === 200 && this.rangeSupport) {
       // A host that stops honouring ranges: read in order from here on.
       this.rangeSupport = false;
@@ -578,11 +614,11 @@ export class HttpTorrent extends EventEmitter {
 
   /** One request for bytes `start`-`end` of a plain file (`start` undefined: no Range header). */
   private async request(
+    link: HttpLink,
     start: number | undefined,
     end: number,
     signal?: AbortSignal
   ): Promise<Response> {
-    const link = this.currentLink();
     const headers = new Headers(link.headers);
     if (start !== undefined) headers.set('range', `bytes=${start}-${end}`);
     const { response } = await guardedRequest(
@@ -594,17 +630,9 @@ export class HttpTorrent extends EventEmitter {
     return response;
   }
 
-  /** Starts, turning a refused link into the code the host refreshes links on. */
-  async attach(signal?: AbortSignal): Promise<this> {
-    try {
-      return await this.start(signal);
-    } catch (error) {
-      if (error instanceof LinkRefusedError) {
-        this.options.onLinkRefused();
-        throw new ErrorWithStatus(error.message, 'source_link_expired');
-      }
-      throw error;
-    }
+  /** Starts; a refused link fails with the code the host refreshes links on (see `start`). */
+  attach(signal?: AbortSignal): Promise<this> {
+    return this.start(signal);
   }
 }
 

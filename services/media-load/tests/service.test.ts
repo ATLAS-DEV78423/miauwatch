@@ -13,6 +13,8 @@ mockEngineModules();
 
 class FakeClient extends EventEmitter {
   static instances: FakeClient[] = [];
+  /** What every tracker answers. */
+  static counts = { complete: 4, incomplete: 2 };
   constructor(readonly opts: { announce: string[] }) {
     super();
     FakeClient.instances.push(this);
@@ -25,8 +27,7 @@ class FakeClient extends EventEmitter {
           this.emit('scrape', {
             announce,
             infoHash: typeof hash === 'string' ? hash : hash.toString('hex'),
-            complete: 4,
-            incomplete: 2,
+            ...FakeClient.counts,
             downloaded: 0,
           });
     });
@@ -36,6 +37,7 @@ class FakeClient extends EventEmitter {
 mock.module('bittorrent-tracker', () => ({ Client: FakeClient }));
 
 const { createMediaLoadService } = await import('../src/service');
+type PeerDht = import('../src/scrape/dht-peers').PeerDht;
 const { MediaLoadConfigService } = await import('../src/config/config.service');
 const { StorageImporter } = await import('../src/storage/storage-import');
 
@@ -52,6 +54,7 @@ beforeEach(() => {
 afterEach(async () => {
   for (const stop of stops.splice(0)) await stop();
   FakeClient.instances.length = 0;
+  FakeClient.counts = { complete: 4, incomplete: 2 };
 });
 
 /** What the backend pushes: every schema key, defaults filled in (its snapshot does the same). */
@@ -69,6 +72,8 @@ const setup = async ({
   defaultDownloadPath = downloads,
   legacyDownloadPath,
   vpnProtected = false,
+  vpnRecordMs,
+  dht,
 }: {
   attach?: boolean;
   dataDir?: string;
@@ -76,13 +81,19 @@ const setup = async ({
   legacyDownloadPath?: string;
   /** What the (fake) NordVPN check answers; tests never ask the real one. */
   vpnProtected?: boolean;
+  vpnRecordMs?: number;
+  dht?: () => PeerDht | null;
 } = {}) => {
   const { service, runtime, stop } = createMediaLoadService({
     dataDir,
     defaultDownloadPath,
     legacyDownloadPath,
-    scrape: { windowMs: 1 },
+    // A source's own tracker hosts resolve to a public address; tests never ask real DNS.
+    scrape: { windowMs: 1, resolve: async () => [{ address: '93.184.216.34', family: 4 }] },
     vpnFetchJson: async () => ({ protected: vpnProtected }),
+    vpnRecordMs,
+    dht,
+    dhtPeers: { timeoutMs: 50 },
   });
   stops.push(stop);
   const transport = localTransport(service);
@@ -214,6 +225,60 @@ describe('media-load service', () => {
     expect(FakeClient.instances.map(instance => instance.opts.announce)).toEqual([[tracker]]);
   });
 
+  it("also scrapes the source's own trackers", async () => {
+    const { client, apply } = await setup();
+    const tracker = 'udp://tracker.example:1337/announce';
+    const own = 'udp://own.example:6969/announce';
+    await apply({ SCRAPE_TRACKERS: tracker });
+    await client.swarmStats({ hash: 'c'.repeat(40), trackers: [own, tracker] });
+    expect(FakeClient.instances.map(instance => instance.opts.announce)).toEqual([
+      [tracker],
+      ['udp://93.184.216.34:6969/announce'],
+    ]);
+  });
+
+  it('counts DHT peers when no tracker reports anyone', async () => {
+    const hash = 'd'.repeat(40);
+    const dht = Object.assign(new EventEmitter(), {
+      lookup: jest.fn((infoHash: string, done: () => void) => {
+        queueMicrotask(() => {
+          const asked = Buffer.from(infoHash, 'hex');
+          dht.emit('peer', { host: '10.0.0.1', port: 6881 }, asked);
+          dht.emit('peer', { host: '10.0.0.1', port: 6881 }, asked); // twice: one peer
+          dht.emit('peer', { host: '10.0.0.2', port: 51413 }, asked);
+          dht.emit('peer', { host: '10.0.0.3', port: 6881 }, Buffer.from('e'.repeat(40), 'hex'));
+          done();
+        });
+      }),
+    });
+    const { client, apply } = await setup({ dht: () => dht });
+    await apply({});
+    FakeClient.counts = { complete: 0, incomplete: 0 };
+
+    await expect(client.swarmStats({ hash })).resolves.toEqual({
+      complete: 0,
+      incomplete: 0,
+      dhtPeers: 2,
+    });
+    // Trackers that know the swarm: no DHT lookup
+    FakeClient.counts = { complete: 3, incomplete: 1 };
+    await expect(client.swarmStats({ hash: 'f'.repeat(40) })).resolves.toEqual({
+      complete: 3,
+      incomplete: 1,
+    });
+    expect(dht.lookup).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports 0/0 when no tracker knows the swarm and there is no DHT', async () => {
+    const { client, apply } = await setup({ dht: () => null });
+    await apply({});
+    FakeClient.counts = { complete: 0, incomplete: 0 };
+    await expect(client.swarmStats({ hash: 'd'.repeat(40) })).resolves.toEqual({
+      complete: 0,
+      incomplete: 0,
+    });
+  });
+
   it('refuses peer work and reports unprotected without a VPN', async () => {
     const { client, admin, apply } = await setup();
     await apply({ MEDIA_LOAD_DISABLE_VPN_CHECK: 'false' });
@@ -246,6 +311,25 @@ describe('media-load service', () => {
       incomplete: 2,
     });
     expect((await admin.status()).details?.vpn).toBe('protected');
+  });
+
+  it('records the VPN state each minute for its uptime, and reports the transfer buckets', async () => {
+    const { client, admin, apply } = await setup({ vpnProtected: true, vpnRecordMs: 5 });
+    await apply({ MEDIA_LOAD_DISABLE_VPN_CHECK: 'false' });
+    await admin.status(); // runs a check
+    await new Promise(resolve => setTimeout(resolve, 30));
+    const hours = await client.vpnHistory({ since: 0 });
+    expect(hours).toHaveLength(1);
+    expect(hours[0]).toMatchObject({ protectedMinutes: 1, unprotectedMinutes: 0 });
+    expect(await client.transferBuckets({ since: 0 })).toEqual([]);
+  });
+
+  it('records no VPN uptime while the check is off', async () => {
+    const { client, admin, apply } = await setup({ vpnRecordMs: 5 });
+    await apply({});
+    await admin.status();
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(await client.vpnHistory({ since: 0 })).toEqual([]);
   });
 
   it('reports the check as disabled', async () => {
@@ -407,6 +491,28 @@ describe('media-load service', () => {
       skipped: 0,
     });
     expect(await runtime.running.storage.getStorageBySource(2)).toMatchObject({ location });
+  });
+
+  it('adds only the requested source’s connected peer counts and rates to opted-in health checks', async () => {
+    const { client, apply, runtime } = await setup();
+    await apply({}, { importStorage: false });
+    await client.importStorage({ items: [imported(1)] });
+    await client.completeImport();
+    const sample = {
+      peers: 5,
+      seeders: 3,
+      leechers: 2,
+      downloadSpeed: 120,
+      uploadSpeed: 30,
+      httpDownloadSpeed: 0,
+    };
+    const live = jest.spyOn(runtime.running.transfers, 'liveFor').mockReturnValue(sample);
+    expect((await client.playbackHealth({ sourceId: 1 }))?.transfer).toBeUndefined();
+    expect(live).not.toHaveBeenCalled();
+    expect(
+      (await client.playbackHealth({ sourceId: 1, includeTransfer: true }))?.transfer
+    ).toMatchObject(sample);
+    expect(live).toHaveBeenCalledWith(1);
   });
 
   it('imports stored sources once, keeping their files and non-playback claims', async () => {

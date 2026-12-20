@@ -3,6 +3,8 @@ import type { AuthService } from '@services/auth/auth.service';
 import type { QrLoginService } from '@services/auth/qr-login.service';
 import type { CatalogClientService } from '@services/catalog/catalog-client.service';
 import type { ConfigurationService } from '@services/configuration/configuration.service';
+import type { DiagnosticsChartsService } from '@services/diagnostics/diagnostics-charts.service';
+import type { SourceJourneyService } from '@services/diagnostics/source-journey.service';
 import type { ListClientService } from '@services/list/list-client.service';
 import type { ListService } from '@services/media/list.service';
 import type { MediaService } from '@services/media/media.service';
@@ -35,6 +37,10 @@ export interface Deps {
   storageInventoryService: StorageInventoryService;
   notificationService: NotificationService;
   auditLogService: AuditLogService;
+  /** Recorded source journeys, for the administrators' diagnostics. */
+  sourceJourneyService: SourceJourneyService;
+  /** Transfer, VPN and provider search history, for the diagnostics charts. */
+  diagnosticsChartsService: DiagnosticsChartsService;
   authService: AuthService;
   catalogClient: CatalogClientService;
   configurationService: ConfigurationService;
