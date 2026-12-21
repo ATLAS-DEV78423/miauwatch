@@ -594,10 +594,17 @@ describe('PlaybackSessionService', () => {
       };
       const backup = { id: 2 };
       const preparation = {
-        prepare: jest.fn(async (_playable: unknown, options: { resolveOnly?: boolean }) =>
-          options.resolveOnly
-            ? { source: backup, target: movie(backup), state: 'cold' }
-            : { source: { id: 1 }, target: movie({ id: 1 }), state: 'ready' }
+        prepare: jest.fn(
+          async (
+            _playable: unknown,
+            options: {
+              resolveOnly?: boolean;
+              acceptSource?: (source: { transport?: string }) => boolean;
+            }
+          ) =>
+            options.resolveOnly
+              ? { source: backup, target: movie(backup), state: 'cold' }
+              : { source: { id: 1 }, target: movie({ id: 1 }), state: 'ready' }
         ),
       };
       const downloads = {

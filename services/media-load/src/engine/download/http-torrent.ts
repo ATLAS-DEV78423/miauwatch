@@ -18,6 +18,7 @@ import {
   LinkRefusedError,
   type RequestOptions,
 } from './http-request';
+import { prefixPieces } from './layout';
 import type { Download, DownloadFile } from './types';
 
 export type { HttpFetch } from './http-request';
@@ -59,8 +60,12 @@ export interface HttpTorrentOptions {
   size: number;
   /** Where the store is; `torrentAt` finds the torrent by it. */
   path: string;
-  /** Opens the encrypted store for the file's layout. */
-  openStore: (pieceLength: number, length: number) => EncryptedChunkStore;
+  /** Opens the encrypted store for the files' layout (video first, sidecars appended). */
+  openStore: (
+    pieceLength: number,
+    length: number,
+    files: Array<{ path: string; length: number; offset: number }>
+  ) => EncryptedChunkStore;
   /** The current link; undefined once refused or never sent. */
   link: () => HttpLink | undefined;
   /**
@@ -70,6 +75,7 @@ export interface HttpTorrentOptions {
   onLinkRefused: (link: HttpLink) => void;
   /** Pieces already in the store (WebTorrent's bitfield bytes). */
   bitfield?: Uint8Array;
+  storedFiles?: ReadonlyArray<{ path: string; length: number; offset: number }>;
   priority?: number;
   fetch?: HttpFetch;
   resolve?: ResolveHost;
@@ -87,7 +93,8 @@ export class PieceBitfield {
   readonly buffer: Uint8Array;
   constructor(pieces: number, initial?: Uint8Array) {
     this.buffer = new Uint8Array(Math.ceil(pieces / 8));
-    if (initial?.length === this.buffer.length) this.buffer.set(initial);
+    // Copy the overlapping prefix (byte-aligned) so a grown layout keeps verified progress.
+    if (initial) this.buffer.set(initial.subarray(0, this.buffer.length));
   }
   get length(): number {
     return this.buffer.length << 3;
@@ -179,17 +186,18 @@ export class HttpTorrent extends EventEmitter implements Download {
     const controller = new AbortController();
     this.requests.add(controller);
     const probe = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
-    let total: number;
+    let videoLength: number;
     try {
       if (link.format === 'hls') {
-        this.hls = await this.hlsReader.layout(link, probe);
+        this.hls = await this.hlsReader.layout(link, videoStem(this.name), probe);
         this.hlsLink = link;
-        total = this.hls.length;
+        videoLength = this.hls.length;
         this.rangeSupport = true;
       } else {
         const response = await this.request(link, 0, 0, probe);
         void response.body?.cancel().catch(() => undefined);
-        total = response.status === 206 ? contentRangeTotal(response) : contentLength(response);
+        videoLength =
+          response.status === 206 ? contentRangeTotal(response) : contentLength(response);
         this.rangeSupport = response.status === 206;
       }
     } catch (error) {
@@ -204,28 +212,71 @@ export class HttpTorrent extends EventEmitter implements Download {
       this.requests.delete(controller);
     }
     probe.throwIfAborted();
-    if (!total) throw new ErrorWithStatus('The http source did not report its size', 'add_error');
-    if (this.length && total !== this.length)
+    if (!videoLength)
+      throw new ErrorWithStatus('The http source did not report its size', 'add_error');
+    // The provider reported the video's size; sidecars appended below are not part of it.
+    if (this.length && videoLength !== this.length)
       throw new ErrorWithStatus(
-        `The http source is ${total} bytes, not the ${this.length} reported`,
+        `The http source is ${videoLength} bytes, not the ${this.length} reported`,
         'source_changed'
       );
+    // HLS subtitle renditions append after the video in the same piece space.
+    const specs = [{ path: this.name, length: videoLength, offset: 0 }];
+    let previousLength = videoLength;
+    if (this.hls) {
+      // Keep persisted offsets even when the master inserts a new language first.
+      // Never mutate the reader's shared cached layout.
+      const stored = this.options.storedFiles ?? [];
+      const remaining = new Map(this.hls.subtitles.map(file => [file.name, file]));
+      const ordered = [];
+      for (const file of stored.slice(1)) {
+        const match = remaining.get(file.path);
+        if (!match || match.length !== file.length || file.offset !== previousLength)
+          throw new ErrorWithStatus('Stored HLS subtitle layout changed', 'source_changed');
+        ordered.push(match);
+        remaining.delete(file.path);
+        previousLength += file.length;
+      }
+      if (
+        stored.length &&
+        (stored[0]!.path !== this.name ||
+          stored[0]!.length !== videoLength ||
+          stored[0]!.offset !== 0)
+      )
+        throw new ErrorWithStatus('Stored HLS video layout changed', 'source_changed');
+      this.hls = { ...this.hls, subtitles: [...ordered, ...remaining.values()] };
+      let offset = videoLength;
+      for (const subtitle of this.hls.subtitles) {
+        specs.push({ path: subtitle.name, length: subtitle.length, offset });
+        offset += subtitle.length;
+      }
+    }
+    const total = specs.reduce((sum, spec) => sum + spec.length, 0);
     this.length = total;
     const pieceCount = Math.ceil(total / this.pieceLength);
     this.bitfield = new PieceBitfield(pieceCount, this.options.bitfield);
+    if (total > previousLength && previousLength % this.pieceLength)
+      this.bitfield.set(Math.floor(previousLength / this.pieceLength), false);
     this.pieces = Array.from({ length: pieceCount }, (_, index) =>
       this.bitfield.get(index) ? null : {}
     );
-    this.store = this.options.openStore(this.pieceLength, total);
-    const file: DownloadFile = {
-      path: this.name,
-      name: this.name,
-      length: total,
-      offset: 0,
-      select: (priority = 0) => this.select(0, pieceCount - 1, priority),
-      deselect: () => this.deselect(0, pieceCount - 1),
-    };
-    this.files = [file];
+    this.store = this.options.openStore(this.pieceLength, total, specs);
+    this.files = specs.map((spec): DownloadFile => {
+      const { firstPiece, lastPiece } = prefixPieces(
+        spec.offset,
+        spec.length,
+        this.pieceLength,
+        pieceCount
+      );
+      return {
+        path: spec.path,
+        name: spec.path,
+        length: spec.length,
+        offset: spec.offset,
+        select: (priority = 0) => this.select(firstPiece, lastPiece, priority),
+        deselect: () => this.deselect(firstPiece, lastPiece),
+      };
+    });
     this.ready = true;
     this.done = this.missing() === 0;
     this.emit('metadata');
@@ -426,7 +477,7 @@ export class HttpTorrent extends EventEmitter implements Download {
       const start = first * this.pieceLength;
       const end = Math.min(this.length, (last + 1) * this.pieceLength) - 1;
       const chunks = this.hls
-        ? this.hlsReader.read(this.hls, link, start, end, controller.signal)
+        ? this.hlsChunks(link, start, end, controller.signal)
         : await this.fileChunks(link, first, start, end, controller.signal);
       let buffer: Uint8Array = new Uint8Array(0);
       for await (const value of chunks) {
@@ -463,6 +514,38 @@ export class HttpTorrent extends EventEmitter implements Download {
       this.requests.delete(controller);
       for (let index = first; index <= last; index++) this.inFlight.delete(index);
       if (!this.destroyed) this.schedule();
+    }
+  }
+
+  /**
+   * The bytes `start`-`end` of the HLS piece space, split at file boundaries: the video (its
+   * audio renditions interleaved, when it has any), then each subtitle sidecar through its own
+   * segment list, with offsets rebased within that file, so a piece crossing a boundary
+   * assembles from both. Failures (expiry included) propagate to fetchRun's retry/`fail()`
+   * handling unchanged.
+   */
+  private async *hlsChunks(
+    link: HttpLink,
+    start: number,
+    end: number,
+    signal: AbortSignal
+  ): AsyncGenerator<Uint8Array> {
+    const layout = this.hls!;
+    if (start < layout.length)
+      yield* this.hlsReader.read(layout, link, start, Math.min(end, layout.length - 1), signal);
+    let fileStart = layout.length;
+    for (const subtitle of layout.subtitles) {
+      const from = Math.max(start, fileStart);
+      const to = Math.min(end, fileStart + subtitle.length - 1);
+      if (from <= to)
+        yield* this.hlsReader.readSegments(
+          subtitle.segments,
+          link,
+          from - fileStart,
+          to - fileStart,
+          signal
+        );
+      fileStart += subtitle.length;
     }
   }
 
@@ -587,3 +670,10 @@ const concat = (a: Uint8Array, b: Uint8Array): Uint8Array => {
 };
 
 const fenced = () => new ErrorWithStatus(VPN_REQUIRED_MESSAGE, 'vpn_required');
+
+/** The filename stem naming HLS subtitle sidecars: basename without its last extension. */
+function videoStem(filename: string): string {
+  const base = filename.split(/[\\/]/).pop() ?? filename;
+  const dot = base.lastIndexOf('.');
+  return dot > 0 ? base.slice(0, dot) : base;
+}

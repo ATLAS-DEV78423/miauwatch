@@ -588,13 +588,14 @@ export class TorrentAttacher {
       onLinkRefused: refused => {
         if (this.links.get(sourceId) === refused) this.links.delete(sourceId);
       },
-      openStore: (pieceLength, length) =>
+      openStore: (pieceLength, length, files) =>
         new EncryptedChunkStore(pieceLength, {
           path: storage.location,
-          files: [{ path: filename, length, offset: 0 }],
+          files,
           length,
           ...encryption,
         }),
+      storedFiles: storage.encryptedLayout?.files,
       hls: this.hlsReader,
       ...this.httpOptions,
     });
