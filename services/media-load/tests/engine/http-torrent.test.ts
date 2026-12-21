@@ -477,6 +477,7 @@ describe('HttpTorrent HLS multi-file layout', () => {
     videoLength: number;
     subtitles?: Array<{ name: string; length: number }>;
     size?: number;
+    storedFiles?: Array<{ path: string; length: number; offset: number }>;
     bitfield?: Uint8Array;
   }) {
     const layout: HlsLayout = {
@@ -502,6 +503,7 @@ describe('HttpTorrent HLS multi-file layout', () => {
       link: () => ({ url: 'https://cdn.example/master.m3u8', headers: {}, format: 'hls' }),
       onLinkRefused: () => undefined,
       hls: fakeHls(layout),
+      storedFiles: options.storedFiles,
       ...(options.bitfield ? { bitfield: options.bitfield } : {}),
       openStore: (pieceLength, length, files) => {
         opened.push({ pieceLength, length, files });
@@ -627,6 +629,32 @@ describe('HttpTorrent HLS multi-file layout', () => {
     layout.length = video + 1;
     const error = await download.attach().catch(error => error);
     expect(error.status).toBe('source_changed');
+    download.destroy();
+  });
+
+  it('keeps saved offsets and invalidates only the extended partial piece', async () => {
+    const videoLength = HTTP_PIECE_LENGTH + 100;
+    const { download } = hlsDownload({
+      videoLength,
+      bitfield: new Uint8Array([0xc0]),
+      storedFiles: [
+        { path: 'Episode 01.ts', length: videoLength, offset: 0 },
+        { path: 'Episode 01.es.vtt', length: 20, offset: videoLength },
+      ],
+      subtitles: [
+        { name: 'Episode 01.en.vtt', length: 10 },
+        { name: 'Episode 01.es.vtt', length: 20 },
+      ],
+    });
+    await download.attach();
+    expect(download.files.map(file => file.path)).toEqual([
+      'Episode 01.ts',
+      'Episode 01.es.vtt',
+      'Episode 01.en.vtt',
+    ]);
+    expect(download.bitfield.get(0)).toBe(true);
+    expect(download.bitfield.get(1)).toBe(false);
+    expect(download.pieces[1]).not.toBeNull();
     download.destroy();
   });
 

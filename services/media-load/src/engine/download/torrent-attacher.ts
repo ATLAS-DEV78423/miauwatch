@@ -595,6 +595,7 @@ export class TorrentAttacher {
           length,
           ...encryption,
         }),
+      storedFiles: storage.encryptedLayout?.files,
       hls: this.hlsReader,
       ...this.httpOptions,
     });

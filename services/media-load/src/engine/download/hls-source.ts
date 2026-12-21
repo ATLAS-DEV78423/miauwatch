@@ -56,6 +56,7 @@ const TS_SYNC = 0x47;
 const LAYOUT_CACHE = 32;
 /** Subtitle renditions kept, and the backend sidecar cap on one rendition's length. */
 const MAX_RENDITIONS = 10;
+const SUBTITLE_BUDGET_MS = 2000;
 /** Renditions examined per layout, in playlist order (see the `ponytail:` note in learning). */
 const MAX_EXAMINED_RENDITIONS = 32;
 const MAX_RENDITION_LENGTH = 2 * 1024 * 1024;
@@ -244,7 +245,7 @@ export function parseHlsPlaylist(text: string, base: URL): ParsedPlaylist {
         if (!line.startsWith('#EXT-X-MEDIA:') || attribute(line, 'TYPE') !== 'SUBTITLES') continue;
         const groupId = attribute(line, 'GROUP-ID');
         const uri = attribute(line, 'URI');
-        if (groupId !== best.subtitles || !uri) continue;
+        if (groupId !== best.subtitles || !uri || !URL.canParse(uri, base)) continue;
         const language = attribute(line, 'LANGUAGE');
         const name = attribute(line, 'NAME');
         subtitles.push({
@@ -467,6 +468,9 @@ export class HlsReader {
     videoStem: string,
     signal?: AbortSignal
   ): Promise<{ files: HlsSubtitleFile[]; transientFailure: boolean }> {
+    const parent = signal;
+    const deadline = AbortSignal.timeout(SUBTITLE_BUDGET_MS);
+    signal = parent ? AbortSignal.any([parent, deadline]) : deadline;
     type Kept = { file: HlsSubtitleFile; isDefault: boolean };
     const kept: Kept[] = [];
     let transientFailure = false;
@@ -511,7 +515,11 @@ export class HlsReader {
           }
         }
       } catch (error) {
-        if (error instanceof LinkRefusedError || signal?.aborted) throw error;
+        if (error instanceof LinkRefusedError || parent?.aborted) throw error;
+        if (deadline.aborted) {
+          transientFailure = true;
+          break;
+        }
         outcome = error instanceof RenditionRefusedError ? 'policy' : 'transient';
       }
       if (outcome === 'transient') transientFailure = true;
@@ -1086,22 +1094,17 @@ async function collect(chunks: AsyncIterable<Uint8Array>, size: number): Promise
   return out;
 }
 
-const languageDisplayNames = new Intl.DisplayNames(['en'], { type: 'language' });
+const languageNames = new Intl.DisplayNames(['en'], { type: 'language' });
 
-/**
- * The LANGUAGE token usable in a sidecar name: lowercased BCP-47-ish, else none (undetermined).
- * The primary subtag is validated the way the backend matcher validates it (`Intl.Locale`
- * canonical language must be a recognized, determined language): `und`/`und-US` and
- * unrecognized codes like `xx` name no language the matcher accepts, so they are omitted here
- * instead of being silently dropped downstream after probe+download cost. A valid token is
- * kept verbatim (matcher canonicalization, e.g. `eng`→`en`, stays downstream).
- */
+/** The LANGUAGE token usable in a sidecar name: lowercased BCP-47-ish, else none (undetermined). */
 function renditionLanguage(rendition: HlsSubtitleRendition): string | undefined {
   const token = rendition.language?.trim().toLowerCase().replace(/_/g, '-');
   if (!token || !/^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/.test(token)) return undefined;
   try {
     const language = new Intl.Locale(token).language;
-    return language !== 'und' && languageDisplayNames.of(language) !== language ? token : undefined;
+    return language && language !== 'und' && languageNames.of(language) !== language
+      ? token
+      : undefined;
   } catch {
     return undefined;
   }

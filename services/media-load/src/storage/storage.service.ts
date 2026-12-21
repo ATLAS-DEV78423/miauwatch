@@ -492,7 +492,7 @@ export class StorageService extends (EventEmitter as new () => TypedEmitter<{
     }
     // Append-only expansion (a pre-feature single-file layout re-attached after multi-file
     // learning): existing files keep path/offset/length and new files sit strictly after
-    // them, so the piece space and stored chunks stay valid. Checked before the same-salt
+    // them. Only the former partial last piece changes size. Checked before the same-salt
     // no-op, because a re-attach reopens the store with the persisted salt.
     // Invariant: appended paths must be new (unique against existing and each other —
     // upsertFiles keys rows by path, so a duplicate would persist in the layout but be
@@ -520,7 +520,24 @@ export class StorageService extends (EventEmitter as new () => TypedEmitter<{
         filenameSalt: encryptedLayout.filenameSalt,
         files: encryptedLayout.files,
       };
-      await this.storageRepository.update(storage.id, { encryptedLayout: next });
+      // Persist invalidation with the layout so a restart cannot restore a short piece.
+      const oldLength = encryptedLayout.files[existing.files.length]!.offset;
+      const tail = Math.floor(oldLength / existing.pieceLength);
+      const invalidated =
+        oldLength % existing.pieceLength && isPieceInBitfield(storage.downloadedPieces, tail);
+      const progress = invalidated
+        ? clearPiecesInBitfield(storage.downloadedPieces, [{ first: tail, last: tail }])
+        : undefined;
+      await this.storageRepository.update(storage.id, {
+        encryptedLayout: next,
+        ...(progress
+          ? {
+              downloadedPieces: progress,
+              downloaded: await this.calculateProgressFromBitfield(progress, storage.totalPieces),
+              verifiedBytes: Math.min(storage.verifiedBytes, tail * existing.pieceLength),
+            }
+          : {}),
+      });
       await this.storageFiles.upsertFiles(storage.id, next.files);
       for (const listener of this.layoutListeners) listener(sourceId, next);
       return;

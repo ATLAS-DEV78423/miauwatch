@@ -177,6 +177,28 @@ describe('StorageService', () => {
       return { source, seen };
     };
 
+    it('clears the persisted short tail when appending within the same piece', async () => {
+      const { storageService } = setupTest();
+      const source = await testDataFactory.createTestContentSource(0);
+      await storageService.createStorage({
+        sourceId: source.id,
+        location: '/tmp/test/partial',
+        size: 6,
+        totalPieces: 2,
+        pieceLength: 4,
+        downloadedPieces: new Uint8Array([0xc0]),
+      });
+      const short = { ...video, length: 6 };
+      await storageService.updateEncryptedLayout(source.id, { ...single, files: [short] });
+      await storageService.updateEncryptedLayout(source.id, {
+        ...single,
+        files: [short, { ...sidecar, offset: 6, length: 2 }],
+      });
+      const storage = await storageService.getStorageBySource(source.id);
+      expect(storage?.downloadedPieces).toEqual(new Uint8Array([0x80]));
+      expect(storage?.downloaded).toBe(5000);
+    });
+
     it('accepts an append-only expansion on re-attach (same salt), persists it, upserts rows, re-emits, keeps the bitfield', async () => {
       const { storageService } = setupTest();
       const { source, seen } = await setupSingle(storageService);
