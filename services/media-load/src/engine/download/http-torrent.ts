@@ -75,6 +75,7 @@ export interface HttpTorrentOptions {
   onLinkRefused: (link: HttpLink) => void;
   /** Pieces already in the store (WebTorrent's bitfield bytes). */
   bitfield?: Uint8Array;
+  storedFiles?: ReadonlyArray<{ path: string; length: number; offset: number }>;
   priority?: number;
   fetch?: HttpFetch;
   resolve?: ResolveHost;
@@ -221,7 +222,29 @@ export class HttpTorrent extends EventEmitter implements Download {
       );
     // HLS subtitle renditions append after the video in the same piece space.
     const specs = [{ path: this.name, length: videoLength, offset: 0 }];
+    let previousLength = videoLength;
     if (this.hls) {
+      // Keep persisted offsets even when the master inserts a new language first.
+      // Never mutate the reader's shared cached layout.
+      const stored = this.options.storedFiles ?? [];
+      const remaining = new Map(this.hls.subtitles.map(file => [file.name, file]));
+      const ordered = [];
+      for (const file of stored.slice(1)) {
+        const match = remaining.get(file.path);
+        if (!match || match.length !== file.length || file.offset !== previousLength)
+          throw new ErrorWithStatus('Stored HLS subtitle layout changed', 'source_changed');
+        ordered.push(match);
+        remaining.delete(file.path);
+        previousLength += file.length;
+      }
+      if (
+        stored.length &&
+        (stored[0]!.path !== this.name ||
+          stored[0]!.length !== videoLength ||
+          stored[0]!.offset !== 0)
+      )
+        throw new ErrorWithStatus('Stored HLS video layout changed', 'source_changed');
+      this.hls = { ...this.hls, subtitles: [...ordered, ...remaining.values()] };
       let offset = videoLength;
       for (const subtitle of this.hls.subtitles) {
         specs.push({ path: subtitle.name, length: subtitle.length, offset });
@@ -232,6 +255,8 @@ export class HttpTorrent extends EventEmitter implements Download {
     this.length = total;
     const pieceCount = Math.ceil(total / this.pieceLength);
     this.bitfield = new PieceBitfield(pieceCount, this.options.bitfield);
+    if (total > previousLength && previousLength % this.pieceLength)
+      this.bitfield.set(Math.floor(previousLength / this.pieceLength), false);
     this.pieces = Array.from({ length: pieceCount }, (_, index) =>
       this.bitfield.get(index) ? null : {}
     );

@@ -40,6 +40,7 @@ export interface SourceSubtitle {
   language: string;
   release: string;
   hearingImpaired: boolean;
+  forced?: boolean;
   path?: string;
   videoFilePath?: string;
   streamIndex?: number;
@@ -136,6 +137,7 @@ export function matchingSubtitleFiles(
         path: file.path,
         language,
         release: posix.basename(file.path),
+        ...(parts.includes('forced') ? { forced: true } : {}),
         ...(STYLED_EXTENSIONS.has(posix.extname(file.path).toLowerCase()) ? { styled: true } : {}),
         hearingImpaired: parts.some(
           part => part !== languageToken && ['sdh', 'cc', 'hi'].includes(part)

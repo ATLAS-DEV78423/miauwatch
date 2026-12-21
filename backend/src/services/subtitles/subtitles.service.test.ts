@@ -1065,6 +1065,37 @@ describe('subtitle ranking and durable downloads', () => {
     expect(session?.delivery).toMatchObject(flowChapterSkip);
   });
 
+  it('keeps full HTTP subtitles alongside a forced sidecar', async () => {
+    const { service, source, sourceSubtitles, sourcesClient, config } = setupTest(directory);
+    config.get.mockReturnValue(undefined);
+    httpSource(source as never);
+    sourceSubtitles.discover.mockResolvedValue([
+      {
+        fileId: 'torrent:movie.en.forced.vtt',
+        provider: 'torrent',
+        language: 'en',
+        release: 'movie.en.forced.vtt',
+        forced: true,
+        hearingImpaired: false,
+      },
+    ]);
+    sourcesClient.resolveHttp.mockResolvedValue({
+      url: 'https://media.example/movie.ts',
+      headers: {},
+      subtitles: [
+        {
+          id: 'en',
+          language: 'en',
+          label: 'English',
+          format: 'vtt' as const,
+          url: 'https://subs.example/en.vtt',
+        },
+      ],
+    });
+    const { candidates } = await service.search('streaming-key', 'user', 'en', false, true);
+    expect(candidates.map(candidate => candidate.provider)).toEqual(['torrent', 'http-source']);
+  });
+
   // CP3.2 dedupe: an http-source candidate whose (language, hearingImpaired) matches a
   // sidecar candidate is dropped (sidecar wins); embedded tracks never dedupe.
   it('CP3.2 drops http-source duplicates of sidecars, keeps other languages and und', async () => {

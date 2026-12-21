@@ -1095,29 +1095,55 @@ describe('HlsReader subtitle rendition learning', () => {
     expect(await hls.layout(link, 'Episode 01')).toBe(first);
   });
 
-  it('treats LANGUAGE="und" as undetermined and detects SDH after an underscore', async () => {
+  it('stops stalled subtitle discovery without losing video and retries on reattach', async () => {
     const server = subsHost({
-      master: masterWith([
-        subLine('LANGUAGE="und",NAME="Unknown",URI="subs/und.m3u8"'),
-        subLine('LANGUAGE="en",NAME="English_SDH",URI="subs/en.m3u8"'),
-      ]),
-      playlists: {
-        '/subs/und.m3u8': subPlaylist(['/subs/und.vtt']),
-        '/subs/en.m3u8': subPlaylist(['/subs/en.vtt']),
-      },
-      segments: {
-        '/subs/und.vtt': enc('WEBVTT\n\nund\n'),
-        '/subs/en.vtt': enc('WEBVTT\n\nhi\n'),
-      },
+      master: masterWith([subLine('LANGUAGE="en",URI="subs/en.m3u8"')]),
+      playlists: { '/subs/en.m3u8': subPlaylist(['/subs/en.vtt']) },
+      segments: { '/subs/en.vtt': enc('WEBVTT\n\nhello\n') },
     });
     stops.push(server.stop);
-    const layout = await reader().layout(subsLink(server.url), 'Episode 01');
-    expect(layout.subtitles.map(subtitle => subtitle.name)).toEqual([
-      'Episode 01.vtt',
-      'Episode 01.en.sdh.vtt',
-    ]);
-    expect(layout.subtitles[0]!.language).toBeUndefined();
+    let stall = true;
+    const hls = readerWithFetch(async (url, init) => {
+      if (stall && url.pathname === '/subs/en.m3u8') {
+        return new Promise<Response>((_, reject) =>
+          init.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true })
+        );
+      }
+      return fetch(url, init);
+    });
+    const link = subsLink(server.url);
+    expect((await hls.layout(link, 'Episode 01')).subtitles).toHaveLength(0);
+    stall = false;
+    expect((await hls.layout(link, 'Episode 01')).subtitles).toHaveLength(1);
   });
+
+  it.each(['und', 'und-US', 'xx'])(
+    'uses undetermined naming for %s and skips malformed URIs',
+    async language => {
+      const server = subsHost({
+        master: masterWith([
+          subLine('LANGUAGE="fr",URI="http://["'),
+          subLine(`LANGUAGE="${language}",NAME="Unknown",URI="subs/und.m3u8"`),
+          subLine('LANGUAGE="en",NAME="English_SDH",URI="subs/en.m3u8"'),
+        ]),
+        playlists: {
+          '/subs/und.m3u8': subPlaylist(['/subs/und.vtt']),
+          '/subs/en.m3u8': subPlaylist(['/subs/en.vtt']),
+        },
+        segments: {
+          '/subs/und.vtt': enc('WEBVTT\n\nund\n'),
+          '/subs/en.vtt': enc('WEBVTT\n\nhi\n'),
+        },
+      });
+      stops.push(server.stop);
+      const layout = await reader().layout(subsLink(server.url), 'Episode 01');
+      expect(layout.subtitles.map(subtitle => subtitle.name)).toEqual([
+        'Episode 01.vtt',
+        'Episode 01.en.sdh.vtt',
+      ]);
+      expect(layout.subtitles[0]!.language).toBeUndefined();
+    }
+  );
 });
 
 describe('HttpTorrent on an HLS link', () => {

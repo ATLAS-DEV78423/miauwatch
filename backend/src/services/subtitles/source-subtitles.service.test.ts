@@ -46,8 +46,11 @@ describe('torrent subtitle matching', () => {
 
   it('accepts generic language files only for a single video or a folder named after the selected video', () => {
     expect(
-      matchingSubtitleFiles(layout(['Show.S01E02.mkv', 'Subs/en.srt', 'Subs/fr.forced.vtt']), VIDEO)
-    ).toHaveLength(2);
+      matchingSubtitleFiles(
+        layout(['Show.S01E02.mkv', 'Subs/en.srt', 'Subs/fr.forced.vtt']),
+        VIDEO
+      ).map(track => !!track.forced)
+    ).toEqual([false, true]);
     expect(
       matchingSubtitleFiles(
         layout([
