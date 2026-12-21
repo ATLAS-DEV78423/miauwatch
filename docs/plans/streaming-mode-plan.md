@@ -1,12 +1,19 @@
 # Streaming Mode Plan
 
-Status: Implemented on Linux (rebuild). Original Windows implementation was uncommitted and
-inaccessible from Linux; this plan recreates CP0–CP4 from the 2026-12-11 session handoff
-(`miauwatch stream/session-handoff/2026-12-11-streaming-mode-handoff.md`) on
-`feat/external-stream-sources` @ `dc832307`.
+Status: **Superseded in the shipped form — see `streaming-status.md` (2026-12-21).**
+CP0 shipped as written. CP1–CP4 (per-user `playbackMode` column, route, Preferences
+selector) were implemented on Linux, then **removed before merge** after maintainer
+feedback: the mode authority is the server-only `SOURCE_ALLOWED_TRANSPORTS` setting
+(`all` | `http-only` | `torrent-only`, #144), read via `effectiveTransport()` at every
+source offer. There is no `playbackMode` anywhere in `main`; do not re-add CP1–CP4
+from this document. The checkpoints below are kept as the historical record of the
+original design and the two defects found while building it (filter-before-early-return,
+audio-sources bypass), both of which still matter in the shipped enforcement points.
 
-**Goal:** Per-user selectable playback mode — `'torrent'` (default) or `'streaming'`.
-Streaming viewers are offered only HTTP sources; no fallback to torrents.
+**Goal (original, superseded):** Per-user selectable playback mode — `'torrent'` (default)
+or `'streaming'`. Streaming viewers are offered only HTTP sources; no fallback to torrents.
+**Shipped goal:** one server-wide transport ceiling; users are never exposed to a
+torrent/HTTP choice.
 
 **Architecture:** Branch already has transport plumbing (`content_source.transport`,
 contract `sources` 1.7, `HttpLink`/`resolveHttp`). This work adds the mode preference,

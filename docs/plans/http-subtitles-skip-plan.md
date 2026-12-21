@@ -1,6 +1,9 @@
 # HTTP Source Subtitles + Skip Times Implementation Plan
 
-Status: Draft for approval — no code yet. Written 2026-12-11 from parallel codebase exploration
+Status: Implemented. Merged as #145 into `feat/external-stream-sources` (2026-12-19), then
+squash-landed on `main` via #143 (2026-12-20, `ef57b2b0`). The deferred HLS-rendition
+checkpoint (§Out of scope) is implemented on the open PR #147. See `streaming-status.md`.
+Originally written 2026-12-11 from parallel codebase exploration
 (sources service / backend delivery / frontend player) plus the original WP6 design in
 `miauwatch stream/references/` (`streaming-first-implementation-plan.md:149-161`,
 `streaming-first-end-to-end-plan.md:93-102`, blocker B5).

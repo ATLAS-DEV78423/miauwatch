@@ -96,7 +96,7 @@ A job is dropped when its source is removed, and paused while media-load is shor
 ### Phase 1: not done yet
 
 - **Deleting or evicting the original** once the remux is complete. Removing a source removes its remux too (the rows cascade from `storage`), so the original stays until this lands.
-- **Subtitles from the sidecars.** They are recorded (`RemuxStatus.subtitles`) and served (`/api/stream/:token/remux/s<N>.vtt`), but `SourceSubtitlesService` still reads the original; it switches with the item above.
+- **Subtitles from the sidecars.** They are recorded (`RemuxStatus.subtitles`) and served (`/api/stream/:token/remux/s<N>.vtt`), but `SourceSubtitlesService` still reads the original; it switches with the item above. (2026-12-21 update: carrying layout sidecars _into_ the remux output is implemented on open PR #148, pending its base retarget to `main` and merge; the backend switch to read from remux sidecars is still this item.)
 - **Watchlist titles.** Only a TV's next-episode prefetch requests a `next` remux; the watchlist download job does not know whether its user watches on a TV.
 - **Pausing while short of space**, and falling back to the original for a seek past the last finished segment.
 - **Checking on the TV** (below): playback, seeking and an open `EVENT` playlist are checked; a full episode switched from converted audio while its remux was built is not yet.
