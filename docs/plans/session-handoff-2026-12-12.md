@@ -1,5 +1,8 @@
 # Session Handoff — Miauwatch Streaming Stack (2026-12-12)
 
+> **Historical snapshot.** The merge instructions below are obsolete. #144, #145 and
+> #147 have merged. Review and merge #148 on its own against `main`.
+
 **Purpose:** Complete state of the streaming-mode work across three stacked PRs, every
 important decision and why, environment/toolchain recipes (including traps already hit),
 test results, and everything deferred. A fresh session should be able to continue from

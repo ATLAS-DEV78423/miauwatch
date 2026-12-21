@@ -542,11 +542,11 @@ describe('TvRemuxService', () => {
     );
   });
 
-  it('still asks for the embedded-only remux when sidecar discovery fails', async () => {
-    const { service, subtitles } = setupTest();
+  it('does not replace a remux when sidecar discovery fails', async () => {
+    const { service, subtitles, mediaLoad } = setupTest();
     subtitles.discover.mockRejectedValue(new Error('layout unavailable'));
-    const requested = await service.request(target, 'watching');
-    expect(requested?.plan.subtitles).toHaveLength(3);
+    expect(await service.request(target, 'watching')).toBeNull();
+    expect(mediaLoad.requestRemux).not.toHaveBeenCalled();
   });
 
   it('asks for nothing when audio needs no conversion, even with sidecars present', async () => {
@@ -656,11 +656,16 @@ describe('TvRemuxService', () => {
     }
   });
 
-  it('asks again later for a prefetched episode whose remux request failed', async () => {
+  it.each(['failed', 'busy'])('retries a %s prefetch request', async reason => {
     jest.useFakeTimers();
     try {
       const { service, mediaLoad } = setupTest();
-      mediaLoad.requestRemux.mockRejectedValueOnce(new Error('media-load restarting'));
+      if (reason === 'busy')
+        mediaLoad.requestRemux.mockResolvedValueOnce({
+          state: 'running',
+          planAccepted: false,
+        } as never);
+      else mediaLoad.requestRemux.mockRejectedValueOnce(new Error('media-load restarting'));
       service.requestAhead(target);
       await jest.advanceTimersByTimeAsync(0);
       expect(mediaLoad.requestRemux).toHaveBeenCalledTimes(1);
@@ -852,6 +857,8 @@ describe('TV versions recorded as versions of their file', () => {
     } as never);
     const found = await service.existing(target);
     expect(subtitles.discover).toHaveBeenCalledWith(target);
+    expect(found?.status.state).toBe('running');
+    expect(mediaLoad.requestRemux).toHaveBeenCalledWith(target, found?.plan, 'watching');
     expect(found?.plan.subtitles).toHaveLength(4);
     expect(found?.plan.subtitles.at(-1)).toMatchObject({
       subtitleIndex: 4,

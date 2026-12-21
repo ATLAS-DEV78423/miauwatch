@@ -69,6 +69,13 @@ const CONTINUING_VTT = [
   '00:01.000 --> 00:02.500',
   'First',
   '',
+  // The same boundary-spanning cue appears in two adjacent segments.
+  'WEBVTT',
+  'X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:900000',
+  '',
+  '00:01.000 --> 00:02.500',
+  'First',
+  '',
   'WEBVTT',
   'X-TIMESTAMP-MAP=LOCAL:00:00:06.000,MPEGTS:1440000',
   '',
@@ -822,6 +829,15 @@ describe('RemuxService', () => {
     expect(status.subtitles.map(sidecar => sidecar.name).sort()).toEqual(['s0.vtt', 's1.mkv']);
   });
 
+  it('persists only embedded stream indices in the field read by pre-1.7 workers', async () => {
+    const { service, database } = await setup({ complete: false });
+    const encrypt = jest.spyOn(database.encryption, 'encryptString');
+    await service.request(1, 'Show/E01.mkv', externalPlan, 'next');
+    const stored = encrypt.mock.calls.find(([value]) => value.includes('"subtitles"'));
+    expect(JSON.parse(stored![0]).subtitles).toEqual(plan.subtitles);
+    expect(database.getRemuxRepository().find(1, 'Show/E01.mkv')?.plan).toEqual(externalPlan);
+  });
+
   it('requeues a complete remux when the external set changes and rebuilds without the dropped sidecar', async () => {
     const { service, settled, database } = await setup();
     const first = settled(1);
@@ -932,7 +948,7 @@ describe('RemuxService', () => {
     };
     const during = await service.request(1, 'Show/E01.mkv', withoutFrench, 'next');
     // A running job is never mutated mid-flight: it keeps the plan it started with.
-    expect(during.state).toBe('running');
+    expect(during).toMatchObject({ state: 'running', planAccepted: false });
     expect(database.getRemuxRepository().find(1, 'Show/E01.mkv')?.plan).toEqual(externalPlan);
 
     await writeFile(release, '');

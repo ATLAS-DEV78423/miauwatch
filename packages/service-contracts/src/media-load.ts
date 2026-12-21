@@ -401,6 +401,8 @@ export interface RemuxSidecar extends RemuxSubtitleTrack {
 export type RemuxState = 'queued' | 'running' | 'complete' | 'failed';
 
 export interface RemuxStatus {
+  /** False only on a request blocked by a different active plan. Retry after it settles. */
+  planAccepted?: false;
   sourceId: number;
   filePath: string;
   state: RemuxState;

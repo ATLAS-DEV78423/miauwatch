@@ -343,18 +343,9 @@ export class TvRemuxService {
   /** A file's remux when it has one, with its plan; null when it needs none or has none yet. */
   async existing(target: PlaybackTarget): Promise<RemuxRequest | null> {
     const probe = await this.audio.knownProbe(target).catch(() => null);
-    const plan = probe ? await this.planWithSidecars(target, probe) : null;
+    const plan = probe ? await this.planWithSidecars(target, probe).catch(() => null) : null;
     if (!probe || !plan) return null;
-    // Looked up in turn with the status events, so an older answer is not recorded after them.
-    const status = await this.inOrder(target.source.id, target.filePath, async () => {
-      const found = await this.mediaLoad
-        .getRemuxStatus(target.source.id, target.filePath)
-        .catch(() => null);
-      if (found)
-        await this.record(target.source.id, target.filePath, found, remuxCodecs(plan, probe));
-      return found;
-    });
-    return status && status.state !== 'failed' ? { status, plan, probe } : null;
+    return this.requestFor(target, probe, plan, 'watching', true);
   }
 
   /** A file's remux status, or null when it has none (or media-load cannot be asked). */
@@ -368,7 +359,7 @@ export class TvRemuxService {
    */
   async request(target: PlaybackTarget, priority: RemuxPriority): Promise<RemuxRequest | null> {
     const probe = await this.audio.knownProbe(target).catch(() => null);
-    const plan = probe ? await this.planWithSidecars(target, probe) : null;
+    const plan = probe ? await this.planWithSidecars(target, probe).catch(() => null) : null;
     return probe && plan ? this.requestFor(target, probe, plan, priority) : null;
   }
 
@@ -384,7 +375,7 @@ export class TvRemuxService {
     return remuxPlan(probe, await this.sidecarTracks(target));
   }
 
-  /** The target's layout sidecars; a discovery failure leaves the embedded-only plan. */
+  /** The target's layout sidecars; an unknown inventory must never remove existing tracks. */
   private async sidecarTracks(target: PlaybackTarget): Promise<RemuxSidecarInput[]> {
     if (!this.subtitles) return [];
     try {
@@ -406,7 +397,7 @@ export class TvRemuxService {
       );
     } catch (error) {
       logger.debug('TvRemuxService', 'Sidecar discovery failed', error);
-      return [];
+      throw error;
     }
   }
 
@@ -476,16 +467,27 @@ export class TvRemuxService {
     target: PlaybackTarget,
     probe: ProbeResult,
     plan: RemuxPlan,
-    priority: RemuxPriority
+    priority: RemuxPriority,
+    existingOnly = false
   ): Promise<RemuxRequest | null> {
     try {
       // Asked in turn with the status events, as `existing` looks it up.
       const status = await this.inOrder(target.source.id, target.filePath, async () => {
+        if (existingOnly) {
+          const found = await this.mediaLoad.getRemuxStatus(target.source.id, target.filePath);
+          if (!found) return null;
+          if (found.state === 'failed') {
+            await this.record(target.source.id, target.filePath, found, remuxCodecs(plan, probe));
+            return null;
+          }
+        }
         const requested = await this.mediaLoad.requestRemux(target, plan, priority);
         await this.record(target.source.id, target.filePath, requested, remuxCodecs(plan, probe));
         return requested;
       });
-      return status.state === 'failed' ? null : { status, plan, probe };
+      return !status || status.planAccepted === false || status.state === 'failed'
+        ? null
+        : { status, plan, probe };
     } catch (error) {
       logger.debug('TvRemuxService', `No remux for source ${target.source.id}`, error);
       return null;

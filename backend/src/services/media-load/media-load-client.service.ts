@@ -547,7 +547,14 @@ export class MediaLoadClientService extends RemoteService<typeof mediaLoad> {
     priority: RemuxPriority
   ): Promise<RemuxStatus> {
     return this.withSource(target.source, () =>
-      this.client.requestRemux({ target: targetRef(target), plan, priority })
+      this.client.requestRemux({
+        target: targetRef(target),
+        plan:
+          (this.peerMinor() ?? 0) >= 7
+            ? plan
+            : { ...plan, subtitles: plan.subtitles.filter(track => track.source?.kind !== 'file') },
+        priority,
+      })
     );
   }
 

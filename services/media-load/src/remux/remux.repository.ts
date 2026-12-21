@@ -88,6 +88,23 @@ export class RemuxRepository {
     return this.encryption.encryptString(path, true);
   }
 
+  // Older workers map every entry in subtitles to an embedded stream. Keep their
+  // view executable on downgrade, preserving the full ordered tracks for 1.7+.
+  private encryptPlan(plan: RemuxPlan): string {
+    const subtitles = plan.subtitles.filter(track => track.source?.kind !== 'file');
+    const stored =
+      subtitles.length === plan.subtitles.length
+        ? plan
+        : { ...plan, subtitles, allSubtitles: plan.subtitles };
+    return this.encryption.encryptString(JSON.stringify(stored));
+  }
+
+  private decryptPlan(value: string): RemuxPlan {
+    const { allSubtitles, ...plan }: RemuxPlan & { allSubtitles?: RemuxPlan['subtitles'] } =
+      JSON.parse(this.encryption.decryptString(value));
+    return allSubtitles ? { ...plan, subtitles: allSubtitles } : plan;
+  }
+
   private toRecord(row: RemuxRow): RemuxRecord {
     return {
       id: row.id,
@@ -95,7 +112,7 @@ export class RemuxRepository {
       sourceId: row.sourceId,
       location: row.location,
       filePath: this.encryption.decryptString(row.k),
-      plan: JSON.parse(this.encryption.decryptString(row.plan)) as RemuxPlan,
+      plan: this.decryptPlan(row.plan),
       priority: PRIORITY_BY_RANK[row.priority] ?? 'background',
       state: row.state,
       readySeconds: row.readySeconds,
@@ -165,13 +182,7 @@ export class RemuxRepository {
            state = CASE WHEN state = 'failed' THEN 'queued' ELSE state END,
            updatedAt = excluded.updatedAt`
       )
-      .run(
-        storageId,
-        this.key(filePath),
-        this.encryption.encryptString(JSON.stringify(plan)),
-        PRIORITY_RANK[priority],
-        now
-      );
+      .run(storageId, this.key(filePath), this.encryptPlan(plan), PRIORITY_RANK[priority], now);
   }
 
   setState(id: number, state: RemuxState, error: string | null = null): void {
@@ -262,8 +273,7 @@ export class RemuxRepository {
 
   /**
    * Adopt `plan` and forget a remux's files in one transaction, to build it again from the
-   * start with the new plan. The caller removes the remux's directory first (the disk half of
-   * the service's `discard`), so the row is never queued with a new plan and stale files.
+   * start with the new plan. The worker cleans the directory when it starts.
    */
   requeueWithPlan(id: number, plan: RemuxPlan, priority: RemuxPriority): void {
     const now = Date.now();
@@ -275,7 +285,7 @@ export class RemuxRepository {
              readySeconds = 0, bytes = 0, error = NULL, completedAt = NULL, updatedAt = ?
            WHERE id = ?`
         )
-        .run(this.encryption.encryptString(JSON.stringify(plan)), PRIORITY_RANK[priority], now, id);
+        .run(this.encryptPlan(plan), PRIORITY_RANK[priority], now, id);
     })();
   }
 

@@ -136,42 +136,44 @@ const parseTimestamp = (token: string): number | null => {
 };
 
 /**
- * Whether a WebVTT file is reset-style (CP0.1 outcome c): a later segment's `X-TIMESTAMP-MAP`
- * LOCAL regresses to 0 while its first cue also regresses (against the previous cue-bearing
- * segment or the first segment's). Segment 1's LOCAL=0 alone is normal — continuing-style files
- * start at 0 too — so only coupled LOCAL + cue regression in segment 2 or later counts.
+ * A repeated boundary cue is normal. Reset-style segments restart LOCAL at zero
+ * and repeat or regress cue times under a different timestamp mapping.
  */
 const isResetStyleWebVtt = (text: string): boolean => {
-  const segments: Array<{ local: number | null; firstCue: number | null }> = [];
+  const segments: Array<{ local: number | null; mpeg: number | null; firstCue: number | null }> =
+    [];
   for (const line of text.split(/\r?\n/)) {
     if (line.startsWith('WEBVTT')) {
-      segments.push({ local: null, firstCue: null });
+      segments.push({ local: null, mpeg: null, firstCue: null });
       continue;
     }
     const segment = segments.at(-1);
     if (!segment) continue;
     if (segment.local === null) {
       const map = line.match(/X-TIMESTAMP-MAP.*LOCAL:([0-9:.]+)/);
-      if (map) segment.local = parseTimestamp(map[1]);
+      if (map) {
+        segment.local = parseTimestamp(map[1]);
+        const mpeg = line.match(/MPEGTS:(\d+)/);
+        if (mpeg) segment.mpeg = Number(mpeg[1]);
+      }
     }
     if (segment.firstCue === null) {
       const cue = line.match(/^([0-9:.]+)\s*-->/);
       if (cue) segment.firstCue = parseTimestamp(cue[1]);
     }
   }
-  let firstCue: number | null = null;
-  let previousCue: number | null = null;
-  for (const [index, segment] of segments.entries()) {
-    if (index === 0) firstCue = segment.firstCue;
+  let previous: (typeof segments)[number] | undefined;
+  for (const segment of segments) {
+    if (segment.firstCue === null) continue;
     if (
-      index > 0 &&
+      previous &&
+      previous.firstCue !== null &&
       segment.local === 0 &&
-      segment.firstCue !== null &&
-      ((previousCue !== null && segment.firstCue <= previousCue) ||
-        (firstCue !== null && segment.firstCue <= firstCue))
+      segment.firstCue <= previous.firstCue &&
+      (previous.local !== segment.local || previous.mpeg !== segment.mpeg)
     )
       return true;
-    if (segment.firstCue !== null) previousCue = segment.firstCue;
+    previous = segment;
   }
   return false;
 };
@@ -262,34 +264,23 @@ export class RemuxService {
         `Source ${sourceId} does not store this file`,
         'source_file_unavailable'
       );
-    // A different external set rebuilds a queued or complete remux: the stored plan comes from
-    // the repository's decrypted row, so this compares what was persisted. A running job keeps
-    // the plan it started with (never mutated mid-flight; a later request requeues once it
-    // completes), and a failed row keeps upsert's adopt-the-new-plan semantics below.
     const existing = this.deps.repository.find(sourceId, filePath);
     if (
       existing &&
-      (existing.state === 'queued' || existing.state === 'complete') &&
-      // A queued row with a job is in run()'s pre-running window (state flips to running only
-      // once its directory is ready), so it counts as running here. A complete row's job, if
-      // still finishing, has written its last file — complete is set only after verify().
-      (existing.state === 'complete' || this.job?.record.id !== existing.id) &&
+      existing.state !== 'failed' &&
       externalSet(existing.plan) !== externalSet(plan)
     ) {
-      // The disk half of discard() first, while a complete row is still not runnable; then the
-      // plan swap and file-row reset atomically. The re-check has no await after it, so a job
-      // that started meanwhile (now this.job or running) keeps its plan, per the rule above.
-      await rm(this.dirOf(existing), { recursive: true, force: true });
-      const current = this.deps.repository.find(sourceId, filePath);
+      // A job owns its plan even while preparing its directory, before it reports running.
       if (
-        current &&
-        (current.state === 'queued' || current.state === 'complete') &&
-        (current.state === 'complete' || this.job?.record.id !== current.id) &&
-        externalSet(current.plan) !== externalSet(plan)
-      ) {
-        this.deps.repository.requeueWithPlan(current.id, plan, priority);
-        this.emit(current.id);
-      }
+        existing.state === 'running' ||
+        (existing.state === 'queued' && this.job?.record.id === existing.id)
+      )
+        return { ...this.status(existing), planAccepted: false };
+
+      // Invalidate the playlist and file index durably first. run() removes the old
+      // directory before writing, including when a restart picks up this queued row.
+      this.deps.repository.requeueWithPlan(existing.id, plan, priority);
+      this.emit(existing.id);
     }
     this.deps.repository.upsert(storage.id, filePath, plan, priority);
     const record = this.deps.repository.find(sourceId, filePath)!;
