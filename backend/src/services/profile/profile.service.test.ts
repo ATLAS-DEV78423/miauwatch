@@ -48,6 +48,50 @@ describe('ProfileService', () => {
     expect(setup.userRepository.findById).toHaveBeenCalledWith(USER_ID);
   });
 
+  it('reads the playback limits once, keeps them as saved, and applies them over the device', async () => {
+    const setup = await setupTest();
+    dataDir = setup.dataDir;
+    setup.userRepository.findById.mockResolvedValue({
+      id: USER_ID,
+      maxVideoQuality: 'FHD',
+      maxBitrateKbps: null,
+    } as never);
+    const device = { allowHevc: true, maxBitrateKbps: 8_000 };
+
+    expect(await setup.service.withPlaybackLimits(USER_ID, device)).toEqual({
+      ...device,
+      maxVideoQuality: 'FHD',
+    });
+    await setup.service.playbackLimits(USER_ID);
+    expect(setup.userRepository.findById).toHaveBeenCalledTimes(1);
+
+    await setup.service.updatePlaybackLimits(USER_ID, {
+      maxVideoQuality: null,
+      maxBitrateKbps: 11_000,
+    });
+    expect(setup.service.knownPlaybackLimits(USER_ID)).toEqual({ maxBitrateKbps: 11_000 });
+    expect(await setup.service.withPlaybackLimits(USER_ID, device)).toEqual({
+      allowHevc: true,
+      maxBitrateKbps: 11_000,
+    });
+    expect(setup.userRepository.findById).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps limits saved while an older read was under way', async () => {
+    const setup = await setupTest();
+    dataDir = setup.dataDir;
+    let answer!: (user: unknown) => void;
+    setup.userRepository.findById.mockReturnValue(
+      new Promise(resolve => (answer = resolve)) as never
+    );
+    const read = setup.service.playbackLimits(USER_ID);
+    await setup.service.updatePlaybackLimits(USER_ID, { maxBitrateKbps: 11_000 });
+    answer({ id: USER_ID, maxVideoQuality: null, maxBitrateKbps: 4_000 });
+
+    expect(await read).toEqual({ maxBitrateKbps: 11_000 });
+    expect(setup.service.knownPlaybackLimits(USER_ID)).toEqual({ maxBitrateKbps: 11_000 });
+  });
+
   describe('language preferences', () => {
     const languages = {
       interface: 'it',

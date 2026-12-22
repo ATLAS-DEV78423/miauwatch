@@ -19,6 +19,11 @@ export const audio: Translation<typeof english> = {
   'audio.cannotPlayHere': 'Šiame įrenginyje paleisti negalima',
   'audio.inPlace': 'Persijungia iškart, be perkrovimo',
   'audio.inPlaceBadge': 'Iškart',
+  'audio.synced': 'Iš kito leidimo, suderintas su šiuo vaizdu',
+  'audio.syncedBadge': 'Suderinta',
+  'audio.outOfSyncNote':
+    'Šis takelis paimtas iš kito leidimo ir suderintas su šiuo vaizdu. Jei jis nesutampa, praneškite: bus paleistas tas leidimas, o takelis bus patikrintas iš naujo.',
+  'audio.reportOutOfSync': 'Pranešti, kad nesutampa',
   'audio.direct': 'Tiesioginė nuoroda: transliuojama iš serverio, ne iš kitų naudotojų',
   'audio.directBadge': 'Tiesioginis',
   'audio.back': 'Atgal',

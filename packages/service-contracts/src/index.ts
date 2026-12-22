@@ -5,3 +5,4 @@ export * from './media-load.js';
 export * from './profiles.js';
 export * from './redact.js';
 export * from './sources.js';
+export * from './sync-filter.js';

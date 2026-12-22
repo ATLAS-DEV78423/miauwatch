@@ -10,6 +10,7 @@ import {
 
 import type { AvatarLook } from '@mytypes/avatar.types';
 import type { LanguagePreferences } from '@mytypes/language-preferences.types';
+import type { MaxVideoQuality } from '@services/playback/source-filters';
 
 import { RefreshToken } from './refresh-token.entity';
 
@@ -46,6 +47,21 @@ export class User {
   /** Show the playing source's live peers and speeds in the player. */
   @Column({ default: false })
   showSourceStats?: boolean;
+
+  /**
+   * Offer to play a better picture from another release with this one's audio, synced (dual-source
+   * playback); on unless turned off.
+   */
+  @Column({ default: true })
+  dualSourceOffer?: boolean;
+
+  /** The highest picture class sources are chosen within; any when null. */
+  @Column({ type: 'varchar', length: 8, nullable: true })
+  maxVideoQuality?: MaxVideoQuality | null;
+
+  /** The highest average bitrate sources are chosen within, replacing the device's; null keeps it. */
+  @Column({ type: 'integer', nullable: true })
+  maxBitrateKbps?: number | null;
 
   @Column({ type: 'varchar', length: 255, nullable: true })
   displayName: string | null;

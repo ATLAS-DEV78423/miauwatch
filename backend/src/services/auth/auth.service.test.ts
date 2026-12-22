@@ -382,6 +382,9 @@ describe('AuthService', () => {
         languagePreferences: DEFAULT_LANGUAGE_PREFERENCES,
         watchOnce: false,
         showSourceStats: false,
+        dualSourceOffer: true,
+        maxVideoQuality: null,
+        maxBitrateKbps: null,
       });
 
       expect(mockRefreshTokenRepository.updateToken).toHaveBeenCalledWith(
@@ -498,6 +501,9 @@ describe('AuthService', () => {
             languagePreferences: DEFAULT_LANGUAGE_PREFERENCES,
             watchOnce: false,
             showSourceStats: false,
+            dualSourceOffer: true,
+            maxVideoQuality: null,
+            maxBitrateKbps: null,
           },
         },
       ]);
@@ -554,6 +560,9 @@ describe('AuthService', () => {
             languagePreferences: DEFAULT_LANGUAGE_PREFERENCES,
             watchOnce: false,
             showSourceStats: false,
+            dualSourceOffer: true,
+            maxVideoQuality: null,
+            maxBitrateKbps: null,
           },
         },
       ]);

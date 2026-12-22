@@ -60,6 +60,19 @@ export interface HttpLink {
    */
   format?: 'file' | 'hls';
   /**
+   * HLS (since sources 1.10, media-load 1.6): the master playlist itself, given inline (a
+   * provider's `data:` master joining a video variant with audio served apart). It is read
+   * instead of fetching `url`, which is then one of its variants; every URI in it is absolute.
+   * An older media-load ignores it and plays the `url` variant without the separate audio.
+   */
+  playlist?: string;
+  /**
+   * Range requests media-load may run at once on this link (since sources 1.10, media-load 1.6):
+   * the provider's setting, for hosts that revoke a link read over parallel connections. Absent:
+   * media-load's default. An older media-load ignores it.
+   */
+  connections?: number;
+  /**
    * HLS: other origins serving the same segment paths, tried in order when a segment fails on
    * its own host. Origins only (`https://host`); like any host but the link's own, they get the
    * provider's headers without its cookies and authorization.
@@ -127,7 +140,11 @@ export interface SourceSearchRequest {
    * searches collect both for the shared pool).
    */
   transport?: SourceTransport;
-  /** Audio preference for ranking only. Unlike language it does not change the queries. */
+  /** Prefer HTTP-capable providers without excluding torrent fallbacks. */
+  preferHttp?: boolean;
+  /** A cached title is refreshing missing coverage. Skip recently completed providers. */
+  supplemental?: boolean;
+  /** Audio preference for provider ranking and early stopping. */
   audioLanguage?: string;
   /** Leading preferred providers with evidence from this show, ahead of language defaults. */
   showPreferenceCount?: number;

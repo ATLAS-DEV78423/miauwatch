@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { MAX_VIDEO_QUALITIES } from '@services/playback/source-filters';
+
 const MAX_AVATAR_OPTIONS = 40;
 
 /**
@@ -27,6 +29,15 @@ export const displayNameSchema = z.string().trim().min(1).max(40);
 export const watchOnceSchema = z.object({ watchOnce: z.boolean() }).strict();
 
 export const showSourceStatsSchema = z.object({ showSourceStats: z.boolean() }).strict();
+export const dualSourceOfferSchema = z.object({ dualSourceOffer: z.boolean() }).strict();
+/** The viewer's playback limits; null removes one. */
+export const playbackLimitsSchema = z
+  .object({
+    maxVideoQuality: z.enum(MAX_VIDEO_QUALITIES).nullable(),
+    maxBitrateKbps: z.number().int().min(500).max(1_000_000).nullable(),
+  })
+  .partial()
+  .strict();
 
 export const updateProfileSchema = z.object({
   displayName: displayNameSchema.optional(),

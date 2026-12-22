@@ -24,6 +24,7 @@ import { SourceProvider } from '@entities/source-provider.entity';
 import { Storage } from '@entities/storage.entity';
 import { StorageFile } from '@entities/storage-file.entity';
 import { StorageFileClaim } from '@entities/storage-file-claim.entity';
+import { SyncMap } from '@entities/sync-map.entity';
 import { TVShow } from '@entities/tvshow.entity';
 import { UnitSourceProvider } from '@entities/unit-source-provider.entity';
 import { User } from '@entities/user.entity';
@@ -60,5 +61,6 @@ export const ENTITIES = [
   UnitSourceProvider,
   SourceJourney,
   SourceJourneyEvent,
+  SyncMap,
   MigrationVersion,
 ];

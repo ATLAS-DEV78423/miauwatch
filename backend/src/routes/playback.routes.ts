@@ -12,13 +12,18 @@ import {
   audioSourcesRequestSchema,
   audioSourcesSearchSchema,
   createPlaybackSessionRequestSchema,
+  outOfSyncReportSchema,
 } from './playback.types';
 
 export const createPlaybackRoutes = ({
   rateLimitGuard,
   playbackSessionService,
   audioSourcesService,
-}: Pick<RouteDeps, 'audioSourcesService' | 'playbackSessionService' | 'rateLimitGuard'>) => {
+  profileService,
+}: Pick<
+  RouteDeps,
+  'audioSourcesService' | 'playbackSessionService' | 'profileService' | 'rateLimitGuard'
+>) => {
   return new Hono()
     .post(
       '/sources',
@@ -51,8 +56,10 @@ export const createPlaybackRoutes = ({
       async c => {
         const { user, sessionId } = c.get('sessionInfo');
         const { playable, preferences } = c.req.valid('json');
+        // The viewer's limits hold for every source chosen for them
+        const limited = await profileService.withPlaybackLimits(user.id, preferences);
         return c.json({
-          buffer: await playbackSessionService.prebuffer(user.id, sessionId, playable, preferences),
+          buffer: await playbackSessionService.prebuffer(user.id, sessionId, playable, limited),
         });
       }
     )
@@ -75,7 +82,7 @@ export const createPlaybackRoutes = ({
           result = await playbackSessionService.create(
             session.user.id,
             request.playable,
-            request.preferences,
+            await profileService.withPlaybackLimits(session.user.id, request.preferences),
             {
               ...(request.prebufferKey ? { prebufferKey: request.prebufferKey, onStage } : {}),
               ...(request.deferDownload ? { deferDownload: true } : {}),
@@ -85,6 +92,7 @@ export const createPlaybackRoutes = ({
                 ? { previousPlaybackId: request.previousPlaybackId }
                 : {}),
               ...(request.showSourceStats ? { showSourceStats: true } : {}),
+              ...(request.dualSourceOffer ? { dualSourceOffer: true } : {}),
               sessionId: session.sessionId,
             }
           );
@@ -107,6 +115,23 @@ export const createPlaybackRoutes = ({
           );
         }
         return c.json(result satisfies CreatePlaybackSessionResponse, 201);
+      }
+    )
+    .post(
+      '/sessions/:playbackId/out-of-sync',
+      rateLimitGuard(5),
+      authGuard(),
+      zValidator('json', outOfSyncReportSchema),
+      async c => {
+        const { user } = c.get('sessionInfo');
+        const { fromSourceId, language } = c.req.valid('json');
+        const reported = await playbackSessionService.reportOutOfSync(
+          user.id,
+          c.req.param('playbackId'),
+          fromSourceId,
+          language
+        );
+        return c.json({ reported });
       }
     );
 };

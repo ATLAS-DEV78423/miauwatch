@@ -179,6 +179,98 @@ describe('HttpTorrent', () => {
     expect(server.seen.at(-1)!.range).toBe(`bytes=${2 * HTTP_PIECE_LENGTH}-${FILE.length - 1}`);
   });
 
+  /** A host whose ranges from the start trickle, counting how many of those are open at once. */
+  function trickling() {
+    const state = { open: 0, most: 0, ranges: [] as string[], url: '' };
+    const server = Bun.serve({
+      port: 0,
+      fetch(request) {
+        const range = request.headers.get('range')!;
+        state.ranges.push(range);
+        const [, start, end] = /^bytes=(\d+)-(\d+)$/.exec(range)!.map(Number) as number[];
+        const last = Math.min(end!, FILE.length - 1);
+        const headers = { 'content-range': `bytes ${start}-${last}/${FILE.length}` };
+        if (start !== 0 || last === 0)
+          return new Response(FILE.slice(start, last + 1), { status: 206, headers });
+        state.most = Math.max(state.most, ++state.open);
+        let offset = 0;
+        let timer: ReturnType<typeof setInterval>;
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              timer = setInterval(() => {
+                if (offset > last) {
+                  clearInterval(timer);
+                  state.open--;
+                  return controller.close();
+                }
+                controller.enqueue(FILE.slice(offset, Math.min(last + 1, offset + 64 * 1024)));
+                offset += 64 * 1024;
+              }, 10);
+            },
+            cancel() {
+              clearInterval(timer);
+              state.open--;
+            },
+          }),
+          { status: 206, headers }
+        );
+      },
+    });
+    stops.push(() => server.stop(true));
+    state.url = `http://127.0.0.1:${server.port}/file`;
+    return state;
+  }
+
+  it("gives a provider's only connection up to critical pieces, then resumes", async () => {
+    const server = trickling();
+    const { download } = torrent({ url: server.url, headers: {}, connections: 1 });
+    await download.attach();
+    download.select(0, 1);
+    await new Promise(resolve => setTimeout(resolve, 30));
+    const verified = until(download, 'verified');
+    download.critical(2, 2);
+    expect(await verified).toBe(2);
+    expect(download.bitfield.get(1)).toBe(false);
+    expect(server.ranges.at(-1)).toBe(`bytes=${2 * HTTP_PIECE_LENGTH}-${FILE.length - 1}`);
+    // The background run is asked again, from its first missing piece, on the one connection.
+    await until(download, 'done');
+    expect(server.ranges.filter(range => range.startsWith('bytes=0-'))).toHaveLength(3);
+    expect(server.most).toBe(1);
+  });
+
+  it('keeps the background run when the critical pieces are already stored', async () => {
+    const server = trickling();
+    const held = new PieceBitfield(3);
+    held.set(2);
+    const { download } = torrent(
+      { url: server.url, headers: {}, connections: 1 },
+      { bitfield: held.buffer }
+    );
+    await download.attach();
+    const done = until(download, 'done');
+    download.select(0, 1);
+    await new Promise(resolve => setTimeout(resolve, 30));
+    download.critical(2, 2);
+    await done;
+    // The probe and one uninterrupted run
+    expect(server.ranges).toHaveLength(2);
+  });
+
+  it('fetches critical pieces on another connection by default, keeping the run', async () => {
+    const server = trickling();
+    const { download } = torrent({ url: server.url, headers: {} });
+    await download.attach();
+    download.select(0, 1);
+    await new Promise(resolve => setTimeout(resolve, 30));
+    const verified = until(download, 'verified');
+    download.critical(2, 2);
+    expect(await verified).toBe(2);
+    await until(download, 'done');
+    // The probe, the background run and the critical piece: nothing asked twice.
+    expect(server.ranges).toHaveLength(3);
+  });
+
   it('skips pieces the store already holds', async () => {
     const server = host();
     stops.push(server.stop);

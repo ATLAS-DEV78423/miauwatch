@@ -41,7 +41,12 @@ export type { HttpFetch } from './http-request';
 export const HTTP_PIECE_LENGTH = 2 * 1024 * 1024;
 /** Pieces asked for in one range request. */
 const RUN_PIECES = 8;
-/** Range requests running at once. */
+/**
+ * Range requests running at once, unless the link's provider allows fewer (`link.connections`):
+ * some hosts take parallel ranges of one link for a download manager and revoke it
+ * (Altadefinizione's CDN stopped sending after ~590 MB over two connections and ~170 MB over
+ * three, then answered 410, while one connection read the whole 1.1 GB file in 76 s).
+ */
 const CONNECTIONS = 3;
 /** Failed requests of a run retried before the download fails. */
 const MAX_RETRIES = 5;
@@ -51,6 +56,9 @@ const STALL_MS = 30_000;
 
 /** Why a run was aborted when its host stopped sending: retried, unlike a pause or a destroy. */
 class StallError extends Error {}
+
+/** Why a background run was aborted: critical pieces need its connection. Not a failure. */
+class PreemptedError extends Error {}
 
 export interface HttpTorrentOptions {
   /** The source's key, as `infoHash` is a torrent's. */
@@ -146,6 +154,11 @@ export class HttpTorrent extends EventEmitter implements Download {
   private readonly criticalRanges: Array<[number, number]> = [];
   private readonly inFlight = new Set<number>();
   private readonly requests = new Set<AbortController>();
+  /** The runs in flight, and whether each was fetching critical pieces. */
+  private readonly runs = new Map<
+    AbortController,
+    { first: number; last: number; critical: boolean }
+  >();
   private readonly samples: Array<[number, number]> = [];
   private readonly requestOptions: RequestOptions;
   private readonly hlsReader: HlsReader;
@@ -340,7 +353,28 @@ export class HttpTorrent extends EventEmitter implements Download {
   critical(from: number, to: number) {
     if (from > to) return;
     this.criticalRanges.push([from, to]);
+    // Every connection busy (as soon as one is, for a provider allowing one): a background run
+    // gives its connection up rather than make a seek wait for its remaining pieces, unless it is
+    // already fetching these. The pieces it stored are kept. Without ranges nothing is gained, nor
+    // when every piece asked for is stored or on its way.
+    if (this.rangeSupport && this.requests.size >= this.connections() && this.anyWanted(from, to)) {
+      for (const [controller, run] of this.runs)
+        if (!run.critical && (run.last < from || run.first > to)) {
+          controller.abort(new PreemptedError('preempted'));
+          break;
+        }
+    }
     this.schedule();
+  }
+
+  /** The current link's limit; a link expired meanwhile keeps the default. */
+  private connections(): number {
+    const allowed = this.options.link()?.connections;
+    return allowed && allowed >= 1 ? Math.min(Math.floor(allowed), CONNECTIONS) : CONNECTIONS;
+  }
+
+  private isCritical(index: number): boolean {
+    return this.criticalRanges.some(([from, to]) => index >= from && index <= to);
   }
 
   setPriority(priority: number) {
@@ -392,10 +426,13 @@ export class HttpTorrent extends EventEmitter implements Download {
 
   private wanted(index: number): boolean {
     if (this.pieces[index] === null || this.inFlight.has(index)) return false;
-    return (
-      this.criticalRanges.some(([from, to]) => index >= from && index <= to) ||
-      this.selections.some(s => index >= s.from && index <= s.to)
-    );
+    return this.isCritical(index) || this.selections.some(s => index >= s.from && index <= s.to);
+  }
+
+  private anyWanted(from: number, to: number): boolean {
+    for (let index = Math.max(0, from); index <= to && index < this.pieces.length; index++)
+      if (this.wanted(index)) return true;
+    return false;
   }
 
   /** The first piece to fetch next: critical ranges first, then selections by priority. */
@@ -428,7 +465,7 @@ export class HttpTorrent extends EventEmitter implements Download {
         if (this.pieces[piece] !== null) complete = false;
       if (complete) this.criticalRanges.splice(index, 1);
     }
-    const limit = this.rangeSupport ? CONNECTIONS : 1;
+    const limit = this.rangeSupport ? this.connections() : 1;
     // A run can fail before its first wait (no current link) and destroy the download, freeing
     // its slot at once: without this check the loop would start it again forever.
     while (this.requests.size < limit && !this.destroyed && !this.paused) {
@@ -455,6 +492,7 @@ export class HttpTorrent extends EventEmitter implements Download {
   private async fetchRun(first: number, last: number): Promise<void> {
     const controller = new AbortController();
     this.requests.add(controller);
+    this.runs.set(controller, { first, last, critical: this.isCritical(first) });
     for (let index = first; index <= last; index++) this.inFlight.add(index);
     let piece = first;
     // A host that keeps the connection open but sends nothing would hold this run's slot forever.
@@ -502,7 +540,7 @@ export class HttpTorrent extends EventEmitter implements Download {
       this.retries = 0;
     } catch (error) {
       if (this.destroyed) return;
-      // Paused or destroyed: not a failure. A stall is, and is retried.
+      // Paused, destroyed or preempted: not a failure. A stall is, and is retried.
       if (controller.signal.aborted && !(controller.signal.reason instanceof StallError)) return;
       if (error instanceof LinkRefusedError) return this.fail(error, 'source_link_expired', link);
       if (error instanceof ErrorWithStatus) return this.fail(error);
@@ -512,6 +550,7 @@ export class HttpTorrent extends EventEmitter implements Download {
     } finally {
       clearTimeout(stall);
       this.requests.delete(controller);
+      this.runs.delete(controller);
       for (let index = first; index <= last; index++) this.inFlight.delete(index);
       if (!this.destroyed) this.schedule();
     }

@@ -6,6 +6,7 @@ import {
   playableRefSchema,
   preloadPreferencesSchema,
 } from '@mytypes/playable.types';
+import type { DualSourceOffer } from '@services/av-sync/synced-tracks.service';
 import type { PlaybackDelivery } from '@services/playback/audio-playback.service';
 
 export type {
@@ -51,6 +52,8 @@ export const createPlaybackSessionRequestSchema = z
     playable: playableRefSchema,
     preferences: playbackPreferencesSchema,
     showSourceStats: z.boolean().optional(),
+    /** The viewer may be offered a better picture with this audio, synced (their setting). */
+    dualSourceOffer: z.boolean().optional(),
     previousPlaybackId: z
       .string()
       .regex(/^[a-f0-9]{32}$/)
@@ -82,10 +85,27 @@ export const audioSourcesSearchSchema = z
   })
   .strict();
 
+/** A combined track heard out of sync: the release its audio comes from, and its language. */
+export const outOfSyncReportSchema = z
+  .object({
+    fromSourceId: z.number().int().positive(),
+    /** ISO 639-1 or 639-2, as the track names it */
+    language: z.string().regex(/^[a-z]{2,3}$/),
+  })
+  .strict();
+
+/**
+ * A better picture from another source that plays a session's audio, synced (realtime
+ * `better-video`, for viewers whose setting asks for the search): the player switches to
+ * `sourceId` on `audioTrackIndex`.
+ */
+export type BetterVideoOffer = DualSourceOffer;
+
 export interface CreatePlaybackSessionRequest {
   playable: PlayableRef;
   preferences: z.infer<typeof playbackPreferencesSchema>;
   showSourceStats?: boolean;
+  dualSourceOffer?: boolean;
   previousPlaybackId?: string;
   deferDownload?: boolean;
   prebufferKey?: string;

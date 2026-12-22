@@ -1,5 +1,6 @@
 import { nextPreloadSequence } from '@features/preload/lib/intent-client';
 import type {
+  BetterVideoOffer,
   CreatePlaybackSessionResponse,
   ProgressRequest,
   SearchClientMessage,
@@ -54,6 +55,8 @@ const playbackTrackSchema = z.object({
   copyAudio: z.boolean().optional(),
   canPlayDirect: z.boolean().optional(),
   mimeType: z.string().optional(),
+  synced: z.boolean().optional(),
+  syncedFrom: z.number().int().optional(),
 });
 
 const playbackDeliveryDetailsSchema = z.object({
@@ -70,6 +73,14 @@ const playbackDeliveryDetailsSchema = z.object({
   audioTracks: z.array(playbackTrackSchema).optional(),
   defaultAudioTrackIndex: z.number().int().optional(),
 }) satisfies z.ZodType<NonNullable<CreatePlaybackSessionResponse['delivery']>>;
+
+const betterVideoOfferSchema = z.object({
+  sourceId: z.number().int(),
+  filePath: z.string(),
+  audioTrackIndex: z.number().int(),
+  video: z.object({ quality: z.string().nullable(), language: z.string().nullable() }),
+  audio: z.object({ quality: z.string().nullable(), language: z.string() }),
+}) satisfies z.ZodType<BetterVideoOffer>;
 
 const playbackDeliveryFrameSchema = z.object({
   type: z.literal('playback-delivery'),
@@ -91,6 +102,7 @@ const playbackDeliveryFrameSchema = z.object({
       sourceId: z.number().int(),
       language: z.string().min(1),
     }),
+    z.object({ type: z.literal('better-video'), offer: betterVideoOfferSchema }),
   ]),
 });
 
@@ -248,7 +260,9 @@ export interface RealtimePlaybackDelivery {
     /** The probe gave up: the direct stream stands. */
     | { type: 'unprobed' }
     /** Another source has audio in the viewer's language, which this one lacks. */
-    | { type: 'audio-found'; sourceId: number; language: string };
+    | { type: 'audio-found'; sourceId: number; language: string }
+    /** A better picture with this audio synced became playable while the session plays. */
+    | { type: 'better-video'; offer: BetterVideoOffer };
 }
 
 /** Downloaded stretches of a playback's file, `[start, end)` in thousandths of the file. */

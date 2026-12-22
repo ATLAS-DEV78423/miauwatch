@@ -4,6 +4,7 @@ import {
   realtimeActions,
   realtimeSlice,
   selectPlaybackAudioFound,
+  selectPlaybackBetterVideo,
   selectPlaybackDelivered,
   selectPlaybackDelivery,
   selectServerNetworkProtected,
@@ -74,6 +75,7 @@ describe('realtime state', () => {
       ready: false,
       preparationByMediaId: {},
       playbackDeliveries: {},
+      playbackBetterVideo: {},
       playbackDelivered: {},
       playbackAudioFound: {},
       playbackPieces: {},
@@ -175,6 +177,30 @@ describe('realtime state', () => {
     const root = { realtime: state };
     expect(selectPlaybackDelivery('playback-1')(root)?.type).toBe('unprobed');
     expect(selectPlaybackAudioFound('playback-1')(root)).toEqual({ sourceId: 7, language: 'en' });
+  });
+
+  it('keeps a pushed better-video offer apart from the probe result', () => {
+    const offer = {
+      sourceId: 9,
+      filePath: 'film.4k.mkv',
+      audioTrackIndex: 1,
+      video: { quality: '4K', language: 'en' },
+      audio: { quality: '720p', language: 'it' },
+    };
+    let state = realtimeSlice.reducer(undefined, { type: '@@test/init' });
+    for (const update of [{ type: 'unprobed' as const }, { type: 'better-video' as const, offer }])
+      state = realtimeSlice.reducer(
+        state,
+        realtimeActions.playbackDeliveryReceived({
+          type: 'playback-delivery',
+          playbackId: 'playback-1',
+          update,
+        })
+      );
+    const root = { realtime: state };
+    expect(selectPlaybackDelivery('playback-1')(root)?.type).toBe('unprobed');
+    expect(selectPlaybackBetterVideo('playback-1')(root)).toEqual(offer);
+    expect(selectPlaybackBetterVideo('playback-2')(root)).toBeNull();
   });
 
   it('keeps the state unchanged when the backend repeats a status', () => {

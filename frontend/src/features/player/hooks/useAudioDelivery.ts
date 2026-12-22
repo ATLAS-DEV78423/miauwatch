@@ -116,15 +116,29 @@ export function useAudioDelivery({
     [audioDelivery, seekConvertedAudio, videoRef]
   );
 
-  /** A new session starts from the beginning, on its default track. */
-  const resetForSession = useCallback((created: CreatePlaybackSessionResponse) => {
-    setAudioSeek({ position: 0, autoplay: true, revision: 0 });
-    setPendingPosition(undefined);
-    setAudioRemux(false);
-    setAvplayReturn(null);
-    setAudioTrackIndex(created.delivery?.defaultAudioTrackIndex);
-    audioPreparing.current = created.delivery?.mode === 'audio-transcode';
-  }, []);
+  /**
+   * A new session starts from the beginning, on its default track, or on `chosenTrack` (another
+   * release's synced track the source was chosen for): converted, when the file's own playback
+   * can't play it.
+   */
+  const resetForSession = useCallback(
+    (created: CreatePlaybackSessionResponse, chosenTrack?: number) => {
+      const delivery = created.delivery;
+      const chosen = delivery?.audioTracks?.find(track => track.index === chosenTrack);
+      const converts =
+        !!chosen &&
+        delivery?.mode !== 'audio-transcode' &&
+        chosen.canPlayDirect === false &&
+        !!chosen.mimeType;
+      setAudioSeek({ position: 0, autoplay: true, revision: 0 });
+      setPendingPosition(undefined);
+      setAudioRemux(converts);
+      setAvplayReturn(null);
+      setAudioTrackIndex(chosen ? chosen.index : delivery?.defaultAudioTrackIndex);
+      audioPreparing.current = delivery?.mode === 'audio-transcode' || converts;
+    },
+    []
+  );
 
   useEffect(() => {
     const video = videoRef.current as

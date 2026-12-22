@@ -1,7 +1,15 @@
 import type { RemuxPlan } from '@miauwatch/service-contracts';
+import { syncedFilter, syncedReadStart } from '@miauwatch/service-contracts';
 import { describe, expect, it } from 'bun:test';
 
-import { buildPlaylist, parsePlaylist, remuxArgs, sidecarFor } from '../../src/remux/remux-command';
+import {
+  buildPlaylist,
+  parsePlaylist,
+  remuxArgs,
+  sameSynced,
+  sidecarFor,
+  syncedSources,
+} from '../../src/remux/remux-command';
 
 const plan: RemuxPlan = {
   videoCodec: 'hevc',
@@ -104,6 +112,120 @@ describe('remuxArgs', () => {
       's2.sup',
       's3.mkv',
     ]);
+  });
+});
+
+describe('synced tracks', () => {
+  const b = { sourceId: 9, filePath: 'b.mkv', matchKind: 'movie' as const };
+  const track = {
+    source: b,
+    audioIndex: 1,
+    pieces: [{ aStart: 0, aEnd: 3540, bStart: 2.5, rate: 1 }],
+    channels: 6,
+    language: 'ita',
+    title: 'Italiano · synced',
+  };
+  const synced: RemuxPlan = { ...plan, synced: [track, { ...track, audioIndex: 2 }] };
+
+  it('reads each other file once, as input 1 on', () => {
+    expect(syncedSources(synced)).toEqual([b]);
+    const args = remuxArgs('http://in/input', 'http://out', synced, ['http://in/input-1']);
+    const line = args.join(' ');
+    expect(line).toContain('-i http://in/input -i http://in/input-1 -filter_complex_threads 1');
+    expect(after(args, '-filter_complex')).toContain('[1:a:1]');
+    expect(after(args, '-filter_complex')).toContain('[1:a:2]');
+    // After the file's own two tracks, converted, never the default
+    expect(line).toContain('-map [s0] -c:a:2 ac3 -b:a:2 640k -ac:a:2 6');
+    expect(line).toContain('-map [s1] -c:a:3 ac3');
+    expect(after(args, '-metadata:s:a:2')).toBe('language=ita');
+    expect(after(args, '-disposition:a:2')).toBe('0');
+    expect(() => remuxArgs('http://in/input', 'http://out', synced)).toThrow();
+  });
+
+  it('leaves a plan without synced tracks as it was', () => {
+    const args = remuxArgs('http://in/input', 'http://out', plan);
+    expect(args).not.toContain('-filter_complex');
+    expect(args.filter(arg => arg === '-i')).toHaveLength(1);
+  });
+
+  it('tells plans apart by their synced tracks only', () => {
+    expect(sameSynced(plan, { ...plan, synced: [] })).toBe(true);
+    expect(sameSynced(plan, synced)).toBe(false);
+    expect(sameSynced(synced, { ...synced, durationSeconds: 1 })).toBe(true);
+    const moved = { ...track, pieces: [{ ...track.pieces[0]!, bStart: 2.6 }] };
+    expect(sameSynced(synced, { ...synced, synced: [moved, synced.synced![1]!] })).toBe(false);
+  });
+
+  it('trims, re-times and pads each piece to its exact length', () => {
+    const graph = syncedFilter(
+      {
+        ...track,
+        channels: 2,
+        pieces: [
+          { aStart: 0, aEnd: 100, bStart: 5, rate: 1 },
+          // A has 10 s B lacks, then B runs 4% fast
+          { aStart: 110, aEnd: 200, bStart: 105, rate: 25 / 24 },
+        ],
+      },
+      1,
+      200,
+      's0'
+    );
+    expect(graph).toContain('aresample=async=1:first_pts=0');
+    expect(graph).toContain('channel_layouts=stereo,asplit=2[s0b0][s0b1]');
+    expect(graph).toContain(
+      '[s0b0]atrim=start=5.000000:end=105.000000,asetpts=PTS-STARTPTS,apad=whole_dur=100.000000,atrim=end=100.000000[s0p0]'
+    );
+    expect(graph).toContain('anullsrc=r=48000:cl=stereo,atrim=duration=10.000000');
+    expect(graph).toContain(
+      '[s0b1]atrim=start=105.000000:end=198.750000,asetpts=PTS-STARTPTS,atempo=1.041666667,apad=whole_dur=90.000000'
+    );
+    expect(graph).toContain(
+      '[s0p0][s0p1][s0p2]concat=n=3:v=0:a=1,apad=whole_dur=200.000000,atrim=end=200.000000[s0]'
+    );
+  });
+
+  it('starts with silence where B begins after A', () => {
+    const graph = syncedFilter(
+      { ...track, pieces: [{ aStart: 0, aEnd: 100, bStart: -4, rate: 1 }] },
+      1,
+      100,
+      's0'
+    );
+    expect(graph).toContain('anullsrc=r=48000:cl=5.1,atrim=duration=4.000000');
+    expect(graph).toContain('atrim=start=0.000000:end=96.000000');
+    expect(graph).toContain('[s0p0][s0p1]concat=n=2');
+  });
+
+  it('lays the track from a later start for a live conversion', () => {
+    const map = {
+      ...track,
+      channels: 2,
+      pieces: [
+        { aStart: 0, aEnd: 100, bStart: 5, rate: 1 },
+        { aStart: 110, aEnd: 200, bStart: 105, rate: 1 },
+      ],
+    };
+    // From 50 s: B read from 55 s (2 s early), its own times kept, the track placed at 50 s
+    expect(syncedReadStart(map, 200, 50)).toBe(53);
+    const graph = syncedFilter(map, 1, 200, 's0', 50);
+    expect(graph).toContain('[1:a:1]aresample=async=1,aformat');
+    expect(graph).toContain('[s0b0]atrim=start=55.000000:end=105.000000');
+    expect(graph).toContain('anullsrc=r=48000:cl=stereo,atrim=duration=10.000000');
+    expect(graph).toContain(
+      'apad=whole_dur=150.000000,atrim=end=150.000000,asetpts=PTS+50.000000/TB[s0]'
+    );
+    // Inside the scene B lacks: silence first
+    expect(syncedFilter(map, 1, 200, 's0', 105)).toContain('atrim=duration=5.000000');
+    expect(syncedReadStart(map, 200, 105)).toBe(103);
+    expect(syncedReadStart(map, 200, 199.5)).toBe(192.5);
+    expect(syncedReadStart({ pieces: [] }, 200, 10)).toBeNull();
+  });
+
+  it('is silence when the map has nothing on A’s timeline', () => {
+    const graph = syncedFilter({ ...track, pieces: [] }, 1, 50, 's0');
+    expect(graph).not.toContain('[1:a:1]');
+    expect(graph).toContain('[s0p0]concat=n=1:v=0:a=1,apad=whole_dur=50.000000');
   });
 });
 

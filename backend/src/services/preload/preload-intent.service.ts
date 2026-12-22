@@ -32,7 +32,11 @@ interface PreparationDetails {
   warmup: PreloadWarmupSnapshot;
 }
 
-type PreparationEntry = { preferences?: PreloadIntentRequest['preferences'] } & (
+type PreparationEntry = {
+  preferences?: PreloadIntentRequest['preferences'];
+  /** Whose profile chose the audio language; null when the preferences name it. */
+  viewer: string | null;
+} & (
   | {
       state: 'complete';
       level: PreparationLevel;
@@ -49,6 +53,12 @@ type PreparationEntry = { preferences?: PreloadIntentRequest['preferences'] } & 
       details: PreparationDetails;
     }
 );
+
+/** Whose profile a preparation takes the audio language from; null when the client named it. */
+const profileViewer = (
+  userId: string,
+  preferences: PreloadIntentRequest['preferences']
+): string | null => (preferences?.audioLanguage ? null : userId);
 
 export interface PreloadLease {
   key: IntentLeaseKey;
@@ -213,6 +223,7 @@ export class PreloadIntentService {
       previousPreparation?.state === 'complete' &&
       samePlayable &&
       isDeepStrictEqual(previousPreparation.preferences, intent.preferences) &&
+      previousPreparation.viewer === profileViewer(userId, intent.preferences) &&
       this.levelRank(previousPreparation.level) >= this.levelRank(requestedLevel) &&
       (previousPreparation.outcome === 'no_source' ||
         previousPreparation.outcome === 'unavailable' ||
@@ -343,8 +354,12 @@ export class PreloadIntentService {
     if (!this.preparation) return;
     for (const [key, target] of wanted) {
       const level = target.level;
+      const viewer = profileViewer(target.userId, target.preferences);
       let existing = this.preparations.get(key);
-      if (existing && !isDeepStrictEqual(existing.preferences, target.preferences)) {
+      if (
+        existing &&
+        (existing.viewer !== viewer || !isDeepStrictEqual(existing.preferences, target.preferences))
+      ) {
         if (existing.state === 'pending') {
           clearTimeout(existing.timer);
           existing.controller.abort();
@@ -427,6 +442,7 @@ export class PreloadIntentService {
               withJourney(journey, () =>
                 this.preparation?.prepare(target.playable, {
                   through: level,
+                  userId: target.userId,
                   ...(resumeFraction ? { resumeFraction } : {}),
                   preferences: {
                     quality: 'auto',
@@ -472,6 +488,7 @@ export class PreloadIntentService {
                 this.preparations.set(key, {
                   state: 'complete',
                   preferences: target.preferences,
+                  viewer,
                   level,
                   playable: target.playable,
                   outcome: result?.source
@@ -494,6 +511,7 @@ export class PreloadIntentService {
                 this.preparations.set(key, {
                   state: 'complete',
                   preferences: target.preferences,
+                  viewer,
                   level,
                   playable: target.playable,
                   outcome: 'error',
@@ -515,6 +533,7 @@ export class PreloadIntentService {
       this.preparations.set(key, {
         state: 'pending',
         preferences: target.preferences,
+        viewer,
         level,
         controller,
         timer,

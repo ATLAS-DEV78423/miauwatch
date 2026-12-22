@@ -2,6 +2,7 @@ import type { PlaybackDelivery } from '@services/playback/audio-playback.service
 import type { NextEpisodePrefetchEvent } from '@services/playback/next-episode-prefetch.service';
 import type { PlaybackPiecesUpdate } from '@services/playback/playback-pieces.service';
 import type { PlaybackDeliveryUpdate } from '@services/playback/playback-session.service';
+import type { SourceLimits } from '@services/playback/source-filters';
 
 import { RealtimeGateway, type RealtimeSocketData } from './realtime.gateway';
 
@@ -51,7 +52,7 @@ const authStub = () => {
   };
 };
 
-const setupTest = async () => {
+const setupTest = async (limits?: SourceLimits) => {
   const preload = {
     onChange: jest.fn(),
     offChange: jest.fn(),
@@ -72,13 +73,17 @@ const setupTest = async () => {
     playback: null,
     search: { handles: () => false } as never,
     availability: { onChange: () => () => undefined } as never,
+    ...(limits
+      ? { limits: { knownPlaybackLimits: () => limits, playbackLimits: async () => limits } }
+      : {}),
   });
   const socket = openSocket(gateway, '__at_session=fixture-token');
   socket.emit(
     'message',
     JSON.stringify({ type: 'authenticate', session: 'session', clientId: 'client' })
   );
-  await Promise.resolve();
+  if (limits) await new Promise(resolve => setTimeout(resolve, 0));
+  else await Promise.resolve();
   const focus = (subtitleLanguage?: unknown, preferences?: unknown) =>
     socket.emit(
       'message',
@@ -117,6 +122,18 @@ describe('RealtimeGateway subtitle warm-up language', () => {
         'client',
         expect.objectContaining({ subtitleLanguage: 'it', preferences, sequence: 2 })
       );
+    } finally {
+      gateway.close();
+    }
+  });
+
+  it("applies the viewer's saved limits, also to a device that sent no preferences", async () => {
+    const { gateway, preload, focus } = await setupTest({ maxVideoQuality: 'FHD' });
+    try {
+      focus('it');
+      expect(preload.update.mock.calls.at(-1)?.[3]).toMatchObject({
+        preferences: { allowHevc: false, maxVideoQuality: 'FHD' },
+      });
     } finally {
       gateway.close();
     }

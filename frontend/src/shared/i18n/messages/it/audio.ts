@@ -19,6 +19,11 @@ export const audio: Translation<typeof english> = {
   'audio.cannotPlayHere': 'Non riproducibile su questo dispositivo',
   'audio.inPlace': 'Cambio immediato, senza ricaricare',
   'audio.inPlaceBadge': 'Immediato',
+  'audio.synced': 'Da un’altra release, allineato a queste immagini',
+  'audio.syncedBadge': 'Sincronizzato',
+  'audio.outOfSyncNote':
+    'Questa traccia viene da un’altra release, allineata a queste immagini. Se non è sincronizzata, segnalalo: verrà riprodotta quella release e la traccia verrà ricontrollata.',
+  'audio.reportOutOfSync': 'Segnala fuori sincrono',
   'audio.direct': 'Link diretto: trasmesso da un server, non da altri utenti',
   'audio.directBadge': 'Diretto',
   'audio.back': 'Indietro',

@@ -5,7 +5,14 @@ import { z } from 'zod';
 
 import type { ProviderRow, Store } from '../../db/store';
 import type { HttpClient } from '../../http/http-client';
-import { httpFilename, httpLink } from '../../normalize/http-link';
+import {
+  dataPlaylist,
+  httpFilename,
+  httpLink,
+  inlineHlsLink,
+  MAX_DATA_URL,
+  playlistUris,
+} from '../../normalize/http-link';
 import type { Provider, ProviderCaps, ProviderQuery, RawResult } from '../types';
 import { LIMITS } from './protocol';
 import { execute, ScriptFailed } from './runtime';
@@ -52,7 +59,8 @@ export async function installScript(
 }
 
 const stream = z.object({
-  url: z.string().max(8192),
+  // A `data:` master playlist can be longer than a URL; `httpLink` caps http(s) URLs at 8192.
+  url: z.string().max(MAX_DATA_URL),
   name: z.string().optional(),
   title: z.string().optional(),
   quality: z.union([z.string(), z.number()]).optional(),
@@ -90,9 +98,22 @@ function normalize(
     dropped?.add(url?.protocol === 'https:' ? url.hostname : (url?.protocol ?? 'invalid URL'));
     return [];
   };
-  if (!approved(s.url, hosts)) return refuse(s.url);
   const hints = s.behaviorHints;
-  const link = httpLink(s.url, s.headers ?? hints?.headers ?? hints?.proxyHeaders?.request, {
+  // A `data:` master playlist (DualSync joins a video variant with audio served apart): every
+  // URI it names must be on an approved host, as a link's own URL must.
+  const inline = /^data:/i.test(s.url);
+  if (inline) {
+    const text = dataPlaylist(s.url);
+    const uris = text === null ? null : playlistUris(text);
+    if (!uris) {
+      dropped?.add('invalid inline playlist');
+      return [];
+    }
+    const outside = uris.find(uri => !approved(uri.href, hosts));
+    if (outside) return refuse(outside.href);
+  } else if (!approved(s.url, hosts)) return refuse(s.url);
+  const headers = s.headers ?? hints?.headers ?? hints?.proxyHeaders?.request;
+  const extras = {
     format: formatOf(s.format ?? s.type),
     subtitles: Array.isArray(s.subtitles)
       ? s.subtitles.map(entry => {
@@ -107,7 +128,8 @@ function normalize(
         })
       : undefined,
     skip: s.skip,
-  });
+  };
+  const link = inline ? inlineHlsLink(s.url, headers, extras) : httpLink(s.url, headers, extras);
   if (!link) return [];
   for (const sub of link.subtitles ?? []) {
     if (!approved(sub.url, hosts)) return refuse(sub.url);
@@ -162,9 +184,13 @@ export class ScriptProvider implements Provider {
   }
   // A sealed reference may outlive an administrator removing a host.
   allowsLink(link: HttpLink) {
-    return [link.url, ...(link.subtitles ?? []).map(track => track.url)].every(url =>
-      approved(url, this.config.hosts)
-    );
+    const playlist = link.playlist === undefined ? [] : playlistUris(link.playlist);
+    if (!playlist) return false;
+    return [
+      link.url,
+      ...playlist.map(uri => uri.href),
+      ...(link.subtitles ?? []).map(track => track.url),
+    ].every(url => approved(url, this.config.hosts));
   }
   private code() {
     const row = this.store.db

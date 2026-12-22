@@ -4,7 +4,17 @@ import type { UserDto } from '@mytypes/user.types';
 
 /** The user fields a client may see. */
 export function toUserDto(
-  user: Partial<Pick<User, 'languagePreferences' | 'showSourceStats' | 'watchOnce'>> &
+  user: Partial<
+    Pick<
+      User,
+      | 'dualSourceOffer'
+      | 'languagePreferences'
+      | 'maxBitrateKbps'
+      | 'maxVideoQuality'
+      | 'showSourceStats'
+      | 'watchOnce'
+    >
+  > &
     Pick<User, 'avatar' | 'avatarRenderedAt' | 'displayName' | 'email' | 'id' | 'role'>
 ): UserDto {
   return {
@@ -17,5 +27,8 @@ export function toUserDto(
     languagePreferences: withDefaultLanguagePreferences(user.languagePreferences),
     watchOnce: user.watchOnce ?? false,
     showSourceStats: user.showSourceStats ?? false,
+    dualSourceOffer: user.dualSourceOffer ?? true,
+    maxVideoQuality: user.maxVideoQuality ?? null,
+    maxBitrateKbps: user.maxBitrateKbps ?? null,
   };
 }

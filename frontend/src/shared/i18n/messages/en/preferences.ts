@@ -21,6 +21,19 @@ export const preferences = {
   'preferences.sourceStats': 'Live source details',
   'preferences.sourceStatsDescription':
     "While a video plays, show its source's seeders, leechers and download and upload speeds above the seek bar.",
+  'preferences.dualSource': 'Search for better video quality',
+  'preferences.dualSourceDescription':
+    'When you choose audio other than the original, search in the background for a sharper copy of the film and switch to it with your audio synced.',
+  'preferences.playback': 'Playback',
+  'preferences.maxVideoQuality': 'Highest picture quality',
+  'preferences.maxVideoQualityDescription':
+    'Sources above it play only when there is nothing else, and the search for better video quality stops there.',
+  'preferences.anyQuality': 'Any',
+  'preferences.maxBitrate': 'Highest bitrate',
+  'preferences.maxBitrateDescription':
+    "What your connection keeps up with: sources above it play only when there is nothing else. Replaces the device's own limit.",
+  'preferences.deviceBitrate': "Device's own",
+  'preferences.megabits': '{value} Mbit/s',
   'preferences.audio': 'Audio',
   'preferences.subtitles': 'Subtitles',
   'preferences.moviesAndShows': 'Movies and TV shows',

@@ -6,10 +6,12 @@ import type {
   RemuxStatus,
   RemuxSubtitleKind,
   RemuxSubtitleTrack,
+  RemuxSyncedTrack,
 } from '@miauwatch/service-contracts';
 
 import type { MediaProbeRepository } from '@repositories/media-probe.repository';
 import type { MediaVariantRepository, VariantCodecs } from '@repositories/media-variant.repository';
+import type { SyncedTracksService } from '@services/av-sync/synced-tracks.service';
 import type { MediaLoadClientService } from '@services/media-load/media-load-client.service';
 
 import type {
@@ -56,10 +58,14 @@ const languageKey = (language: string | undefined): string => {
 /**
  * What a TV remux of a probed file keeps, or null when the file needs none: one audio track per
  * language (a TV-decodable one, copied unless it is E-AC-3, else the one with the most channels;
- * converted ones become AC-3) and every subtitle track the remux can keep. Only H.264 and H.265
+ * converted ones become AC-3) and every subtitle track the remux can keep, then the `synced`
+ * tracks other releases add (which alone make a remux worth building). Only H.264 and H.265
  * video is remuxed.
  */
-export function remuxPlan(probe: ProbeResult): RemuxPlan | null {
+export function remuxPlan(
+  probe: ProbeResult,
+  synced: readonly RemuxSyncedTrack[] = []
+): RemuxPlan | null {
   const streams = probe.streams ?? [];
   const video = streams.find(stream => stream.codec_type === 'video');
   const durationSeconds = Number(probe.format?.duration);
@@ -81,7 +87,7 @@ export function remuxPlan(probe: ProbeResult): RemuxPlan | null {
       (left, right) =>
         Number(isDefault(right)) - Number(isDefault(left)) || channels(right) - channels(left)
     )[0];
-  let needed = false;
+  let needed = synced.length > 0;
   const chosen: Array<{ entry: (typeof audio)[number]; copy: boolean }> = [];
   for (const entries of groups.values()) {
     const compatible = entries.filter(entry => TV_AUDIO_CODECS.has(entry.stream.codec_name ?? ''));
@@ -131,7 +137,13 @@ export function remuxPlan(probe: ProbeResult): RemuxPlan | null {
         },
       ];
     });
-  return { videoCodec: video.codec_name!, durationSeconds, audio: audioTracks, subtitles };
+  return {
+    videoCodec: video.codec_name!,
+    durationSeconds,
+    audio: audioTracks,
+    subtitles,
+    ...(synced.length ? { synced: [...synced] } : {}),
+  };
 }
 
 /**
@@ -145,15 +157,25 @@ export function remuxDelivery(
   supportedAudioCodecs?: string[]
 ): PlaybackDelivery {
   const sourceAudio = (probe.streams ?? []).filter(stream => stream.codec_type === 'audio');
-  const audioTracks: PlaybackAudioTrack[] = plan.audio.map((track, index) => ({
-    index,
-    language: track.language,
-    title: track.title,
-    codec: track.copy ? (sourceAudio[track.audioIndex]?.codec_name ?? null) : 'ac3',
-    channels: track.copy ? track.channels : Math.min(track.channels ?? 2, 6),
-    isDefault: track.isDefault,
-    canPlayDirect: true,
-  }));
+  const audioTracks: PlaybackAudioTrack[] = [
+    ...plan.audio.map(track => ({
+      language: track.language,
+      title: track.title,
+      codec: track.copy ? (sourceAudio[track.audioIndex]?.codec_name ?? null) : 'ac3',
+      channels: track.copy ? track.channels : Math.min(track.channels ?? 2, 6),
+      isDefault: track.isDefault,
+    })),
+    // Laid in from other releases, after the file's own tracks, as AC-3
+    ...(plan.synced ?? []).map(track => ({
+      language: track.language,
+      title: track.title,
+      codec: 'ac3',
+      channels: (track.channels ?? 2) >= 6 ? 6 : 2,
+      isDefault: false,
+      synced: true,
+      syncedFrom: track.source.sourceId,
+    })),
+  ].map((track, index) => ({ ...track, index, canPlayDirect: true }));
   const plays = (track: PlaybackAudioTrack) =>
     !supportedAudioCodecs || (!!track.codec && supportedAudioCodecs.includes(track.codec));
   for (const track of audioTracks) track.canPlayDirect = plays(track);
@@ -182,9 +204,12 @@ export function remuxCodecs(plan: RemuxPlan, probe: ProbeResult): VariantCodecs 
   return {
     container: 'mpegts',
     videoCodec: plan.videoCodec,
-    audioCodecs: plan.audio.map(track =>
-      track.copy ? (sourceAudio[track.audioIndex]?.codec_name ?? 'unknown') : 'ac3'
-    ),
+    audioCodecs: [
+      ...plan.audio.map(track =>
+        track.copy ? (sourceAudio[track.audioIndex]?.codec_name ?? 'unknown') : 'ac3'
+      ),
+      ...(plan.synced ?? []).map(() => 'ac3'),
+    ],
   };
 }
 
@@ -260,7 +285,9 @@ export class TvRemuxService {
       'find' | 'remove' | 'save' | 'setState'
     >,
     /** Probes, to record a TV version media-load reports before it was requested here. */
-    private readonly probes?: Pick<MediaProbeRepository, 'find'>
+    private readonly probes?: Pick<MediaProbeRepository, 'find'>,
+    /** Audio tracks other releases add to a file's remux; none without it. */
+    private readonly synced?: Pick<SyncedTracksService, 'forFile'>
   ) {
     if (!variants) return;
     try {
@@ -284,21 +311,53 @@ export class TvRemuxService {
     return !!variant && codecsPlayable(variant, preferences);
   }
 
-  /** A file's remux when it has one, with its plan; null when it needs none or has none yet. */
+  /**
+   * A file's remux when it has one, with its plan as built (with the synced tracks it has); null
+   * when it needs none or has none yet.
+   */
   async existing(target: PlaybackTarget): Promise<RemuxRequest | null> {
     const probe = await this.audio.knownProbe(target).catch(() => null);
-    const plan = probe && remuxPlan(probe);
-    if (!probe || !plan) return null;
+    if (!probe) return null;
     // Looked up in turn with the status events, so an older answer is not recorded after them.
-    const status = await this.inOrder(target.source.id, target.filePath, async () => {
-      const found = await this.mediaLoad
+    const found = await this.inOrder(target.source.id, target.filePath, async () => {
+      const status = await this.mediaLoad
         .getRemuxStatus(target.source.id, target.filePath)
         .catch(() => null);
-      if (found)
-        await this.record(target.source.id, target.filePath, found, remuxCodecs(plan, probe));
-      return found;
+      const plan = status && remuxPlan(probe, status.synced);
+      if (status && plan)
+        await this.record(target.source.id, target.filePath, status, remuxCodecs(plan, probe));
+      return status && plan ? { status, plan } : null;
     });
-    return status && status.state !== 'failed' ? { status, plan, probe } : null;
+    return found && found.status.state !== 'failed' ? { ...found, probe } : null;
+  }
+
+  /**
+   * The plan to ask for: the file's own tracks and the synced tracks available now, keeping the
+   * ones it was built with whose source is gone.
+   */
+  private async planFor(target: PlaybackTarget, probe: ProbeResult): Promise<RemuxPlan | null> {
+    if (!this.synced) return remuxPlan(probe);
+    const built = await this.mediaLoad
+      .getRemuxStatus(target.source.id, target.filePath)
+      .catch(() => null);
+    return remuxPlan(probe, await this.synced.forFile(target, probe, built?.synced));
+  }
+
+  /**
+   * A sync map onto this file was measured: a file with a TV version gets it built again with
+   * the new track, in the background. Never throws.
+   */
+  async refresh(target: PlaybackTarget): Promise<void> {
+    try {
+      const variant = await this.variants?.find(target.source.id, target.filePath, 'remux');
+      if (variant) await this.request(target, 'background');
+    } catch (error) {
+      logger.debug(
+        'TvRemuxService',
+        `Could not refresh the TV version of ${target.source.id}`,
+        error
+      );
+    }
   }
 
   /** A file's remux status, or null when it has none (or media-load cannot be asked). */
@@ -312,7 +371,7 @@ export class TvRemuxService {
    */
   async request(target: PlaybackTarget, priority: RemuxPriority): Promise<RemuxRequest | null> {
     const probe = await this.audio.knownProbe(target).catch(() => null);
-    const plan = probe && remuxPlan(probe);
+    const plan = probe && (await this.planFor(target, probe));
     return probe && plan ? this.requestFor(target, probe, plan, priority) : null;
   }
 
@@ -371,7 +430,7 @@ export class TvRemuxService {
       if (await variants.setState(sourceId, filePath, 'remux', recorded)) return;
       const stored = await this.probes?.find(sourceId, filePath);
       const probe = stored ? (JSON.parse(stored) as ProbeResult) : null;
-      const plan = probe && remuxPlan(probe);
+      const plan = probe && remuxPlan(probe, status.synced);
       if (probe && plan) await this.record(sourceId, filePath, status, remuxCodecs(plan, probe));
     } catch (error) {
       logger.debug('TvRemuxService', 'Could not record a TV version', error);
@@ -388,10 +447,14 @@ export class TvRemuxService {
       // Asked in turn with the status events, as `existing` looks it up.
       const status = await this.inOrder(target.source.id, target.filePath, async () => {
         const requested = await this.mediaLoad.requestRemux(target, plan, priority);
-        await this.record(target.source.id, target.filePath, requested, remuxCodecs(plan, probe));
-        return requested;
+        // As built: a remux whose original is gone keeps the synced tracks it has
+        const built = remuxPlan(probe, requested.synced) ?? plan;
+        await this.record(target.source.id, target.filePath, requested, remuxCodecs(built, probe));
+        return { requested, built };
       });
-      return status.state === 'failed' ? null : { status, plan, probe };
+      return status.requested.state === 'failed'
+        ? null
+        : { status: status.requested, plan: status.built, probe };
     } catch (error) {
       logger.debug('TvRemuxService', `No remux for source ${target.source.id}`, error);
       return null;
@@ -418,7 +481,7 @@ export class TvRemuxService {
     let polls = 0;
     const check = async (): Promise<boolean> => {
       const probe = await this.audio.probeFile(target);
-      const plan = remuxPlan(probe);
+      const plan = await this.planFor(target, probe);
       // Needs no remux, or asked for: done. A request that failed is tried again later.
       if (!plan || (await this.requestFor(target, probe, plan, 'next'))) return true;
       return ++polls >= DOWNLOAD_POLL_LIMIT;

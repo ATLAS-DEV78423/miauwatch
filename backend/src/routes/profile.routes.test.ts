@@ -38,6 +38,19 @@ const setupTest = (authenticated = true) => {
       ...storedUser,
       showSourceStats,
     })),
+    updateDualSourceOffer: jest.fn(async (_userId: string, dualSourceOffer: boolean) => ({
+      ...storedUser,
+      dualSourceOffer,
+    })),
+    updatePlaybackLimits: jest.fn(
+      async (
+        _userId: string,
+        limits: {
+          maxVideoQuality?: '2K' | '4K' | 'FHD' | 'HD' | null;
+          maxBitrateKbps?: number | null;
+        }
+      ) => ({ ...storedUser, ...limits })
+    ),
   };
   const app = new Hono();
   app.use('*', async (c, next) => {
@@ -94,6 +107,9 @@ describe('profile routes', () => {
       languagePreferences: DEFAULT_LANGUAGE_PREFERENCES,
       watchOnce: false,
       showSourceStats: false,
+      dualSourceOffer: true,
+      maxVideoQuality: null,
+      maxBitrateKbps: null,
     });
   });
 
@@ -238,6 +254,89 @@ describe('profile routes', () => {
     it('requires a session', async () => {
       const { app } = setupTest(false);
       expect((await putSourceStats(app, { showSourceStats: true })).status).toBe(401);
+    });
+  });
+
+  describe('dual-source offer preference', () => {
+    const putDualSource = (app: Hono, body: unknown) =>
+      app.request('/auth/session/dual-source', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+    it('saves the flag for the signed-in profile and returns its user', async () => {
+      const { app, profileService } = setupTest();
+
+      const response = await putDualSource(app, { dualSourceOffer: false });
+
+      expect(response.status).toBe(200);
+      expect(profileService.updateDualSourceOffer).toHaveBeenCalledWith(USER_ID, false);
+      expect(((await response.json()) as { dualSourceOffer: boolean }).dualSourceOffer).toBe(false);
+    });
+
+    it.each([{ dualSourceOffer: 'no' }, {}, { dualSourceOffer: false, extra: 1 }])(
+      'rejects %j',
+      async body => {
+        const { app, profileService } = setupTest();
+        expect((await putDualSource(app, body)).status).toBe(400);
+        expect(profileService.updateDualSourceOffer).not.toHaveBeenCalled();
+      }
+    );
+
+    it('requires a session', async () => {
+      const { app } = setupTest(false);
+      expect((await putDualSource(app, { dualSourceOffer: false })).status).toBe(401);
+    });
+  });
+
+  describe('playback limits', () => {
+    const putLimits = (app: Hono, body: unknown) =>
+      app.request('/auth/session/playback-limits', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+    it('saves the limits for the signed-in profile and returns its user', async () => {
+      const { app, profileService } = setupTest();
+
+      const response = await putLimits(app, { maxVideoQuality: 'FHD', maxBitrateKbps: 11_000 });
+
+      expect(response.status).toBe(200);
+      expect(profileService.updatePlaybackLimits).toHaveBeenCalledWith(USER_ID, {
+        maxVideoQuality: 'FHD',
+        maxBitrateKbps: 11_000,
+      });
+      expect(await response.json()).toMatchObject({
+        maxVideoQuality: 'FHD',
+        maxBitrateKbps: 11_000,
+      });
+    });
+
+    it('removes a limit set to null', async () => {
+      const { app, profileService } = setupTest();
+
+      expect((await putLimits(app, { maxBitrateKbps: null })).status).toBe(200);
+      expect(profileService.updatePlaybackLimits).toHaveBeenCalledWith(USER_ID, {
+        maxBitrateKbps: null,
+      });
+    });
+
+    it.each([
+      { maxVideoQuality: '8K' },
+      { maxBitrateKbps: 100 },
+      { maxBitrateKbps: 1.5 },
+      { extra: 1 },
+    ])('rejects %j', async body => {
+      const { app, profileService } = setupTest();
+      expect((await putLimits(app, body)).status).toBe(400);
+      expect(profileService.updatePlaybackLimits).not.toHaveBeenCalled();
+    });
+
+    it('requires a session', async () => {
+      const { app } = setupTest(false);
+      expect((await putLimits(app, { maxVideoQuality: 'FHD' })).status).toBe(401);
     });
   });
 

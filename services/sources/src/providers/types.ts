@@ -96,6 +96,8 @@ export interface Provider {
   readonly maxPages: number; // default 1; paged definitions up to 3
   /** Hosts this provider talks to; its own download links may point at them even if internal. */
   readonly hosts?: string[];
+  /** Parallel range requests the admin allows on its http links; absent: media-load's default. */
+  readonly connections?: number;
   /** Settings the admin can edit; absent means the registry's defaults. */
   readonly settingsSchema?: import('@miauwatch/service-contracts').ProviderSetting[];
   search(

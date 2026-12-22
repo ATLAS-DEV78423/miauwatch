@@ -207,6 +207,49 @@ export const profilesApi = createApi({
         },
       }
     ),
+
+    /** Offer, or not, a better picture from another release with the audio playing, synced. */
+    updateDualSourceOffer: builder.mutation<UserDto, { session: string; dualSourceOffer: boolean }>(
+      {
+        async queryFn({ session, dualSourceOffer }, { dispatch }) {
+          const updated = await authenticatedRequest<UserDto>({
+            requestFn: () =>
+              backendClient.api.auth.session['dual-source'].$put(
+                { json: { dualSourceOffer } },
+                { headers: sessionHeaders(session) }
+              ),
+            session,
+            errorContext: t('api.failedToSaveThePreferences'),
+            onInvalidSession: onInvalidSession(dispatch, session),
+          });
+          if ('error' in updated) return updated;
+          dispatch(profileUpdated(updated.data));
+          return { data: updated.data };
+        },
+      }
+    ),
+
+    /** The highest picture class and bitrate sources are chosen within; null removes one. */
+    updatePlaybackLimits: builder.mutation<
+      UserDto,
+      { session: string; limits: Partial<Pick<UserDto, 'maxBitrateKbps' | 'maxVideoQuality'>> }
+    >({
+      async queryFn({ session, limits }, { dispatch }) {
+        const updated = await authenticatedRequest<UserDto>({
+          requestFn: () =>
+            backendClient.api.auth.session['playback-limits'].$put(
+              { json: limits },
+              { headers: sessionHeaders(session) }
+            ),
+          session,
+          errorContext: t('api.failedToSaveThePreferences'),
+          onInvalidSession: onInvalidSession(dispatch, session),
+        });
+        if ('error' in updated) return updated;
+        dispatch(profileUpdated(updated.data));
+        return { data: updated.data };
+      },
+    }),
   }),
 });
 
@@ -216,6 +259,8 @@ export const {
   useUpdateLanguagePreferencesMutation,
   useUpdateWatchOnceMutation,
   useUpdateShowSourceStatsMutation,
+  useUpdateDualSourceOfferMutation,
+  useUpdatePlaybackLimitsMutation,
 } = profilesApi;
 
 const avatarImages = new Map<string, Promise<string | null>>();

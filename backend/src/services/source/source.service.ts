@@ -29,6 +29,7 @@ import type { SourcesClientService } from '@services/sources-client/sources-clie
 import type { ReleaseLanguageContext } from '@utils/release-language-estimate.util';
 import { scheduleNextCheck } from '@utils/scheduling.util';
 import { SingleFlight } from '@utils/singleflight.util';
+import { streamLanguageCode } from '@utils/stream-language.util';
 import { sleep } from '@utils/time';
 import { magnetForTorrentFile } from '@utils/torrent-file.util';
 import { traced } from '@utils/tracing.util';
@@ -116,9 +117,9 @@ function searchScope(
 
 /** What a search plan adds to a request: a search in a language already asks every provider. */
 function withPlan(plan: SearchPlan | null, scope: { language?: string }, audioLanguage?: string) {
-  const wanted = scope.language ?? audioLanguage;
+  const wanted = streamLanguageCode(scope.language ?? audioLanguage);
   return {
-    ...(wanted && /^[a-z]{2,3}$/.test(wanted) ? { audioLanguage: wanted } : {}),
+    ...(wanted !== 'und' && /^[a-z]{2,3}$/.test(wanted) ? { audioLanguage: wanted } : {}),
     ...(plan?.showPreferenceCount ? { showPreferenceCount: plan.showPreferenceCount } : {}),
     ...(plan?.preferProviders.length ? { preferProviders: plan.preferProviders } : {}),
     ...(plan?.exhaustive && !scope.language ? { exhaustive: true } : {}),
@@ -300,12 +301,13 @@ export class SourceService {
    */
   // The audio language orders the providers: a search for another one is not the same search.
   @SingleFlight(
-    (movie, _onDemand, _priority, language, audioLanguage) =>
+    (movie, _onDemand, _priority, language, audioLanguage, supplemental) =>
       movie.id +
       ':' +
       movie.contentDirectoriesSearched?.join(',') +
       (language ? `:${language}` : '') +
-      (audioLanguage ? `|audio:${audioLanguage}` : '')
+      (audioLanguage ? `|audio:${audioLanguage}` : '') +
+      (supplemental ? '|refresh' : '')
   )
   private async searchSourcesForMovie(
     movie: {
@@ -322,7 +324,8 @@ export class SourceService {
     /** Look for releases in this language (ISO 639-1) instead: see `searchInLanguage`. */
     language?: string,
     /** The audio language the viewer wants: the providers bringing it for movies go first. */
-    audioLanguage?: string
+    audioLanguage?: string,
+    supplemental = false
   ): Promise<{ directory: string; sources: ContentSource[] } | void> {
     try {
       const previousSources = await this.contentSourceRepository.findByMovieId(movie.id);
@@ -371,7 +374,7 @@ export class SourceService {
         'movie',
         movie.mediaId,
         movie.title,
-        language
+        language ?? audioLanguage
       );
       const scope = searchScope(movie.contentDirectoriesSearched ?? [], language);
       const transport = this.effectiveTransport();
@@ -394,6 +397,8 @@ export class SourceService {
             purpose: isOnDemand ? 'interactive' : 'background',
             ...scope,
             ...withPlan(plan, scope, language ?? audioLanguage),
+            ...(this.preferHttp() ? { preferHttp: true } : {}),
+            ...(supplemental ? { supplemental: true } : {}),
             ...(transport ? { transport } : {}),
           },
           this.searchLifetime.signal
@@ -419,7 +424,7 @@ export class SourceService {
               })
             );
             // A search in a language doesn't stand for the title's own search
-            if (language) continue;
+            if (language || supplemental || audioLanguage) continue;
             await this.movieRepository.recordSourceSearch(
               movie.id,
               item.providersSearched,
@@ -438,6 +443,7 @@ export class SourceService {
       const mediaId = movie.mediaId ?? (await this.movieRepository.findById(movie.id))?.mediaId;
       if (
         !language &&
+        !supplemental &&
         mediaId &&
         previousQuality > 0 &&
         nextQualitySource &&
@@ -483,6 +489,7 @@ export class SourceService {
       logger.debug('SourceService', `Saved ${createdSources.length} sources for movie ${movie.id}`);
       return { directory: 'sources', sources: createdSources };
     } catch (error) {
+      if (supplemental) throw error;
       await this.movieRepository.markSourceSearchAttempt(movie.id);
       logger.error('SourceService', `Error searching sources for movie ${movie.id}:`, error);
     }
@@ -598,7 +605,7 @@ export class SourceService {
       language?: string;
       /**
        * The audio language the viewer wants (ISO 639-1): a search asks first the providers that
-       * brought it for this show (or its kind). Unlike `language`, it doesn't force a search.
+       * brought it for this show (or its kind). Cached matches return while missing language coverage is refreshed.
        */
       audioLanguage?: string;
       /**
@@ -628,6 +635,24 @@ export class SourceService {
         (!episode.acceptSource ||
           (!!association.source && episode.acceptSource(association.source)))
     );
+    if (
+      !episode.language &&
+      existing.some(
+        match =>
+          match.source &&
+          !!match.videoFilePath &&
+          this.offers(match.source) &&
+          match.source.hasVideo !== false &&
+          (episode.acceptSource?.(match.source) ?? true)
+      ) &&
+      (episode.audioLanguage || this.preferHttp())
+    ) {
+      this.refreshCached('episode:' + episode.episodeId, episode.audioLanguage, () =>
+        this.searchEpisode(episode, true)
+      );
+      note({ outcome: 'existing' });
+      return existing.filter(match => this.offers(match.source));
+    }
     // Matches with a live swarm are enough. Weak ones are searched again now and then: a provider
     // enabled since (or newer releases) may have a better copy. So are ones stored before release
     // languages were recorded: the search records them, and selection needs them.
@@ -655,15 +680,23 @@ export class SourceService {
       if (this.weakEpisodeSearches.size > 1000)
         this.weakEpisodeSearches.delete(this.weakEpisodeSearches.keys().next().value!);
     }
+    note({ outcome: 'searched' });
+    return this.searchEpisode(episode, false);
+  }
+
+  private async searchEpisode(
+    episode: Parameters<SourceService['getSourcesForEpisodeWithOnDemandSearch']>[0],
+    supplemental: boolean
+  ) {
     const searched = {
       ...episode,
       seasonNumber: episode.providerSeasonNumber ?? episode.seasonNumber,
       episodeNumber: episode.providerEpisodeNumber ?? episode.episodeNumber,
     };
-    note({ outcome: 'searched' });
     const releases = await this.getTVReleases(
       {
         ...searched,
+        supplemental,
         catalogSeasonNumber: episode.seasonNumber,
         catalogEpisodeNumber: episode.episodeNumber,
       },
@@ -675,6 +708,7 @@ export class SourceService {
         );
       }
     );
+    if (supplemental && (!releases.length || this.searchLifetime.signal.aborted)) return [];
     return this.associateEpisodeReleases(episode, searched, releases);
   }
 
@@ -939,6 +973,7 @@ export class SourceService {
       episodeId?: number;
       catalogSeasonNumber?: number;
       catalogEpisodeNumber?: number;
+      supplemental?: boolean;
       /** The audio language the viewer wants: its best providers are asked first. */
       audioLanguage?: string;
     },
@@ -949,7 +984,7 @@ export class SourceService {
     // The audio language orders the providers: a search for another one is not the same search.
     // Neither is a search for another transport: its releases are another mode's to offer.
     const transport = this.effectiveTransport();
-    const key = `${episode.showImdbId ?? episode.showTmdbId}:${episode.seasonNumber}:${episode.episodeNumber}${language ? `:${language}` : episode.audioLanguage ? `|audio:${episode.audioLanguage}` : ''}${transport ? `|transport:${transport}` : ''}`;
+    const key = `${episode.showImdbId ?? episode.showTmdbId}:${episode.seasonNumber}:${episode.episodeNumber}${language ? `:${language}` : episode.audioLanguage ? `|audio:${episode.audioLanguage}` : ''}${transport ? `|transport:${transport}` : ''}${this.preferHttp() ? '|prefer-http' : ''}${episode.supplemental ? '|refresh' : ''}`;
     const cached = this.tvReleaseSearches.get(key);
     currentJourney()?.event('lookup', {
       status: 'search',
@@ -1022,7 +1057,12 @@ export class SourceService {
     const timeout = AbortSignal.timeout(TV_SEARCH_MAX_MS);
     const promise = (async () => {
       const localizedTitles = episode.showTmdbId
-        ? await this.localizedTitles('show', episode.showTmdbId, episode.showTitle ?? '', language)
+        ? await this.localizedTitles(
+            'show',
+            episode.showTmdbId,
+            episode.showTitle ?? '',
+            language ?? episode.audioLanguage
+          )
         : [];
       const languageContext = episode.showTmdbId
         ? this.languageContextWhenReady('show', episode.showTmdbId)
@@ -1051,6 +1091,8 @@ export class SourceService {
           purpose: 'interactive',
           ...scope,
           ...withPlan(plan, scope, language ?? episode.audioLanguage),
+          ...(this.preferHttp() ? { preferHttp: true } : {}),
+          ...(episode.supplemental ? { supplemental: true } : {}),
           ...(transport ? { transport } : {}),
         },
         AbortSignal.any([this.searchLifetime.signal, timeout])
@@ -1301,6 +1343,28 @@ export class SourceService {
     return effectiveTransportOf(this.config.get('SOURCE_ALLOWED_TRANSPORTS'));
   }
 
+  public preferHttp(): boolean {
+    return this.config.get('SOURCE_PREFER_HTTP') === true && !this.effectiveTransport();
+  }
+
+  // A browse heartbeat and Watch often follow one another. Share their work, including
+  // episode association. The planner tracks freshness per provider beyond this short debounce.
+  private readonly refreshTimes = new Map<string, number>();
+  private refreshCached(key: string, audio: string | undefined, run: () => Promise<unknown>) {
+    if ((!audio && !this.preferHttp()) || this.searchLifetime.signal.aborted) return;
+    const scope = [key, audio, this.effectiveTransport(), this.preferHttp()].join(':');
+    const now = Date.now();
+    if ((this.refreshTimes.get(scope) ?? 0) > now) return;
+    this.refreshTimes.set(scope, now + 60_000);
+    if (this.refreshTimes.size > 1000)
+      this.refreshTimes.delete(this.refreshTimes.keys().next().value!);
+    void run().catch(error => {
+      this.refreshTimes.delete(scope);
+      if (!this.searchLifetime.signal.aborted)
+        logger.warn('SourceService', 'Background source refresh failed', error);
+    });
+  }
+
   /** Whether a source may be offered under the server's transport setting. */
   private offers(source: Pick<ContentSource, 'transport'> | null | undefined): boolean {
     return !source || sourceAllowed(source, this.effectiveTransport());
@@ -1382,6 +1446,11 @@ export class SourceService {
     let pending = this.pendingOnDemandSearches.get(movie.id);
     note({ existing: existingSources.length });
     if (existingSources.length > 0 && (!accept || accept(existingSources) || !pending)) {
+      if (!pending?.has(audioLanguage ?? '')) {
+        this.refreshCached('movie:' + movie.id, audioLanguage, () =>
+          this.searchSourcesForMovie(movie, true, 20, undefined, audioLanguage, true)
+        );
+      }
       note({ outcome: 'existing' });
       return existingSources;
     }

@@ -19,6 +19,14 @@ export class UserRepository {
     });
   }
 
+  async findAudioPreference(id: string) {
+    const user = await this.repository.findOne({
+      select: { languagePreferences: true },
+      where: { id },
+    });
+    return user?.languagePreferences?.audio;
+  }
+
   /** Only the watch-once flag, for the session-creation path (no relations loaded). */
   async findWatchOnceById(id: string): Promise<Pick<User, 'watchOnce'> | null> {
     return this.repository.findOne({ select: { watchOnce: true }, where: { id } });

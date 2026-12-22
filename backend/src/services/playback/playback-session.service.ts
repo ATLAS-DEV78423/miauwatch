@@ -13,6 +13,13 @@ import type { ContentSourceRepository } from '@repositories/content-source.repos
 import type { PlaybackGrantRepository } from '@repositories/playback-grant.repository';
 import type { ProgressRepository } from '@repositories/progress.repository';
 import type { UserRepository } from '@repositories/user.repository';
+import type { BetterVideoService } from '@services/av-sync/better-video.service';
+import type { SyncPairingService } from '@services/av-sync/sync-pairing.service';
+import {
+  type DualSourceOffer,
+  qualityLabel,
+  type SyncedTracksService,
+} from '@services/av-sync/synced-tracks.service';
 import {
   currentJourney,
   type SourceJourneyHandle,
@@ -31,7 +38,7 @@ import { findResumeFraction } from '@services/progress/resume-fraction';
 import type { SourceHealthService } from '@services/source/source-health.service';
 import type { SourcesClientService } from '@services/sources-client/sources-client.service';
 import { likelyHasAudio, viewerLanguages } from '@utils/release-language.util';
-import { probedLanguages } from '@utils/stream-language.util';
+import { probedLanguages, streamLanguageCode } from '@utils/stream-language.util';
 
 import {
   type AudioHuntService,
@@ -115,9 +122,12 @@ export interface PlaybackDeliveryUpdate {
    * `audio-found`: another source has audio in the viewer's language, which this one lacks.
    * `recreate` with `sourceFailed`: the session's source stopped delivering data, so a new session
    * should not ask for it again, even when the viewer chose it.
+   * `better-video`: a source with a better picture plays this audio synced (found by the
+   * background search the viewer's setting asks for): the player switches to it.
    */
   update:
     | { type: 'audio-found'; sourceId: number; language: string }
+    | { type: 'better-video'; offer: DualSourceOffer }
     | { type: 'delivery'; delivery: PlaybackDelivery; streamUrl: string }
     | { type: 'recreate'; reason: string; sourceFailed?: boolean }
     | { type: 'unprobed' };
@@ -153,6 +163,11 @@ export interface PlaybackSourceAttempt {
 export interface CreateSessionOptions {
   previousPlaybackId?: string;
   showSourceStats?: boolean;
+  /**
+   * Look for a better picture with this audio synced onto it, while the viewer watches in a
+   * language other than the original (their setting).
+   */
+  dualSourceOffer?: boolean;
   avoidSourceIds?: readonly number[];
   /** The source the viewer chose; played while it is a candidate. */
   sourceId?: number;
@@ -202,6 +217,13 @@ interface LiveSession {
   /** Hash of the session's streaming key, to tell which playback a stream request serves. */
   keyHash: string;
   showSourceStats?: boolean;
+  /**
+   * The viewer wants a better picture looked for (their setting): the playing file, until the
+   * search starts once the file's delivery is known.
+   */
+  betterVideo?: { target: PlaybackTarget; preferences: AudioPlaybackPreferences };
+  /** Where the viewer last read the file (0–1), from health checks. */
+  readFraction?: number;
   transfer?: PlaybackHealth['transfer'];
   /** The source journey the session belongs to, when one is recorded. */
   journey?: SourceJourneyHandle;
@@ -357,6 +379,12 @@ export interface PlaybackSessionServiceOptions {
   journeys?: Pick<SourceJourneyRecorder, 'beginPlay' | 'forPlayback'>;
   /** Resolves an http source's link for its provider-supplied skip times. */
   sourcesClient?: Pick<SourcesClientService, 'resolveHttp'>;
+  /** Better pictures carrying a playing file's audio, synced (dual-source playback). */
+  dualSource?: Pick<SyncedTracksService, 'offerFor'>;
+  /** Looks for such a picture while the viewer watches a dub. */
+  betterVideo?: Pick<BetterVideoService, 'search'>;
+  /** Viewers' reports of a combined track out of sync. */
+  syncReports?: Pick<SyncPairingService, 'report'>;
 }
 
 /** The source a viewer's next episode is downloading on; see `notePrefetched`. */
@@ -443,6 +471,9 @@ export class PlaybackSessionService {
   private readonly audioHunt?: Pick<AudioHuntService, 'hunt'>;
   private readonly journeys?: Pick<SourceJourneyRecorder, 'beginPlay' | 'forPlayback'>;
   private readonly sourcesClient?: Pick<SourcesClientService, 'resolveHttp'>;
+  private readonly dualSource?: Pick<SyncedTracksService, 'offerFor'>;
+  private readonly betterVideo?: Pick<BetterVideoService, 'search'>;
+  private readonly syncReports?: Pick<SyncPairingService, 'report'>;
 
   constructor({
     db,
@@ -461,7 +492,13 @@ export class PlaybackSessionService {
     audioHunt,
     journeys,
     sourcesClient,
+    dualSource,
+    betterVideo,
+    syncReports,
   }: PlaybackSessionServiceOptions) {
+    this.dualSource = dualSource;
+    this.betterVideo = betterVideo;
+    this.syncReports = syncReports;
     this.journeys = journeys;
     this.preparation = preparation;
     this.warmup = warmup;
@@ -543,6 +580,7 @@ export class PlaybackSessionService {
     const ahead = this.prefetchedSource(userId, playable, [], preferences.audioLanguage);
     const prepared = await this.preparation.prepare(playable, {
       through: 'local',
+      userId,
       workClass: 'background',
       preferences,
       resumeFraction,
@@ -656,6 +694,7 @@ export class PlaybackSessionService {
         allowHevc: preferences.allowHevc,
         ...(preferences.audioLanguage ? { audioLanguage: preferences.audioLanguage } : {}),
         ...(preferences.maxBitrateKbps ? { maxBitrateKbps: preferences.maxBitrateKbps } : {}),
+        ...(preferences.maxVideoQuality ? { maxVideoQuality: preferences.maxVideoQuality } : {}),
       },
     });
     const stages: Record<string, number> = {};
@@ -741,6 +780,10 @@ export class PlaybackSessionService {
     ) =>
       this.preparation.prepare(playable, {
         through: options.deferDownload ? 'sources' : 'warm',
+        userId,
+        onProfileAudio: audioLanguage => {
+          preferences = { ...preferences, audioLanguage };
+        },
         ...(resumeFraction ? { resumeFraction } : {}),
         ...(avoid.length ? { avoidSourceIds: avoid } : {}),
         ...(sourceId ? { sourceId } : {}),
@@ -1196,6 +1239,9 @@ export class PlaybackSessionService {
     this.rememberSession(playbackId, {
       keyHash: this.hash(streamingKey),
       showSourceStats: options.showSourceStats,
+      ...(options.dualSourceOffer && prepared.target?.matchKind === 'movie'
+        ? { betterVideo: { target: prepared.target, preferences: { ...preferences, allowHevc } } }
+        : {}),
       ...(journey ? { journey } : {}),
       sourceId: prepared.source.id,
       userId,
@@ -1219,7 +1265,10 @@ export class PlaybackSessionService {
         allowHevc,
         decodesHevc,
       });
-    else if (delivery && !pendingTarget) this.huntAudio(playbackId, delivery);
+    else if (delivery && !pendingTarget) {
+      this.huntAudio(playbackId, delivery);
+      this.searchBetterVideo(playbackId, delivery);
+    }
     if (pendingTarget) {
       this.deliverWhenProbed(pendingTarget, await withSkip(pendingTarget.source, preferences), {
         userId,
@@ -1259,6 +1308,141 @@ export class PlaybackSessionService {
       },
       expiresAt: expiresAt.toISOString(),
     };
+  }
+
+  /**
+   * The viewer heard the combined track from `fromSourceId` in `language` out of sync, in their
+   * playback `playbackId`. False when the playback isn't theirs or no such map plays.
+   */
+  async reportOutOfSync(
+    userId: string,
+    playbackId: string,
+    fromSourceId: number,
+    language: string
+  ): Promise<boolean> {
+    const live = this.liveSessions.get(playbackId);
+    if (!live || live.userId !== userId || !live.filePath || !this.syncReports) return false;
+    const outcome = await this.syncReports.report(
+      { sourceId: live.sourceId, filePath: live.filePath, matchKind: 'movie' },
+      fromSourceId,
+      language
+    );
+    return outcome !== null;
+  }
+
+  /**
+   * The viewer watches a movie in a language other than its original one and wants a better
+   * picture looked for: search in the background, and switch them once one plays their audio
+   * synced. Once per session.
+   */
+  private searchBetterVideo(playbackId: string, delivery: PlaybackDelivery): void {
+    const live = this.liveSessions.get(playbackId);
+    const wanted = live?.betterVideo;
+    if (!this.betterVideo || !live || !wanted || live.retiring) return;
+    live.betterVideo = undefined;
+    const playing = delivery.audioTracks?.find(
+      track => track.index === delivery.defaultAudioTrackIndex
+    );
+    if (!playing?.language || playing.synced) return;
+    const current = () => this.liveSessions.get(playbackId) === live && !live.retiring;
+    void this.betterVideo
+      .search({
+        key: `${wanted.target.source.id}:${wanted.target.filePath}:${streamLanguageCode(playing.language)}`,
+        viewer: live.userId,
+        playable: live.playable,
+        b: wanted.target,
+        language: playing.language,
+        preferences: live.preferences,
+        // Their last progress report, which the switch's new session resumes from too
+        position: async () =>
+          (await findResumeFraction(this.progress, live.userId, live.playable)) ??
+          live.readFraction ??
+          0,
+        wanted: current,
+      })
+      .then(async found => {
+        if (!found || !current()) return;
+        const offer = found.native
+          ? await this.nativeOffer(found.target, playing.language!, wanted.preferences)
+          : await this.dualSourceOffer(wanted.target, delivery, wanted.preferences, found.target);
+        if (!offer || !current()) return;
+        for (const listener of this.deliveryListeners)
+          listener({
+            userId: live.userId,
+            ...(live.sessionId ? { sessionId: live.sessionId } : {}),
+            playbackId,
+            update: { type: 'better-video', offer },
+          });
+      });
+  }
+
+  /**
+   * A better picture that has this session's audio language itself: its own track in that
+   * language, as this client's delivery of the file lists it. Never throws.
+   */
+  private async nativeOffer(
+    target: PlaybackTarget,
+    language: string,
+    preferences: AudioPlaybackPreferences
+  ): Promise<DualSourceOffer | null> {
+    try {
+      const code = streamLanguageCode(language);
+      const delivery = await this.audioPlaybackService?.knownDelivery(target, preferences);
+      const tracks = (delivery?.audioTracks ?? []).filter(
+        track => !track.synced && streamLanguageCode(track.language ?? undefined) === code
+      );
+      const track = tracks.find(item => item.isDefault) ?? tracks[0];
+      if (!track) return null;
+      const probe = (await this.audioPlaybackService?.knownProbe(target)) ?? null;
+      const quality = qualityLabel(probe, target.source);
+      return {
+        sourceId: target.source.id,
+        filePath: target.filePath,
+        audioTrackIndex: track.index,
+        video: { quality, language: code },
+        audio: { quality, language: code },
+      };
+    } catch (error) {
+      logger.debug('PlaybackSessionService', 'No better-video offer', error);
+      return null;
+    }
+  }
+
+  /**
+   * `a`, the better picture the search checked, playing this session's audio language synced:
+   * only from a map from `a` itself (never another file's, which no one checked for this viewer),
+   * and only when this client's delivery of `a` lists the synced track where the offer says.
+   * Never throws.
+   */
+  private async dualSourceOffer(
+    target: PlaybackTarget,
+    delivery: PlaybackDelivery,
+    preferences: AudioPlaybackPreferences,
+    a: PlaybackTarget
+  ): Promise<DualSourceOffer | null> {
+    try {
+      const playing = delivery.audioTracks?.find(
+        track => track.index === delivery.defaultAudioTrackIndex
+      );
+      const offer = await this.dualSource?.offerFor(target, playing?.language ?? undefined, {
+        sourceId: a.source.id,
+        filePath: a.filePath,
+      });
+      if (!offer) return null;
+      const better = await this.audioPlaybackService?.knownDelivery(
+        {
+          source: { id: offer.sourceId } as ContentSource,
+          filePath: offer.filePath,
+          matchKind: 'movie',
+        },
+        preferences
+      );
+      const track = better?.audioTracks?.find(item => item.index === offer.audioTrackIndex);
+      return track?.synced ? offer : null;
+    } catch (error) {
+      logger.debug('PlaybackSessionService', 'No dual-source offer', error);
+      return null;
+    }
   }
 
   private rememberSession(playbackId: string, session: LiveSession): void {
@@ -1424,6 +1608,7 @@ export class PlaybackSessionService {
       observed.maxPeers = Math.max(observed.maxPeers, health.peers);
     }
     live.samples.push({ at: now, peers: health.peers, downloadSpeed: health.downloadSpeed });
+    if (health.readFraction !== null) live.readFraction = health.readFraction;
     if (live.samples.length > SAMPLE_HISTORY) live.samples.shift();
     const blockedSince =
       health.blockedSince === null
@@ -2084,6 +2269,7 @@ export class PlaybackSessionService {
         }
         emit({ type: 'delivery', delivery, streamUrl: this.streamUrl(streamingKey, delivery) });
         this.huntAudio(address.playbackId, delivery);
+        this.searchBetterVideo(address.playbackId, delivery);
         // A remux event heard before the session was waiting for it was dropped: ask again.
         if (live?.awaitingRemux) void this.recheckRemux(address.playbackId);
       })

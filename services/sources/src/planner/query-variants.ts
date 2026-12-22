@@ -232,6 +232,15 @@ export function variantsFor(
       result.push({ query, matchedBy });
     }
   }
+  // Automatic searches still use exact IDs, including providers with no text search.
+  // Include tagged/localized queries too, even if ordinary title results were cached.
+  if (
+    !request.language &&
+    request.audioLanguage &&
+    request.audioLanguage !== 'en' &&
+    caps.includes('q')
+  )
+    result.push(...languageVariants(kind, request, request.audioLanguage));
   if (caps.includes('q')) {
     const titles = new Set(
       [

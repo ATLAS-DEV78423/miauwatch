@@ -132,6 +132,8 @@ export const playbackApi = createApi({
         const state = api.getState() as Parameters<typeof selectCurrentUser>[0];
         const session = selectCurrentSessionId(state);
         const showSourceStats = selectCurrentUser(state)?.showSourceStats;
+        // A server from before the setting sends no flag, and would refuse the field
+        const dualSourceOffer = selectCurrentUser(state)?.dualSourceOffer;
         const key =
           session && !deferDownload && !sourceId && !avoidSourceIds?.length
             ? prebufferKey(session, playable, preferences.audioLanguage)
@@ -146,6 +148,7 @@ export const playbackApi = createApi({
                   playable,
                   preferences,
                   ...(showSourceStats ? { showSourceStats } : {}),
+                  ...(dualSourceOffer ? { dualSourceOffer } : {}),
                   ...(previousPlaybackId ? { previousPlaybackId } : {}),
                   ...(key ? { prebufferKey: key } : {}),
                   ...(deferDownload ? { deferDownload } : {}),
@@ -159,10 +162,25 @@ export const playbackApi = createApi({
         );
       },
     }),
+    /** A combined track heard out of sync, in playback `playbackId`. */
+    reportOutOfSync: builder.mutation<
+      { reported: boolean },
+      { playbackId: string; fromSourceId: number; language: string }
+    >({
+      async queryFn({ playbackId, fromSourceId, language }, api) {
+        return request<{ reported: boolean }>(api, t('api.failedToReportOutOfSync'), headers =>
+          backendClient.api.playback.sessions[':playbackId']['out-of-sync'].$post(
+            { param: { playbackId }, json: { fromSourceId, language } },
+            { headers }
+          )
+        );
+      },
+    }),
   }),
 });
 
 export const {
+  useReportOutOfSyncMutation,
   usePrebufferMutation,
   useCreateSessionMutation,
   useSearchSubtitlesMutation,

@@ -17,7 +17,9 @@ const {
   stopAudioPlayback,
   searchSubtitles,
   requestAvailability,
+  reportOutOfSync,
 } = vi.hoisted(() => ({
+  reportOutOfSync: vi.fn(),
   audioSources: { current: undefined as unknown },
   requestAvailability: vi.fn(),
   searchSubtitles: vi.fn(),
@@ -35,6 +37,7 @@ vi.mock('@features/player/api/playback.api', async () => {
     // The audio panel's sources load only once it opens
     useGetAudioSourcesQuery: () => ({ currentData: audioSources.current, isError: false }),
     useSearchAudioSourcesMutation: () => [vi.fn(), { isLoading: false, isError: false }],
+    useReportOutOfSyncMutation: () => [reportOutOfSync],
     useCreateSessionMutation: () => {
       const [result, setResult] = React.useState<{ data?: CreatePlaybackSessionResponse }>({});
       const [requestVersion, setRequestVersion] = React.useState(0);

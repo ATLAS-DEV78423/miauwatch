@@ -55,8 +55,10 @@ export const preloadPreferencesSchema = z
       .array(z.string().regex(/^[a-z0-9_]{1,32}$/))
       .max(64)
       .optional(),
-    /** Highest average bitrate the client can sustain. */
+    /** Highest average bitrate the client can sustain (the profile's setting replaces it). */
     maxBitrateKbps: z.number().int().min(500).max(1_000_000).optional(),
+    /** Highest picture class sources should stay within (the profile's setting replaces it). */
+    maxVideoQuality: z.enum(['HD', 'FHD', '2K', '4K']).optional(),
   })
   .strict();
 

@@ -10,6 +10,9 @@ import { MediaRatingRepository } from '@repositories/media-rating.repository';
 import { RecentSearchRepository } from '@repositories/recent-search.repository';
 import { AuthService } from '@services/auth/auth.service';
 import { QrLoginService } from '@services/auth/qr-login.service';
+import { BetterVideoService } from '@services/av-sync/better-video.service';
+import { SyncPairingService } from '@services/av-sync/sync-pairing.service';
+import { SyncedTracksService } from '@services/av-sync/synced-tracks.service';
 import { registerBackgroundJobHandlers } from '@services/background-job/background-job.handlers';
 import { BackgroundJobService } from '@services/background-job/background-job.service';
 import { BackgroundJobWorker } from '@services/background-job/background-job.worker';
@@ -183,17 +186,31 @@ try {
     sourceAvailabilityService
   );
   const streamService = new StreamService(db, mediaService, playbackTargetService, sourceService);
+  const syncedTracksService = new SyncedTracksService({
+    maps: db.getSyncMapRepository(),
+    probes: db.getMediaProbeRepository(),
+    isFileComplete: (sourceId, filePath) => mediaLoadClient.isFileComplete(sourceId, filePath),
+    supported: () => mediaLoadClient.supportsSyncedRemux(),
+    sources: db.getContentSourceRepository(),
+    // A partly downloaded B plays in a live conversion while its source can be fetched from
+    streamable: source =>
+      !sourceHealthService.hasFailed(source.id) &&
+      (source.transport === 'http' || (source.broadcasters ?? 0) > 0),
+  });
   const audioPlaybackService = new AudioPlaybackService(
     mediaLoadClient,
     configurationService,
-    db.getMediaProbeRepository()
+    db.getMediaProbeRepository(),
+    undefined,
+    { tracks: syncedTracksService, sources: db.getContentSourceRepository() }
   );
   const seekThumbnailService = new SeekThumbnailService(mediaLoadClient);
   const tvRemuxService = new TvRemuxService(
     mediaLoadClient,
     audioPlaybackService,
     db.getMediaVariantRepository(),
-    db.getMediaProbeRepository()
+    db.getMediaProbeRepository(),
+    syncedTracksService
   );
   const sourceSubtitlesService = new SourceSubtitlesService(mediaLoadClient);
   const sourceWarmupController = new SourceWarmupController(
@@ -211,7 +228,19 @@ try {
       ]);
     }
   );
+  const syncPairingService = new SyncPairingService({
+    maps: db.getSyncMapRepository(),
+    sources: db.getContentSourceRepository(),
+    mediaLoad: mediaLoadClient,
+    onMapsChanged: async a => {
+      const source = await db.getContentSourceRepository().findById(a.sourceId);
+      if (source)
+        await tvRemuxService.refresh({ source, filePath: a.filePath, matchKind: a.matchKind });
+    },
+  });
+  syncPairingService.start();
   const playablePreparationService = new PlayablePreparationService({
+    users: db.getUserRepository(),
     mediaService,
     sourceService,
     warmup: sourceWarmupController,
@@ -277,6 +306,23 @@ try {
   listService.usePersonalization(
     new HomeTasteService(progressService, mediaRatingRepository, catalogClient)
   );
+  const betterVideoService = new BetterVideoService({
+    preparation: playablePreparationService,
+    audio: audioPlaybackService,
+    mediaLoad: mediaLoadClient,
+    pairing: syncPairingService,
+    hasFailed: sourceId => sourceHealthService.hasFailed(sourceId),
+    sources: async playable => {
+      if (playable.kind !== 'movie') return [];
+      const movie = await mediaService.getMovieByMediaId(playable.mediaId);
+      return movie ? sourceService.getSourcesForMovie(movie.local.id) : [];
+    },
+    originalLanguage: async playable =>
+      playable.kind === 'movie'
+        ? ((await mediaService.getMovieByMediaId(playable.mediaId))?.detail.originalLanguage ??
+          null)
+        : null,
+  });
   const playbackSessionService = new PlaybackSessionService({
     journeys: sourceJourneys,
     db,
@@ -294,6 +340,9 @@ try {
     users: db.getUserRepository(),
     audioHunt: audioHuntService,
     sourcesClient: sourcesClientService,
+    dualSource: syncedTracksService,
+    betterVideo: betterVideoService,
+    syncReports: syncPairingService,
   });
   const audioSourcesService = new AudioSourcesService(
     mediaService,
@@ -343,6 +392,7 @@ try {
     availability: sourceAvailabilityService,
     pieces: playbackPiecesService,
     network: mediaLoadClient,
+    limits: profileService,
   });
   const subtitlesService = new SubtitlesService({
     config: configurationService,
@@ -453,6 +503,7 @@ try {
       realtimeGateway.close();
       playbackPiecesService.close();
       tvPairingService.stop();
+      syncPairingService.stop();
       await scheduleCoordinator.stop();
       catalogClient.stop();
       listClient.stop();

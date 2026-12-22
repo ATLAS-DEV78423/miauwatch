@@ -1,10 +1,15 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 
 import { logger } from '@logger';
+import type { RemuxSyncedTrack } from '@miauwatch/service-contracts';
+import { syncedFilter, syncedReadStart } from '@miauwatch/service-contracts';
 
+import type { ContentSource } from '@entities/content-source.entity';
 import type { ConfigService } from '@mytypes/configuration';
 import type { MediaProbeRepository } from '@repositories/media-probe.repository';
+import type { SyncedTracksService } from '@services/av-sync/synced-tracks.service';
 import type { MediaLoadClientService } from '@services/media-load/media-load-client.service';
+import { streamLanguageCode } from '@utils/stream-language.util';
 
 import { FragmentedMp4Timeline } from './fragmented-mp4';
 import type { PlaybackTarget } from './playback-target';
@@ -28,6 +33,10 @@ export interface PlaybackAudioTrack {
   copyAudio?: boolean;
   canPlayDirect?: boolean;
   mimeType?: string;
+  /** Laid into a remux from another release by a sync map (dual-source playback). */
+  synced?: boolean;
+  /** The release a synced track's audio comes from (its source id). */
+  syncedFrom?: number;
 }
 
 export interface PlaybackDelivery {
@@ -599,6 +608,15 @@ export function deliveryFromProbe(
  */
 export const MPEG_TS_SEEK_LEAD_SECONDS = 8;
 
+/** How far before the seek point a synced track starts: the video starts at the keyframe before. */
+export const SYNCED_LEAD_SECONDS = 10;
+
+/** A track another release adds to a file's playback, and where its file is read from. */
+export interface SyncedPlayback {
+  tracks: Pick<SyncedTracksService, 'forFile'>;
+  sources: { findById(sourceId: number): Promise<ContentSource | null> };
+}
+
 /** Where FFmpeg is asked to start, for a playback that starts at `startSeconds`. */
 export function conversionSeekSeconds(startSeconds: number, mpegTs = false): number {
   return mpegTs ? Math.max(0, startSeconds - MPEG_TS_SEEK_LEAD_SECONDS) : startSeconds;
@@ -615,9 +633,30 @@ export function audioConversionArgs(
     threads: 1,
   },
   /** The copied track's codec, when `copyAudio`. */
-  audioCodec?: string | null
+  audioCodec?: string | null,
+  /**
+   * Play another release's track instead of the file's own (`audioTrackIndex` is then unused):
+   * B read from `input`, laid onto this file's timeline by the map, as AAC.
+   */
+  synced?: {
+    input: string;
+    track: Pick<RemuxSyncedTrack, 'audioIndex' | 'channels' | 'pieces'>;
+    durationSeconds: number;
+  }
 ): string[] {
   const maxWidth = conversion.maxHeight === 1080 ? 1920 : 1280;
+  // The track starts a little before the seek point, so it covers the keyframe the video starts at
+  const syncedFrom = Math.max(0, startSeconds - SYNCED_LEAD_SECONDS);
+  const syncedRead = synced && syncedReadStart(synced.track, synced.durationSeconds, syncedFrom);
+  const audioInput = synced
+    ? [
+        ...(syncedRead !== null && syncedRead !== undefined
+          ? ['-ss', String(syncedRead), '-i', synced.input]
+          : []),
+        '-filter_complex',
+        syncedFilter(synced.track, 1, synced.durationSeconds, 'synced', syncedFrom),
+      ]
+    : [];
   return [
     '-nostdin',
     '-v',
@@ -635,10 +674,11 @@ export function audioConversionArgs(
     '-start_at_zero',
     '-i',
     input,
+    ...audioInput,
     '-map',
     '0:v:0',
     '-map',
-    `0:a:${audioTrackIndex}`,
+    synced ? '[synced]' : `0:a:${audioTrackIndex}`,
     '-c:v',
     ...(videoMode === 'transcode'
       ? [
@@ -666,10 +706,12 @@ export function audioConversionArgs(
           // decoder fails on the change a few seconds in. The filter makes them all identical.
           ['copy', '-bsf:v', 'h264_redundant_pps']),
     '-c:a',
-    ...(copyAudio ? ['copy'] : ['aac', '-ac', '2', '-b:a', '192k']),
+    ...(copyAudio && !synced ? ['copy'] : ['aac', '-ac', '2', '-b:a', '192k']),
     // MPEG-TS carries AAC in ADTS frames, which a fragmented MP4 refuses: FFmpeg only converts
     // them on its own for a plain MP4. AAC that is already raw (Matroska, MP4) passes unchanged.
-    ...(copyAudio && audioCodec === 'aac' ? ['-bsf:a', 'aac_adtstoasc'] : []),
+    ...(copyAudio && !synced && audioCodec === 'aac' ? ['-bsf:a', 'aac_adtstoasc'] : []),
+    // The synced track runs to the end of the file; the filter graph runs on the same thread
+    ...(synced ? ['-filter_complex_threads', '1'] : []),
     '-threads',
     String(videoMode === 'transcode' ? conversion.threads : 1),
     '-avoid_negative_ts',
@@ -723,8 +765,67 @@ export class AudioPlaybackService {
     private readonly mediaLoad: MediaLoadClientService,
     private readonly config?: ConfigService,
     private readonly store?: Pick<MediaProbeRepository, 'find' | 'save'>,
-    private readonly budget = new ConversionBudget()
+    private readonly budget = new ConversionBudget(),
+    /** Tracks other releases add (dual-source playback); none without it. */
+    private readonly synced?: SyncedPlayback
   ) {}
+
+  /**
+   * The delivery with the tracks other releases add after the file's own, each played by
+   * converting (B laid onto this file's timeline as AAC): listed only when this file's video
+   * plays through Media Source Extensions. A remux lists its own.
+   */
+  private async withSynced(
+    target: PlaybackTarget,
+    probe: ProbeResult,
+    delivery: PlaybackDelivery
+  ): Promise<PlaybackDelivery> {
+    if (!this.synced || delivery.mode === 'remux') return delivery;
+    const own = delivery.audioTracks ?? [];
+    const video = own.find(track => track.mimeType)?.mimeType?.match(/codecs="([^,"]+)/)?.[1];
+    if (!video) return delivery;
+    const tracks = await this.synced.tracks.forFile(target, probe, [], false).catch(() => []);
+    if (!tracks.length) return delivery;
+    return {
+      ...delivery,
+      audioTracks: [
+        ...own,
+        ...tracks.map((track, index) => ({
+          index: own.length + index,
+          language: track.language,
+          title: track.title,
+          codec: 'aac',
+          channels: 2,
+          isDefault: false,
+          canPlayDirect: false,
+          copyAudio: false,
+          mimeType: `video/mp4; codecs="${video}, mp4a.40.2"`,
+          synced: true,
+          syncedFrom: track.source.sourceId,
+        })),
+      ],
+    };
+  }
+
+  /**
+   * The synced track a delivery listed as `listed`, with B's source; null when it is gone. Found
+   * by its source and language: its place moves when another one is withdrawn meanwhile.
+   */
+  private async syncedTrackOf(
+    target: PlaybackTarget,
+    listed: PlaybackAudioTrack
+  ): Promise<{ track: RemuxSyncedTrack; source: ContentSource } | null> {
+    const probe = await this.knownProbe(target);
+    if (!this.synced || !probe) return null;
+    const track = (await this.synced.tracks.forFile(target, probe, [], false)).find(
+      item =>
+        item.source.sourceId === listed.syncedFrom &&
+        streamLanguageCode(item.language ?? undefined) ===
+          streamLanguageCode(listed.language ?? undefined)
+    );
+    const source = track && (await this.synced.sources.findById(track.source.sourceId));
+    return track && source ? { track, source } : null;
+  }
 
   /** `VIDEO_CONVERSION`; unset, the older `CONVERT_H265_TO_H264=true` means `always`. */
   videoConversionMode(): VideoConversionMode {
@@ -758,8 +859,14 @@ export class AudioPlaybackService {
     if (this.closed) throw new AudioPlaybackError('Audio playback is shutting down.');
     const cacheKey = `${target.source.id}:${target.filePath}`;
     const cached = this.probes.get(cacheKey);
-    if (cached && cached.expires > Date.now())
-      return deliveryFromProbe(await cached.value, preferences, this.conversionPolicy(replacing));
+    if (cached && cached.expires > Date.now()) {
+      const probe = await cached.value;
+      return this.withSynced(
+        target,
+        probe,
+        deliveryFromProbe(probe, preferences, this.conversionPolicy(replacing))
+      );
+    }
     if (this.probes.size >= 64) {
       for (const [id, entry] of this.probes)
         if (entry.expires <= Date.now()) this.probes.delete(id);
@@ -781,7 +888,12 @@ export class AudioPlaybackService {
     };
     signal?.addEventListener('abort', cancelCache, { once: true });
     try {
-      return deliveryFromProbe(await value, preferences, this.conversionPolicy(replacing));
+      const probe = await value;
+      return await this.withSynced(
+        target,
+        probe,
+        deliveryFromProbe(probe, preferences, this.conversionPolicy(replacing))
+      );
     } finally {
       signal?.removeEventListener('abort', cancelCache);
     }
@@ -801,7 +913,13 @@ export class AudioPlaybackService {
       const stored = await this.store?.find(target.source.id, target.filePath).catch(() => null);
       if (stored) result = JSON.parse(stored) as ProbeResult;
     }
-    return result ? deliveryFromProbe(result, preferences, this.conversionPolicy()) : null;
+    return result
+      ? this.withSynced(
+          target,
+          result,
+          deliveryFromProbe(result, preferences, this.conversionPolicy())
+        )
+      : null;
   }
 
   /** The streams of a file whose probe already finished, in memory or stored; null when unknown. */
@@ -1070,8 +1188,13 @@ export class AudioPlaybackService {
     ) {
       throw new AudioPlaybackError('The requested audio track is unavailable.', 422);
     }
-    if (!delivery.audioTracks?.find(track => track.index === selectedAudioTrack)?.mimeType)
+    const selected = delivery.audioTracks?.find(track => track.index === selectedAudioTrack);
+    if (!selected?.mimeType)
       throw new AudioPlaybackError('The selected source cannot be remuxed for playback.', 422);
+    // Another release's track: its file is read beside this one
+    const synced = selected.synced ? await this.syncedTrackOf(target, selected) : null;
+    if (selected.synced && !synced)
+      throw new AudioPlaybackError('The requested audio track is unavailable.', 422);
     const previous = this.jobs.get(owner);
     previous?.controller.abort();
     const controller = new AbortController();
@@ -1085,6 +1208,7 @@ export class AudioPlaybackService {
     signal.addEventListener('abort', abort, { once: true });
     if (signal.aborted) abort();
     let input: Awaited<ReturnType<typeof openSourceInput>> | undefined;
+    let syncedInput: Awaited<ReturnType<typeof openSourceInput>> | undefined;
     let child: ReturnType<typeof spawn> | undefined;
     let timeline: FragmentedMp4Timeline | undefined;
     let expiry: ReturnType<typeof setTimeout> | undefined;
@@ -1108,11 +1232,13 @@ export class AudioPlaybackService {
           // Wake blocked pipe/network I/O instead of waiting for the input timeout.
           child.stdout?.destroy();
           await input?.close();
+          await syncedInput?.close();
           await stopped;
         }
         if (killTimeout) clearTimeout(killTimeout);
         if (child) this.processes.delete(child);
         await input?.close();
+        await syncedInput?.close();
         if (this.jobs.get(owner) === job) this.jobs.delete(owner);
         resolveDone();
       })());
@@ -1129,6 +1255,12 @@ export class AudioPlaybackService {
         false,
         stages && (state => stages.tell(state === 'waiting' ? 'downloading' : 'converting'))
       );
+      if (synced)
+        syncedInput = await openSourceInput(this.mediaLoad, {
+          source: synced.source,
+          filePath: synced.track.source.filePath,
+          matchKind: synced.track.source.matchKind,
+        });
       if (controller.signal.aborted)
         throw new AudioPlaybackError('Audio preparation was cancelled.');
       // The conversion is planned again from the probed video and counted in one step (no await
@@ -1160,7 +1292,14 @@ export class AudioPlaybackService {
           copyAudio,
           delivery.transcodeVideo ? 'transcode' : delivery.videoCodec === 'hevc' ? 'hevc' : 'copy',
           conversion,
-          delivery.audioTracks?.find(track => track.index === selectedAudioTrack)?.codec
+          selected.codec,
+          synced && syncedInput
+            ? {
+                input: syncedInput.url,
+                track: synced.track,
+                durationSeconds: delivery.durationSeconds,
+              }
+            : undefined
         ),
         {
           stdio: ['ignore', 'pipe', 'pipe'],

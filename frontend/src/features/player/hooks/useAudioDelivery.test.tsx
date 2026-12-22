@@ -138,6 +138,22 @@ describe('useAudioDelivery', () => {
     );
   });
 
+  it('starts a new session on the track the viewer chose, converted when it must be', () => {
+    const video = document.createElement('video');
+    const { result } = renderAudio(sessionWith({}), video);
+    act(() => result.current.resetForSession(sessionWith({}) as never, 2));
+    expect(result.current.audioTrackIndex).toBe(2);
+    expect(result.current.audioDelivery).toBeDefined();
+    expect(startAudioPlayback).toHaveBeenLastCalledWith(
+      expect.objectContaining({ startSeconds: 0, audioTrackIndex: 2 })
+    );
+
+    // A track the session does not list leaves the default
+    act(() => result.current.resetForSession(sessionWith({}) as never, 9));
+    expect(result.current.audioTrackIndex).toBe(1);
+    expect(result.current.audioDelivery).toBeUndefined();
+  });
+
   it('says which tracks AVPlay switches to in place, and leaves converted audio for AVPlay', () => {
     const avplayMedia = Object.assign(new EventTarget(), {
       currentTime: 30,

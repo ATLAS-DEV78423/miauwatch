@@ -34,8 +34,11 @@ import { useDispatch, useSelector } from 'react-redux';
 export interface PlaybackSessionHandlers {
   /** A session request starts for the current target. */
   onRequestStart(): void;
-  /** The current target's session arrived, on a source that has not failed here. */
-  onSessionCreated(session: CreatePlaybackSessionResponse): void;
+  /**
+   * The current target's session arrived, on a source that has not failed here; with the audio
+   * track the viewer chose the source for (another release's synced track), when they did.
+   */
+  onSessionCreated(session: CreatePlaybackSessionResponse, audioTrackIndex?: number): void;
   /** The target is being left: returns what to run if that turns out to be a real change. */
   onTargetLeave(target: PlayableRef): (() => void) | null;
 }
@@ -139,6 +142,8 @@ export function usePlaybackSource({
      */
     sourceId: number | undefined;
     audioLanguage: string;
+    /** The track it is chosen for, when not just its audio language (a synced track). */
+    audioTrackIndex?: number;
     /** The source playing when it was chosen: played again should the chosen one be refused. */
     previousSourceId?: number;
   } | null>(null);
@@ -233,7 +238,7 @@ export function usePlaybackSource({
         failedSources.current.ids.add(failedId);
         const chosen = chosenSource.current;
         if (chosen?.key === playableKey && chosen.sourceId === failedId)
-          chosenSource.current = { ...chosen, sourceId: undefined };
+          chosenSource.current = { ...chosen, sourceId: undefined, audioTrackIndex: undefined };
         if (reloadSource.current?.sourceId === failedId) reloadSource.current = null;
       }
       if (keepPicture && sessionRef.current) {
@@ -247,17 +252,19 @@ export function usePlaybackSource({
   );
 
   /**
-   * Play another source of this playable, with its audio in `audioLanguage`: the current session
-   * plays on until the new one arrives.
+   * Play another source of this playable, with its audio in `audioLanguage` (on `audioTrackIndex`
+   * when given: a synced track from another release): the current session plays on until the
+   * new one arrives.
    */
   const chooseSource = useCallback(
-    (sourceId: number, audioLanguage: string) => {
+    (sourceId: number, audioLanguage: string, audioTrackIndex?: number) => {
       // Picked on purpose: one that failed here before is tried again, not avoided
       if (failedSources.current.key === playableKey) failedSources.current.ids.delete(sourceId);
       chosenSource.current = {
         key: playableKey,
         sourceId,
         audioLanguage,
+        ...(audioTrackIndex !== undefined ? { audioTrackIndex } : {}),
         previousSourceId: sessionRef.current?.source.id ?? heldSessionRef.current?.source.id,
       };
       setRejectedChoice(null);
@@ -492,12 +499,20 @@ export function usePlaybackSource({
           return;
         }
         // The server played another source in the chosen language instead (the chosen one
-        // can't play here): later sessions ask for that one, rather than the chosen one again.
+        // can't play here): later sessions ask for that one, rather than the chosen one again,
+        // on its own track: the index chosen was the other file's.
         if (chosen && chosenSource.current === chosen && result.source.id !== chosen.sourceId)
-          chosenSource.current = { ...chosen, sourceId: result.source.id };
+          chosenSource.current = {
+            ...chosen,
+            sourceId: result.source.id,
+            audioTrackIndex: undefined,
+          };
         setStatus(result.preparation.state === 'warm' ? 'ready' : 'preparing');
         performance.mark?.('playback-session');
-        onSessionCreated(result);
+        onSessionCreated(
+          result,
+          chosen && chosen.sourceId === result.source.id ? chosen.audioTrackIndex : undefined
+        );
         sessionSubtitleKey.current = subtitleKeyRef.current;
         // The session can render before this settles (its store update may flush first): the
         // version lets effects reading the key run again once it is set

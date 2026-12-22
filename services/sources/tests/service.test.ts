@@ -675,3 +675,22 @@ it('orders show evidence, language matches, category evidence, unrestricted and 
   expect([...new Set(calls)]).toEqual(['fallback', 'italian', 'general', 'category', 'show']);
   db.close();
 });
+
+it('scopes supplemental coverage by language and HTTP preference across the service boundary', async () => {
+  const { client, admin, db } = setup(() => Response.json({ results: [] }));
+  useProviders(db, [{ id: 'a', yaml: idTitle('a', 'a'), priority: 10 }]);
+  await ready(admin);
+  const refresh = { ...request, supplemental: true, audioLanguage: 'it', acceptHttp: true };
+  await collect(client.search(request));
+  for (const [options, skipped] of [
+    [refresh, false],
+    [refresh, true],
+    [{ ...refresh, preferHttp: true }, false],
+    [{ ...refresh, audioLanguage: 'fr' }, false],
+    [{ ...refresh, supplemental: false }, false],
+  ] as const) {
+    const items = await collect(client.search(options));
+    expect(items.at(-1)).toMatchObject({ providersSkipped: skipped ? ['test-a'] : [] });
+  }
+  db.close();
+});

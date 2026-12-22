@@ -5,7 +5,7 @@ import {
   type RunningServer,
   serve,
 } from '@miauwatch/contract';
-import { mediaLoad, type SourceDescriptor } from '@miauwatch/service-contracts';
+import { mediaLoad, type SourceDescriptor, syncKey } from '@miauwatch/service-contracts';
 
 import type { ContentSource } from '@entities/content-source.entity';
 import { ErrorWithStatus } from '@errors/error-with-status.error';
@@ -160,6 +160,14 @@ const startMediaLoad = async () => {
     },
     remuxStatus: () => null,
     remuxChanged: () => () => undefined,
+    requestSync: ({ request, priority }) => ({
+      key: syncKey(request),
+      request,
+      state: 'queued' as const,
+      priority,
+    }),
+    syncStatus: () => null,
+    syncChanged: () => () => undefined,
     readRemux: ({ name }, ctx) =>
       name === 'index.m3u8'
         ? new Response(`remux range=${ctx.headers.get('range') ?? 'none'}`)
@@ -372,6 +380,35 @@ describe('MediaLoadClientService', () => {
       'link:9:https://cdn.invalid/a.mp4',
       'predownload:9',
     ]);
+  });
+
+  it('hands an http source its stored link before its first call, and again after a reconnection', async () => {
+    const renewals: boolean[] = [];
+    const { client, calls } = await setupTest(undefined, async (_, renew) => {
+      renewals.push(renew);
+      return { url: `https://cdn.invalid/${renewals.length}.mp4`, headers: {} };
+    });
+    const http = source({
+      id: 10,
+      magnetLink: '',
+      transport: 'http',
+      filename: 'a.mp4',
+      url: 'sealed',
+    });
+    const claim = { kind: 'watched', ownerKey: 'user:1' } as const;
+    await client.predownload(target('a.mp4', http), claim);
+    // media-load restarted: its links are gone, though its calls may not fail for it (a stream
+    // of stored bytes), while the download it starts would
+    await (client as unknown as { afterConfigure(): Promise<void> }).afterConfigure();
+    await client.predownload(target('a.mp4', http), claim);
+
+    expect(calls.filter(call => /^(link|predownload)/.test(call))).toEqual([
+      'link:10:https://cdn.invalid/1.mp4',
+      'predownload:10',
+      'link:10:https://cdn.invalid/2.mp4',
+      'predownload:10',
+    ]);
+    expect(renewals).toEqual([false, false]);
   });
 
   it('reports an http source whose link cannot be resolved', async () => {

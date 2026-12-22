@@ -90,9 +90,14 @@ Admins can override the default in provider settings. The `targetLanguages` sett
 comma-separated codes (`es,en`), `*` for any language, or an empty string to restore detection.
 Codes from every source are read as the two-letter codes language preferences use (`eng`, `en-US`
 → `en`); a three-letter code with no two-letter form stays as it is (`fil`).
-The search request's `audioLanguage` orders providers without changing search queries. Evidence
+The search request's `audioLanguage` orders providers and limits early stopping to releases
+tagged with the requested language. Text searches can add localized and language-tagged
+queries alongside exact ID searches. Supplemental searches skip recently completed providers
+for the same title, episode, audio language and transport preferences. Evidence
 from this show comes first, then matching targets, category evidence, matching site locales,
-general providers, and finally other targets. Exhaustive searches retain all eligible providers.
+general providers, and finally other targets. With `preferHttp` (the backend's
+`SOURCE_PREFER_HTTP`), providers that offer HTTP sources are asked before the others: this comes
+ahead of the order above, which then applies among each of the two. Exhaustive searches retain all eligible providers.
 These preferences never assign audio tracks to releases.
 
 ## Cardigann definitions and Torznab

@@ -18,6 +18,9 @@ import {
   type StorageInventory,
   type StorageRemovalResult,
   type StorageState,
+  type SyncPriority,
+  type SyncRequest,
+  type SyncStatus,
   type TargetRef,
   type TransferBucket,
   type TransferSample,
@@ -101,6 +104,8 @@ const HTTP_LAYOUT_TIMEOUT_MS = 90_000;
 
 /** The contract minor whose `removeStorage` honours its conditions. */
 const MIN_GUARDED_REMOVAL = 4;
+/** The contract minor that builds `RemuxPlan.synced`; an older one ignores the field. */
+const MIN_SYNCED_REMUX = 6;
 
 const targetRef = (target: PlaybackTarget): TargetRef => ({
   sourceId: target.source.id,
@@ -189,6 +194,8 @@ export class MediaLoadClientService extends RemoteService<typeof mediaLoad> {
 
   protected override async afterConfigure(): Promise<void> {
     this.configured = true;
+    // A (re)connected service keeps links in memory only: a restarted one has none of them.
+    this.linked.clear();
     this.runHandoff();
   }
 
@@ -272,6 +279,18 @@ export class MediaLoadClientService extends RemoteService<typeof mediaLoad> {
    */
   private async withSource<T>(source: ContentSource, run: () => Promise<T>): Promise<T> {
     let nextLink: 'renew' | 'stored' | undefined = this.linked.has(source.id) ? 'renew' : 'stored';
+    // An http source the service has no link for gets its stored one first. A call that is
+    // served from stored bytes doesn't fail without it, but the download it starts in the
+    // background would, with nobody to hand it a link, and stop where the stored bytes end.
+    if (source.transport === 'http' && nextLink === 'stored') {
+      try {
+        await this.describe(source);
+        await this.sendLink(source, false);
+        nextLink = 'renew';
+      } catch (error) {
+        logger.debug('MediaLoad', `No link for http source ${source.id} yet`, error);
+      }
+    }
     try {
       for (;;) {
         try {
@@ -562,6 +581,41 @@ export class MediaLoadClientService extends RemoteService<typeof mediaLoad> {
    */
   onRemuxChanged(listener: (status: RemuxStatus) => void, onResync?: () => void): () => void {
     return this.client.remuxChanged.on(listener, { onResync });
+  }
+
+  /* ---------- sync measurements (reject with `unsupported` on a service before 1.6) ---------- */
+
+  /** Whether the connected media-load builds synced tracks into remuxes (1.6); false offline. */
+  supportsSyncedRemux(): boolean {
+    return (this.peerMinor() ?? 0) >= MIN_SYNCED_REMUX;
+  }
+
+  /**
+   * Queue a measurement of where `a`'s audio is in `b`'s, or raise the priority of the queued
+   * one. Both sources are made known to the service first, as for any read.
+   */
+  requestSync(
+    a: ContentSource,
+    b: ContentSource,
+    request: SyncRequest,
+    priority: SyncPriority
+  ): Promise<SyncStatus> {
+    return this.withSource(a, () =>
+      this.withSource(b, () => this.client.requestSync({ request, priority }))
+    );
+  }
+
+  /** A measurement by key, or null when the service doesn't know it (never asked, or restarted). */
+  getSyncStatus(key: string): Promise<SyncStatus | null> {
+    return this.engine(() => this.client.syncStatus({ key }));
+  }
+
+  /**
+   * Hear measurements start, finish or fail; `onResync` runs after a gap in which updates were
+   * lost. Returns the unsubscribe function.
+   */
+  onSyncChanged(listener: (status: SyncStatus) => void, onResync?: () => void): () => void {
+    return this.client.syncChanged.on(listener, { onResync });
   }
 
   /* ---------- bytes ---------- */

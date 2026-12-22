@@ -222,6 +222,26 @@ describe('AudioMenu', () => {
     ).toHaveTextContent('Instant');
   });
 
+  it('marks synced tracks, and reports the playing one out of sync', () => {
+    const onReportOutOfSync = vi.fn();
+    const synced = { ...track(6, 'ita', 2), synced: true, syncedFrom: 9 };
+    const { rerender } = renderMenu({ tracks: [...tracks, synced], onReportOutOfSync });
+    fireEvent.click(screen.getByRole('button', { name: 'Italian tracks and sources' }));
+    const inFile = screen.getByRole('group', { name: 'Audio tracks' });
+    expect(
+      within(inFile)
+        .getByRole('radio', { name: /Track 7/ })
+        .closest('label')
+    ).toHaveTextContent('Synced');
+    // Only while the synced track plays
+    expect(screen.queryByRole('button', { name: 'Report out of sync' })).toBeNull();
+
+    rerender({ selectedTrackIndex: 6 });
+    fireEvent.click(screen.getByRole('button', { name: 'Report out of sync' }));
+    expect(onReportOutOfSync).toHaveBeenCalledWith(synced);
+    expect(screen.queryByRole('dialog', { name: 'Audio' })).toBeNull();
+  });
+
   it("opens a language's tracks and sources, where more are searched for", () => {
     const { onPlaySource, onSelectTrack, onSearch, rerender } = renderMenu();
     fireEvent.click(screen.getByRole('button', { name: 'Lithuanian tracks and sources' }));
