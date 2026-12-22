@@ -22,6 +22,7 @@ import { parseSources } from './providers/cardigann/sources';
 import { disableProviders, preloadProviders } from './providers/preload';
 import { Registry } from './providers/registry';
 import type { ProviderQuery, RawResult } from './providers/types';
+import { CatalogService } from './repositories/catalog.service';
 import { RepositoryService } from './repositories/repository.service';
 import { TorrentFileService } from './torrent-file/torrent-file.service';
 import { createSeal } from './util/seal';
@@ -184,7 +185,16 @@ export function createSourcesService(options: SourcesServiceOptions): {
     planner = new Planner(store, registry, config, http, options.now, anime),
     files = new TorrentFileService(http, codec.open, store, registry);
   const admin = new ProviderAdmin(store, registry, http, options.now),
-    repositories = new RepositoryService(store, http, () => admin.changed(), options.now);
+    repositories = new RepositoryService(store, http, () => admin.changed(), options.now),
+    catalogs = new CatalogService({
+      store,
+      http,
+      definitions,
+      installStremio: (input, signal) => admin.addStremio(input, signal),
+      viewProvider: row => admin.view(row),
+      onChange: () => admin.changed(),
+      now: options.now,
+    });
   const stopping = new AbortController();
   const pending = new Set<Promise<unknown>>();
   const track = <T>(run: () => T | Promise<T>): Promise<T> => {
@@ -204,7 +214,14 @@ export function createSourcesService(options: SourcesServiceOptions): {
   const timer = setInterval(() => {
     store.prune();
     void track(() => repositories.refreshStale(stopping.signal)).catch(() => undefined);
+    void track(() => catalogs.refreshStale(stopping.signal)).catch(() => undefined);
   }, 3600_000);
+  // Existing repositories become catalogs (discovery only); installed providers are untouched.
+  void track(() => catalogs.migrateRepositories(stopping.signal)).catch(error => {
+    console.warn(
+      `Sources: catalog migration failed: ${error instanceof Error ? error.message : 'unknown error'}`
+    );
+  });
   timer.unref();
   const syncInterval = () => Math.max(1, config.number('CARDIGANN_SYNC_INTERVAL_MINUTES') || 60);
   const startSync = async (): Promise<void> => {
@@ -315,6 +332,26 @@ export function createSourcesService(options: SourcesServiceOptions): {
     refreshRepository: ({ id }, ctx) =>
       guarded(ctx, () =>
         repositories.refresh(String(id), AbortSignal.any([ctx.signal, stopping.signal]))
+      ),
+    catalogs: () => catalogs.list(),
+    previewCatalog: (input, ctx) =>
+      guarded(ctx, () => catalogs.preview(input, AbortSignal.any([ctx.signal, stopping.signal]))),
+    addCatalog: (input, ctx) =>
+      guarded(ctx, () => catalogs.add(input, AbortSignal.any([ctx.signal, stopping.signal]))),
+    refreshCatalog: ({ id }, ctx) =>
+      guarded(ctx, () =>
+        catalogs.refresh(String(id), AbortSignal.any([ctx.signal, stopping.signal]))
+      ),
+    removeCatalog: ({ id }, ctx) => guarded(ctx, () => catalogs.remove(String(id))),
+    browseCatalog: (query, ctx) => guarded(ctx, () => catalogs.browse(query)),
+    installCatalogEntry: ({ catalogId, referenceId, upstreamId }, ctx) =>
+      guarded(ctx, () =>
+        catalogs.install(
+          String(catalogId),
+          String(referenceId),
+          String(upstreamId),
+          AbortSignal.any([ctx.signal, stopping.signal])
+        )
       ),
     providersChanged: emit => admin.subscribe(emit),
     cardigannDefinitions: (query, ctx) =>

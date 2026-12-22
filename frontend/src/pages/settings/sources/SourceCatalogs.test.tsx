@@ -1,0 +1,106 @@
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { SourceCatalogs } from './SourceCatalogs';
+
+const api = vi.hoisted(() => ({
+  previewCatalog: vi.fn(),
+  addCatalog: vi.fn(),
+  refreshCatalog: vi.fn(),
+  removeCatalog: vi.fn(),
+  browseCatalog: vi.fn(),
+  installCatalogEntry: vi.fn(),
+}));
+vi.mock('@features/sources/api/sources.api', () => ({
+  useGetCatalogsQuery: () => ({ data: [], error: undefined }),
+  usePreviewCatalogMutation: () => [api.previewCatalog, { isLoading: false }],
+  useAddCatalogMutation: () => [api.addCatalog, { isLoading: false }],
+  useRefreshCatalogMutation: () => [api.refreshCatalog, { isLoading: false }],
+  useRemoveCatalogMutation: () => [api.removeCatalog, { isLoading: false }],
+  useBrowseCatalogMutation: () => [api.browseCatalog, { isLoading: false }],
+  useInstallCatalogEntryMutation: () => [api.installCatalogEntry, { isLoading: false }],
+}));
+
+const unwrap = (value: unknown) => ({ unwrap: () => Promise.resolve(value) });
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+describe('SourceCatalogs', () => {
+  it('installs a browsed entry through onAdded', async () => {
+    api.browseCatalog.mockReturnValue(
+      unwrap({
+        entries: [
+          {
+            catalogId: 'cat:1',
+            referenceId: 'r0',
+            upstreamId: 'example-addon',
+            type: 'stremio',
+            name: 'Example addon',
+            kind: null,
+            version: null,
+            manifestUrl: 'https://addon.example/manifest.json',
+            configureUrl: null,
+            instanceCount: 0,
+            supportedTypes: [],
+            attribution: { name: 'Example Directory', url: 'https://directory.example' },
+            installed: false,
+            updateAvailable: false,
+            available: true,
+            unavailableReason: null,
+            snapshotAt: '2026-12-22T00:00:00.000Z',
+          },
+        ],
+        total: 1,
+        counts: { stremio: 1 },
+      })
+    );
+    const view = { id: 'stremio-example-addon', name: 'Example addon' };
+    api.installCatalogEntry.mockReturnValue(unwrap(view));
+    const onAdded = vi.fn();
+    render(<SourceCatalogs onAdded={onAdded} onNotice={vi.fn()} onError={vi.fn()} />);
+
+    expect(await screen.findByText('Example addon')).toBeInTheDocument();
+    expect(screen.getByText('Example Directory')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() =>
+      expect(api.installCatalogEntry).toHaveBeenCalledWith({
+        catalogId: 'cat:1',
+        referenceId: 'r0',
+        upstreamId: 'example-addon',
+      })
+    );
+    expect(onAdded).toHaveBeenCalledWith(view);
+  });
+
+  it('previews a catalog URL before adding it', async () => {
+    api.browseCatalog.mockReturnValue(unwrap({ entries: [], total: 0, counts: {} }));
+    api.previewCatalog.mockReturnValue(
+      unwrap({
+        name: 'catalog.example',
+        origins: ['https://catalog.example'],
+        references: [{ type: 'stremio', url: null, staticCount: 1, attribution: null }],
+      })
+    );
+    api.addCatalog.mockReturnValue(unwrap({ id: 'cat:1' }));
+    const onNotice = vi.fn();
+    render(<SourceCatalogs onNotice={onNotice} onError={vi.fn()} />);
+
+    fireEvent.change(screen.getByLabelText('Catalog URL'), {
+      target: { value: 'https://catalog.example/list.json' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Preview catalog' }));
+    await waitFor(() =>
+      expect(api.previewCatalog).toHaveBeenCalledWith({ url: 'https://catalog.example/list.json' })
+    );
+    expect(await screen.findByText(/catalog\.example/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add catalog' }));
+    await waitFor(() =>
+      expect(api.addCatalog).toHaveBeenCalledWith({ url: 'https://catalog.example/list.json' })
+    );
+    expect(onNotice).toHaveBeenCalledWith('Catalog added.');
+  });
+});

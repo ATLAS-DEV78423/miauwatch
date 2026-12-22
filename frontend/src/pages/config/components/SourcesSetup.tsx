@@ -5,6 +5,7 @@ import { STREMIO_ADDONS_URL } from '@pages/settings/sources/addons';
 import { describeProvider } from '@pages/settings/sources/descriptions';
 import { errorMessage } from '@pages/settings/sources/errors';
 import { ADD_SOURCE_NAV } from '@pages/settings/sources/navIds';
+import { SourceCatalogs } from '@pages/settings/sources/SourceCatalogs';
 import * as sourceStyles from '@pages/settings/sources/sources.css';
 import { IndexerCatalog, StremioAddonForm, TorznabForm } from '@pages/settings/SourcesAddProviders';
 import {
@@ -232,7 +233,17 @@ export function SourcesSetup({ header, actions, initialNavId, children }: Source
           )}
           {/* Several indexers can be added in a row: the page stays open */}
           {kind === 'catalog' && (
-            <IndexerCatalog entryHeadingLevel={2} onAdded={view => void added(view, false, page)} />
+            <>
+              <SourceCatalogs
+                onAdded={view => void added(view, false, page)}
+                onNotice={setNotice}
+                onError={setError}
+              />
+              <IndexerCatalog
+                entryHeadingLevel={2}
+                onAdded={view => void added(view, false, page)}
+              />
+            </>
           )}
         </Stack>
       </SettingsLayout>

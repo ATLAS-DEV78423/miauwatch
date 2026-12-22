@@ -5,7 +5,13 @@ import type { Store } from '../../db/store';
 import type { HttpClient } from '../../http/http-client';
 import { type CardigannDefinition, parseDefinition } from './definition';
 import { GitSource, type GitSpec, type GitUrlFor } from './git-source';
-import { type DefinitionSource, LEGACY_SOURCE_KEY, PROWLARR_SOURCE_KEY } from './sources';
+import {
+  type DefinitionSource,
+  KNOWN_SOURCE_URLS,
+  LEGACY_SOURCE_KEY,
+  parseSource,
+  PROWLARR_SOURCE_KEY,
+} from './sources';
 
 const ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const MAX_BYTES = 512 * 1024;
@@ -47,7 +53,12 @@ export class DefinitionStore {
     return this.configured();
   }
   source(key: string): DefinitionSource | undefined {
-    return this.configured().find(source => source.key === key);
+    const configured = this.configured().find(source => source.key === key);
+    if (configured) return configured;
+    // A provider installed before sources were opt-in names its source by key; resolving that
+    // key fetches only its own definition, never a discovery listing.
+    const url = KNOWN_SOURCE_URLS[key];
+    return url ? (parseSource(url) ?? undefined) : undefined;
   }
   /** Source-less rows retain their legacy cache; uncached entries use the default source. */
   sourceKey(id: string, source?: string): string {
@@ -175,6 +186,18 @@ export class DefinitionStore {
       .run(source.key, id, yaml, sha, this.now());
     this.failures.delete(`${source.key}|${id}`);
     return yaml;
+  }
+
+  /** Stores an inline definition (e.g. from a source catalog) so it survives its source. */
+  put(source: string, id: string, yaml: string): void {
+    const sha = createHash('sha256').update(yaml).digest('hex');
+    this.store.db
+      .query(
+        'INSERT INTO cardigann_definitions (source,id,yaml,sha,fetched_at) VALUES (?,?,?,?,?) ON CONFLICT(source,id) DO UPDATE SET yaml=excluded.yaml,sha=excluded.sha,fetched_at=excluded.fetched_at'
+      )
+      .run(source, id, yaml, sha, this.now());
+    this.parsed.delete(`${source}|${id}`);
+    this.failures.delete(`${source}|${id}`);
   }
 
   /** Drops a cached definition of an indexer that no longer exists upstream. */

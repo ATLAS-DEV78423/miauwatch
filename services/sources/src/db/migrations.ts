@@ -52,4 +52,14 @@ export const migrations = [
   // how many reached the provider, and how many of them answered or failed. Kept for 30 days.
   `CREATE TABLE provider_search_hour (provider_id TEXT NOT NULL, hour INTEGER NOT NULL, searches INTEGER NOT NULL DEFAULT 0, succeeded INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(provider_id, hour));
    CREATE INDEX provider_search_hour_by_hour ON provider_search_hour (hour);`,
+  // Unified source catalogs: discovery snapshots kept apart from installed providers, so a
+  // refresh never installs anything and removing a catalog never removes a source. Installed
+  // providers remember where they came from (provenance columns, all nullable for legacy rows).
+  `CREATE TABLE catalogs (id TEXT PRIMARY KEY, name TEXT NOT NULL, source_url TEXT, document TEXT NOT NULL, created_at INTEGER NOT NULL);
+   CREATE TABLE catalog_references (id TEXT NOT NULL, catalog_id TEXT NOT NULL, ordinal INTEGER NOT NULL, type TEXT NOT NULL, url TEXT, definition TEXT, attribution TEXT, last_fetched_at INTEGER, last_error TEXT, PRIMARY KEY(catalog_id, id));
+   CREATE TABLE catalog_entries (catalog_id TEXT NOT NULL, reference_id TEXT NOT NULL, upstream_id TEXT NOT NULL, type TEXT NOT NULL, name TEXT NOT NULL, payload TEXT NOT NULL, fetched_at INTEGER NOT NULL, PRIMARY KEY(catalog_id, reference_id, upstream_id));
+   CREATE INDEX catalog_entries_by_catalog ON catalog_entries(catalog_id, type);
+   ALTER TABLE providers ADD COLUMN catalog_id TEXT;
+   ALTER TABLE providers ADD COLUMN catalog_reference_id TEXT;
+   ALTER TABLE providers ADD COLUMN catalog_upstream_id TEXT;`,
 ];

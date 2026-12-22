@@ -41,11 +41,19 @@ An indexer's search result is only a candidate. Miauwatch also inspects torrent 
 
 The automatic selection behavior and planned manual quality picker are described under [Watching](watching.md).
 
+## Source catalogs
+
+A **source catalog** is one community collection of sources: an administrator adds it once — by its web address or by pasting its JSON — previews where it will fetch from, and confirms. Miauwatch then keeps a snapshot of what the catalog offers, and the administrator browses one list (search, type filters with counts, attribution shown where the publisher requires it) and adds the sources they choose. A catalog can mix indexer definitions (Cardigann), Stremio addons, Miauwatch-format sources, and Nuvio script listings; Nuvio scripts are shown but cannot be installed yet, because Miauwatch has no runner for them.
+
+Refreshing a catalog updates the snapshot only: it never installs a provider, runs a script, or moves credentials. If a refresh fails, the last good snapshot stays and shows its age and error. Removing a catalog removes the listing only — sources already added keep working, with the definitions they were installed from. Adding a catalog entry always starts switched off (whatever the catalog suggests), and a Stremio addon is re-checked live before it is installed.
+
+A fresh server has no catalogs and makes no discovery requests until an administrator adds one or configures Cardigann definition sources explicitly. Servers upgraded from older versions keep their providers exactly as they were; their repositories also appear as catalogs, and providers installed earlier keep resolving the definition sources they were installed from.
+
 ## Adding sources with Cardigann definitions
 
 A Cardigann definition is a small instruction file that teaches Miauwatch how to search an indexer. This lets administrators add supported indexers without writing a new Miauwatch integration for every site.
 
-Miauwatch can obtain Jackett/Prowlarr-format definitions from configured repositories and refresh them when they change. The Add providers screen lets an administrator browse and search the supported definitions, then install them.
+Miauwatch can obtain Jackett/Prowlarr-format definitions from configured definition sources and refresh them when they change; no sources are configured by default, so add them explicitly or via a [source catalog](#source-catalogs). The Add providers screen lets an administrator browse and search the supported definitions, then install them.
 
 Compatibility is partial: Miauwatch does not implement every Cardigann instruction. Unsupported definitions and private-tracker sign-in flows are excluded from this path.
 
@@ -85,3 +93,5 @@ Source searching runs in a separate service that can be deployed in Docker. Deve
 - [Stremio addons](../../services/sources/src/providers/stremio/stremio.ts)
 - [FlareSolverr handling](../../services/sources/src/http/http-client.ts)
 - [Administrator Sources page](../../frontend/src/pages/settings/SourcesPage.tsx)
+- [Source catalogs](../../services/sources/src/repositories/catalog.service.ts) and the [catalog contract](../../services/sources/src/repositories/catalog.ts)
+- [Unified catalogs plan](../../docs/plans/source-catalogs.md)

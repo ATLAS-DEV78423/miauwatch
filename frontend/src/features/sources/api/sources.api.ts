@@ -1,10 +1,16 @@
 import { authApi } from '@features/auth/api/auth.api';
 import type {
+  AddCatalogRequest,
   AddRepositoryRequest,
   AddStremioProviderRequest,
   AddTorznabProviderRequest,
   CardigannCatalog,
   CardigannSyncStatus,
+  CatalogBrowseQuery,
+  CatalogBrowseResult,
+  CatalogPreview,
+  CatalogView,
+  InstallCatalogEntryRequest,
   ProviderView,
   RepositoryView,
   TestProviderResponse,
@@ -78,7 +84,7 @@ function catalogQuery(args: CatalogArgs): Record<string, string> {
 export const sourcesApi = createApi({
   reducerPath: 'sourcesApi',
   baseQuery: async () => ({ error: { status: 501, data: 'Not implemented' } }),
-  tagTypes: ['Providers', 'Repositories', 'Definitions'],
+  tagTypes: ['Providers', 'Repositories', 'Definitions', 'Catalogs'],
   endpoints: builder => ({
     getProviders: builder.query<ProviderView[], void>({
       providesTags: ['Providers'],
@@ -179,6 +185,71 @@ export const sourcesApi = createApi({
           backendClient.api.sources.repositories[':id'].$delete({ param: { id } }, { headers })
         ),
     }),
+    getCatalogs: builder.query<CatalogView[], void>({
+      providesTags: ['Catalogs'],
+      queryFn: (_arg, api) =>
+        adminRequest<CatalogView[]>(api, t('api.failedToLoadCatalogs'), headers =>
+          backendClient.api.sources.catalogs.$get({}, { headers })
+        ),
+    }),
+    previewCatalog: builder.mutation<CatalogPreview, AddCatalogRequest>({
+      queryFn: (json, api) =>
+        adminRequest<CatalogPreview>(api, t('api.failedToPreviewCatalog'), headers =>
+          backendClient.api.sources.catalogs.preview.$post({ json }, { headers })
+        ),
+    }),
+    addCatalog: builder.mutation<CatalogView, AddCatalogRequest>({
+      invalidatesTags: ['Catalogs'],
+      queryFn: (json, api) =>
+        adminRequest<CatalogView>(api, t('api.failedToAddCatalog'), headers =>
+          backendClient.api.sources.catalogs.$post({ json }, { headers })
+        ),
+    }),
+    refreshCatalog: builder.mutation<CatalogView, string>({
+      invalidatesTags: ['Catalogs'],
+      queryFn: (id, api) =>
+        adminRequest<CatalogView>(api, t('api.failedToRefreshCatalog'), headers =>
+          backendClient.api.sources.catalogs[':id'].refresh.$post({ param: { id } }, { headers })
+        ),
+    }),
+    removeCatalog: builder.mutation<void, string>({
+      invalidatesTags: ['Catalogs'],
+      queryFn: (id, api) =>
+        adminRequest<void>(api, t('api.failedToRemoveCatalog'), headers =>
+          backendClient.api.sources.catalogs[':id'].$delete({ param: { id } }, { headers })
+        ),
+    }),
+    /** One page of the unified catalog browse. A mutation so pages are never cached or shared. */
+    browseCatalog: builder.mutation<CatalogBrowseResult, CatalogBrowseQuery>({
+      queryFn: (args, api) =>
+        adminRequest<CatalogBrowseResult>(api, t('api.failedToLoadCatalogs'), headers =>
+          backendClient.api.sources.catalogs.browse.$get(
+            {
+              query: {
+                ...(args.catalogId ? { catalogId: args.catalogId } : {}),
+                ...(args.query?.trim() ? { query: args.query.trim() } : {}),
+                ...(args.type ? { type: args.type } : {}),
+                offset: String(args.offset),
+                limit: String(args.limit),
+              },
+            },
+            { headers }
+          )
+        ),
+    }),
+    installCatalogEntry: builder.mutation<
+      ProviderView,
+      { catalogId: string } & InstallCatalogEntryRequest
+    >({
+      invalidatesTags: ['Providers', 'Catalogs'],
+      queryFn: ({ catalogId, ...json }, api) =>
+        adminRequest<ProviderView>(api, t('api.failedToAddCatalog'), headers =>
+          backendClient.api.sources.catalogs[':id'].install.$post(
+            { param: { id: catalogId }, json },
+            { headers }
+          )
+        ),
+    }),
   }),
 });
 
@@ -197,4 +268,11 @@ export const {
   useAddRepositoryMutation,
   useRefreshRepositoryMutation,
   useRemoveRepositoryMutation,
+  useGetCatalogsQuery,
+  usePreviewCatalogMutation,
+  useAddCatalogMutation,
+  useRefreshCatalogMutation,
+  useRemoveCatalogMutation,
+  useBrowseCatalogMutation,
+  useInstallCatalogEntryMutation,
 } = sourcesApi;

@@ -9,6 +9,20 @@ export const ADVANCED_NAV = {
   remove: (id: string) => `repository:${id}:remove`,
 } as const;
 
+/** Navigation IDs of the unified source catalogs (add, preview, browse, install). */
+export const CATALOG_NAV = {
+  url: 'catalog-url',
+  json: 'catalog-json',
+  preview: 'catalog-preview',
+  confirm: 'catalog-confirm',
+  catalogSelect: 'catalog-select',
+  search: 'catalog-search',
+  type: (type: string) => `catalog-type:${type}`,
+  refresh: (id: string) => `catalog:${id}:refresh`,
+  remove: (id: string) => `catalog:${id}:remove`,
+  install: (key: string) => `catalog-install:${key}`,
+} as const;
+
 /** Navigation IDs of the indexer catalog, the Stremio form and the Torznab form. */
 export const ADD_SOURCE_NAV = {
   browse: 'indexers-browse',

@@ -1,7 +1,12 @@
 import {
+  type AddCatalogRequest,
   type CardigannCatalog,
   type CardigannCatalogQuery,
   type CardigannSyncStatus,
+  type CatalogBrowseQuery,
+  type CatalogBrowseResult,
+  type CatalogPreview,
+  type CatalogView,
   type HttpLink,
   type ProviderSearchHour,
   type ProviderView,
@@ -124,5 +129,37 @@ export class SourcesClientService extends RemoteService<typeof sources> {
 
   removeProvider(id: string): Promise<void> {
     return this.client.removeProvider({ id });
+  }
+
+  catalogs(): Promise<CatalogView[]> {
+    return this.client.catalogs();
+  }
+
+  previewCatalog(input: AddCatalogRequest): Promise<CatalogPreview> {
+    return this.client.previewCatalog(input);
+  }
+
+  addCatalog(input: AddCatalogRequest): Promise<CatalogView> {
+    return this.client.addCatalog(input);
+  }
+
+  refreshCatalog(id: string): Promise<CatalogView> {
+    return this.client.refreshCatalog({ id });
+  }
+
+  removeCatalog(id: string): Promise<void> {
+    return this.client.removeCatalog({ id });
+  }
+
+  browseCatalog(query: CatalogBrowseQuery): Promise<CatalogBrowseResult> {
+    return this.client.browseCatalog(query);
+  }
+
+  installCatalogEntry(input: {
+    catalogId: string;
+    referenceId: string;
+    upstreamId: string;
+  }): Promise<ProviderView> {
+    return this.client.installCatalogEntry(input);
   }
 }

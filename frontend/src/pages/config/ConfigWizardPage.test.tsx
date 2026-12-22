@@ -16,6 +16,13 @@ const sourcesMocks = vi.hoisted(() => ({
   useAddCardigannProviderMutation: vi.fn(),
   useAddTorznabProviderMutation: vi.fn(),
   useAddStremioProviderMutation: vi.fn(),
+  useGetCatalogsQuery: vi.fn(),
+  usePreviewCatalogMutation: vi.fn(),
+  useAddCatalogMutation: vi.fn(),
+  useRefreshCatalogMutation: vi.fn(),
+  useRemoveCatalogMutation: vi.fn(),
+  useBrowseCatalogMutation: vi.fn(),
+  useInstallCatalogEntryMutation: vi.fn(),
 }));
 
 vi.mock('@features/config/api/config.api', () => mocks);
@@ -69,8 +76,24 @@ describe('ConfigWizardPage', () => {
       sourcesMocks.useAddCardigannProviderMutation,
       sourcesMocks.useAddTorznabProviderMutation,
       sourcesMocks.useAddStremioProviderMutation,
+      sourcesMocks.usePreviewCatalogMutation,
+      sourcesMocks.useAddCatalogMutation,
+      sourcesMocks.useRefreshCatalogMutation,
+      sourcesMocks.useRemoveCatalogMutation,
+      sourcesMocks.useInstallCatalogEntryMutation,
     ])
       hook.mockReturnValue([vi.fn(), { isLoading: false }]);
+    sourcesMocks.useGetCatalogsQuery.mockReturnValue({
+      data: [],
+      isLoading: false,
+      error: undefined,
+    });
+    sourcesMocks.useBrowseCatalogMutation.mockReturnValue([
+      vi.fn().mockReturnValue({
+        unwrap: () => Promise.resolve({ entries: [], total: 0, counts: {} }),
+      }),
+      { isLoading: false },
+    ]);
   });
 
   it('keeps the saved state until the service is edited again', async () => {

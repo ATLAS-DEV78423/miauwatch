@@ -53,6 +53,23 @@ const stremioSchema = z.object({
   name: z.string().trim().max(100).optional(),
 });
 const repositorySchema = z.object({ url: z.string().url().max(2000) });
+const catalogInputSchema = z.object({
+  name: z.string().trim().max(100).optional(),
+  url: z.string().url().max(2000).optional(),
+  // A pasted catalog document (single reference or mixed array); validated by the service.
+  document: z.unknown().optional(),
+});
+const catalogBrowseSchema = z.object({
+  catalogId: z.string().max(300).optional(),
+  query: z.string().max(100).optional(),
+  type: z.enum(['cardigann', 'stremio', 'nuvio', 'miauwatch']).optional(),
+  offset: z.coerce.number().int().min(0).default(0),
+  limit: z.coerce.number().int().min(0).max(100).default(40),
+});
+const catalogInstallSchema = z.object({
+  referenceId: z.string().min(1).max(300),
+  upstreamId: z.string().min(1).max(500),
+});
 
 /** Maps the service's typed errors to HTTP; anything else goes on to the global handler. */
 const failure = (error: unknown) => {
@@ -132,5 +149,44 @@ export const createSourcesRoutes = (deps: RouteDeps) => {
     })
     .post('/repositories/:id/refresh', rateLimitGuard(3), admin, async c =>
       c.json(await sources.refreshRepository(c.req.param('id')))
-    );
+    )
+    .get('/catalogs', rateLimitGuard(10), admin, async c => c.json(await sources.catalogs()))
+    .post(
+      '/catalogs/preview',
+      rateLimitGuard(5),
+      admin,
+      zValidator('json', catalogInputSchema),
+      async c => c.json(await sources.previewCatalog(c.req.valid('json')))
+    )
+    .post('/catalogs', rateLimitGuard(3), admin, zValidator('json', catalogInputSchema), async c =>
+      c.json(await sources.addCatalog(c.req.valid('json')), 201)
+    )
+    .get(
+      '/catalogs/browse',
+      rateLimitGuard(30),
+      admin,
+      zValidator('query', catalogBrowseSchema),
+      async c => c.json(await sources.browseCatalog(c.req.valid('query')))
+    )
+    .post('/catalogs/:id/refresh', rateLimitGuard(3), admin, async c =>
+      c.json(await sources.refreshCatalog(c.req.param('id')))
+    )
+    .post(
+      '/catalogs/:id/install',
+      rateLimitGuard(3),
+      admin,
+      zValidator('json', catalogInstallSchema),
+      async c =>
+        c.json(
+          await sources.installCatalogEntry({
+            catalogId: c.req.param('id'),
+            ...c.req.valid('json'),
+          }),
+          201
+        )
+    )
+    .delete('/catalogs/:id', rateLimitGuard(5), admin, async c => {
+      await sources.removeCatalog(c.req.param('id'));
+      return c.body(null, 204);
+    });
 };

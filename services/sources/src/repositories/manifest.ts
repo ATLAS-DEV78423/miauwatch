@@ -41,4 +41,5 @@ const entry = z
   });
 
 export const manifestSchema = z.array(entry).max(500);
+export const manifestEntrySchema = entry;
 export type ManifestEntry = z.infer<typeof entry>;

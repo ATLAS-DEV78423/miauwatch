@@ -22,6 +22,7 @@ import { useState } from 'react';
 import SourcesAddProviders from '../SourcesAddProviders';
 import { errorMessage } from './errors';
 import { ADVANCED_NAV } from './navIds';
+import { SourceCatalogs } from './SourceCatalogs';
 import * as styles from './sources.css';
 
 import RefreshIcon from '~icons/mdi/refresh';
@@ -75,6 +76,9 @@ export function AdvancedSetup({ open, onOpenChange, onNotice, onError }: Advance
         onExpandedChange={onOpenChange}
       >
         <SourcesAddProviders onNotice={onNotice} />
+        <div className={styles.setupPart}>
+          <SourceCatalogs onNotice={onNotice} onError={onError} />
+        </div>
         <div className={styles.setupPart}>
           <Section
             title={t('sources.repositories')}

@@ -16,6 +16,10 @@ export interface ProviderRow {
   last_error: string | null;
   last_success_at: number | null;
   last_used_at: number | null;
+  /** Catalog provenance (null for providers installed directly or before catalogs existed). */
+  catalog_id?: string | null;
+  catalog_reference_id?: string | null;
+  catalog_upstream_id?: string | null;
 }
 export interface RepositoryRow {
   id: string;
@@ -154,6 +158,41 @@ export class Store {
   }
   deleteProvider(id: string): void {
     this.db.query('DELETE FROM providers WHERE id=?').run(id);
+  }
+  /** Records which catalog entry a provider was installed from. */
+  setCatalogProvenance(
+    id: string,
+    catalogId: string,
+    referenceId: string,
+    upstreamId: string
+  ): void {
+    this.db
+      .query(
+        'UPDATE providers SET catalog_id=?,catalog_reference_id=?,catalog_upstream_id=? WHERE id=?'
+      )
+      .run(catalogId, referenceId, upstreamId, id);
+  }
+  /** `catalog|reference|upstream` keys of installed catalog entries, with the installed version. */
+  catalogInstalled(): Map<string, string | null> {
+    const rows = this.db
+      .query<
+        {
+          catalog_id: string;
+          catalog_reference_id: string;
+          catalog_upstream_id: string;
+          version: string | null;
+        },
+        []
+      >(
+        'SELECT catalog_id,catalog_reference_id,catalog_upstream_id,version FROM providers WHERE catalog_id IS NOT NULL'
+      )
+      .all();
+    return new Map(
+      rows.map(r => [
+        `${r.catalog_id}|${r.catalog_reference_id}|${r.catalog_upstream_id}`,
+        r.version,
+      ])
+    );
   }
   setEnabled(id: string, enabled: boolean): void {
     this.db.query('UPDATE providers SET enabled=? WHERE id=?').run(enabled ? 1 : 0, id);

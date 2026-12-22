@@ -18,6 +18,13 @@ const api = vi.hoisted(() => {
     addStremio: vi.fn(),
     loadDefinitions: vi.fn(),
     syncDefinitions: vi.fn(),
+    catalogs: [] as unknown[],
+    previewCatalog: vi.fn(),
+    addCatalog: vi.fn(),
+    refreshCatalog: vi.fn(),
+    removeCatalog: vi.fn(),
+    browseCatalog: vi.fn(),
+    installCatalogEntry: vi.fn(),
     catalog: [] as unknown[],
     sync: {} as Record<string, unknown>,
     chartArgs: [] as unknown[],
@@ -68,6 +75,13 @@ vi.mock('@features/sources/api/sources.api', () => ({
   useAddCardigannProviderMutation: () => [api.addCardigann, { isLoading: false }],
   useAddTorznabProviderMutation: () => [api.addTorznab, { isLoading: false }],
   useAddStremioProviderMutation: () => [api.addStremio, { isLoading: false }],
+  useGetCatalogsQuery: () => ({ data: api.catalogs, error: undefined }),
+  usePreviewCatalogMutation: () => [api.previewCatalog, { isLoading: false }],
+  useAddCatalogMutation: () => [api.addCatalog, { isLoading: false }],
+  useRefreshCatalogMutation: () => [api.refreshCatalog, { isLoading: false }],
+  useRemoveCatalogMutation: () => [api.removeCatalog, { isLoading: false }],
+  useBrowseCatalogMutation: () => [api.browseCatalog, { isLoading: false }],
+  useInstallCatalogEntryMutation: () => [api.installCatalogEntry, { isLoading: false }],
 }));
 
 import SourcesAddProviders from './SourcesAddProviders';

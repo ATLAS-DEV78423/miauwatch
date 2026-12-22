@@ -1,7 +1,8 @@
 import type { ServiceConfigSchema } from '@miauwatch/contract';
 import { vpnConfigVariables } from '@miauwatch/vpn-guard';
 
-import { DEFAULT_SOURCES } from '../providers/cardigann/sources';
+// No default definition sources: a fresh server makes no discovery requests until the admin
+// adds a catalog or configures sources explicitly (DEFAULT_SOURCES stays for existing installs).
 
 export const createSourcesConfigSchema = (): ServiceConfigSchema => ({
   groups: [
@@ -19,7 +20,7 @@ export const createSourcesConfigSchema = (): ServiceConfigSchema => ({
           ['SOURCES_MOVIE_MIN_HEALTHY', '3', 'number'],
           ['SOURCES_DEFAULT_DAILY_BUDGET', '2000', 'number'],
           ['CARDIGANN_SYNC_INTERVAL_MINUTES', '60', 'number'],
-          ['CARDIGANN_DEFINITION_SOURCES', DEFAULT_SOURCES, 'text'],
+          ['CARDIGANN_DEFINITION_SOURCES', '', 'text'],
           // Stremio addons on the LAN (`host` or `host:port`): every other addon must be public.
           ['SOURCES_TRUSTED_HOSTS', '', 'text'],
         ].map(([key, defaultValue, type]) => ({

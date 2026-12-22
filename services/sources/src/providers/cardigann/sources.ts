@@ -28,6 +28,18 @@ export const DEFAULT_SOURCES =
   'https://github.com/Prowlarr/Indexers/tree/master/definitions/v11 ' +
   'https://github.com/maury91/miauflix-indexers/tree/main/definitions';
 
+/**
+ * The implicit sources existing installs already reference. They are no longer configured by
+ * default (no discovery sync on a fresh server), but a stored provider naming one still resolves
+ * here so its definition can be fetched when it is prepared.
+ */
+export const KNOWN_SOURCE_URLS: Record<string, string> = {
+  [LEGACY_SOURCE_KEY]:
+    'https://github.com/Jackett/Jackett/tree/master/src/Jackett.Common/Definitions',
+  [PROWLARR_SOURCE_KEY]: 'https://github.com/Prowlarr/Indexers/tree/master/definitions/v11',
+  [MIAUWATCH_SOURCE_KEY]: 'https://github.com/maury91/miauflix-indexers/tree/main/definitions',
+};
+
 const NAME = /^[A-Za-z0-9_.-]+$/;
 
 function github(owner: string, repo: string, ref: string, path: string): DefinitionSource | null {
