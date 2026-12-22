@@ -43,6 +43,7 @@ describe('SourceCatalogs', () => {
             version: null,
             manifestUrl: 'https://addon.example/manifest.json',
             configureUrl: null,
+            destination: 'https://addon.example/manifest.json',
             instanceCount: 0,
             supportedTypes: [],
             attribution: { name: 'Example Directory', url: 'https://directory.example' },
@@ -79,6 +80,7 @@ describe('SourceCatalogs', () => {
     api.browseCatalog.mockReturnValue(unwrap({ entries: [], total: 0, counts: {} }));
     api.previewCatalog.mockReturnValue(
       unwrap({
+        hash: 'abc123',
         name: 'catalog.example',
         origins: ['https://catalog.example'],
         references: [{ type: 'stremio', url: null, staticCount: 1, attribution: null }],
@@ -99,8 +101,48 @@ describe('SourceCatalogs', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Add catalog' }));
     await waitFor(() =>
-      expect(api.addCatalog).toHaveBeenCalledWith({ url: 'https://catalog.example/list.json' })
+      expect(api.addCatalog).toHaveBeenCalledWith({
+        url: 'https://catalog.example/list.json',
+        expectedHash: 'abc123',
+      })
     );
     expect(onNotice).toHaveBeenCalledWith('Catalog added.');
+  });
+});
+
+describe('SourceCatalogs pagination', () => {
+  it('loads the next page on Show more', async () => {
+    const entry = (id: string) => ({
+      catalogId: 'cat:1',
+      referenceId: 'r0',
+      upstreamId: id,
+      type: 'stremio',
+      name: id,
+      kind: null,
+      version: null,
+      manifestUrl: 'https://addon.example/manifest.json',
+      configureUrl: null,
+      destination: 'https://addon.example/manifest.json',
+      instanceCount: 0,
+      supportedTypes: [],
+      attribution: null,
+      installed: false,
+      updateAvailable: false,
+      available: true,
+      unavailableReason: null,
+      snapshotAt: '2026-12-22T00:00:00.000Z',
+    });
+    api.browseCatalog.mockImplementation((args: { offset: number }) =>
+      unwrap({
+        entries: [entry(args.offset === 0 ? 'first' : 'second')],
+        total: 2,
+        counts: { stremio: 2 },
+      })
+    );
+    render(<SourceCatalogs onNotice={vi.fn()} onError={vi.fn()} />);
+    expect(await screen.findByText('first')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Show more' }));
+    expect(await screen.findByText('second')).toBeInTheDocument();
+    expect(screen.getByText('first')).toBeInTheDocument();
   });
 });

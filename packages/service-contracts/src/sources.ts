@@ -320,9 +320,13 @@ export interface AddCatalogRequest {
   url?: string;
   /** Pasted catalog document: a single reference or a mixed array (exactly one of url/document). */
   document?: unknown;
+  /** Hash from `previewCatalog`: adding is refused when the document changed since the preview. */
+  expectedHash?: string;
 }
 
 export interface CatalogPreview {
+  /** Hash of the exact document previewed; pass it back as `expectedHash` when adding. */
+  hash: string;
   name: string;
   /** Hosts the catalog would contact (document + API endpoints), for approval display. */
   origins: string[];
@@ -356,6 +360,8 @@ export interface CatalogEntryView {
   version: string | null;
   manifestUrl: string | null;
   configureUrl: string | null;
+  /** Where installing would send this source (endpoint or definition source), for approval. */
+  destination: string | null;
   instanceCount: number;
   supportedTypes: string[];
   attribution: CatalogAttribution | null;

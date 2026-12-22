@@ -78,6 +78,7 @@ export const sources: Translation<typeof english> = {
   'sources.installFailed': 'Nepavyko pridėti „{name}“.',
   'sources.installedEntry': 'Pridėta „{name}“.',
   'sources.noEntries': 'Šaltinių nerasta.',
+  'sources.showMore': 'Rodyti daugiau',
   'sources.type.all': 'Visi tipai',
   'sources.type.cardigann': 'Indeksai',
   'sources.type.stremio': '„Stremio“ priedai',

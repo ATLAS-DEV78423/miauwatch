@@ -19,6 +19,10 @@ const DOWNLOAD_RETRY_MS = 60_000;
 /** Listings of hundreds of definitions are larger than any single definition. */
 const MAX_INDEX_BYTES = 4 * 1024 * 1024;
 
+/** Fetch guards for untrusted (catalog-supplied) sources; configured sources keep local access. */
+export interface DefinitionFetchOptions {
+  blockInternal?: boolean;
+}
 export interface DefinitionRow {
   source: string;
   id: string;
@@ -58,7 +62,13 @@ export class DefinitionStore {
     // A provider installed before sources were opt-in names its source by key; resolving that
     // key fetches only its own definition, never a discovery listing.
     const url = KNOWN_SOURCE_URLS[key];
-    return url ? (parseSource(url) ?? undefined) : undefined;
+    if (url) return parseSource(url) ?? undefined;
+    // Any other `owner/repo@ref:path` key names its GitHub folder the same way.
+    const match = /^([\w.-]+)\/([\w.-]+)@([\w./-]+):(.+)$/.exec(key);
+    return match
+      ? (parseSource(`https://github.com/${match[1]}/${match[2]}/tree/${match[3]}/${match[4]}`) ??
+          undefined)
+      : undefined;
   }
   /** Source-less rows retain their legacy cache; uncached entries use the default source. */
   sourceKey(id: string, source?: string): string {
@@ -107,18 +117,28 @@ export class DefinitionStore {
     return definition;
   }
 
-  private async fetchText(url: string, signal: AbortSignal, maxBytes = MAX_BYTES): Promise<string> {
+  private async fetchText(
+    url: string,
+    signal: AbortSignal,
+    maxBytes = MAX_BYTES,
+    opts?: DefinitionFetchOptions
+  ): Promise<string> {
     const response = await this.http.request(url, {
       signal,
       maxBytes,
       timeoutMs: 15_000,
+      blockInternal: opts?.blockInternal ?? false,
     });
     if (!response.ok) throw new Error(`Definition source returned HTTP ${response.status}`);
     return response.text();
   }
 
   /** Definition ids offered by a source (git, else the GitHub trees API or `<base>/index.json`). */
-  async list(source: DefinitionSource, signal: AbortSignal): Promise<DefinitionListing> {
+  async list(
+    source: DefinitionSource,
+    signal: AbortSignal,
+    opts?: DefinitionFetchOptions
+  ): Promise<DefinitionListing> {
     const tidy = (entries: IndexEntry[]) =>
       entries.filter(entry => ID.test(entry.id)).sort((a, b) => a.id.localeCompare(b.id));
     this.gitSpecs.delete(source.key);
@@ -138,7 +158,8 @@ export class DefinitionStore {
       const text = await this.fetchText(
         `https://api.github.com/repos/${source.owner}/${source.repo}/git/trees/${source.ref}:${source.path}`,
         signal,
-        MAX_INDEX_BYTES
+        MAX_INDEX_BYTES,
+        opts
       );
       const listing = JSON.parse(text) as {
         sha?: string;
@@ -154,7 +175,7 @@ export class DefinitionStore {
       };
     }
     const listing = JSON.parse(
-      await this.fetchText(`${source.rawBase}/index.json`, signal, MAX_INDEX_BYTES)
+      await this.fetchText(`${source.rawBase}/index.json`, signal, MAX_INDEX_BYTES, opts)
     ) as (string | { id: string; sha?: string })[];
     return {
       sha: null,
@@ -173,12 +194,14 @@ export class DefinitionStore {
     source: DefinitionSource,
     id: string,
     signal: AbortSignal,
-    sha: string | null = null
+    sha: string | null = null,
+    opts?: DefinitionFetchOptions
   ): Promise<string> {
     if (!ID.test(id)) throw new Error('Invalid definition id');
     const spec = this.gitSpecs.get(source.key);
     const local = spec ? (this.gitFor(source)?.git.read(spec, id) ?? null) : null;
-    const yaml = local ?? (await this.fetchText(`${source.rawBase}/${id}.yml`, signal));
+    const yaml =
+      local ?? (await this.fetchText(`${source.rawBase}/${id}.yml`, signal, MAX_BYTES, opts));
     this.store.db
       .query(
         'INSERT INTO cardigann_definitions (source,id,yaml,sha,fetched_at) VALUES (?,?,?,?,?) ON CONFLICT(source,id) DO UPDATE SET yaml=excluded.yaml,sha=excluded.sha,fetched_at=excluded.fetched_at'
@@ -213,7 +236,8 @@ export class DefinitionStore {
   async ensure(
     source: string,
     id: string,
-    signal: AbortSignal
+    signal: AbortSignal,
+    opts?: DefinitionFetchOptions
   ): Promise<CardigannDefinition | Error> {
     signal.throwIfAborted();
     if (!this.row(source, id)) {
@@ -223,7 +247,7 @@ export class DefinitionStore {
       const failed = this.failures.get(key);
       if (failed && failed.until > this.now()) return failed.error;
       try {
-        await this.download(spec, id, signal);
+        await this.download(spec, id, signal, null, opts);
       } catch (error) {
         const failure = error instanceof Error ? error : new Error('Could not fetch definition');
         // A timed-out source should back off too; caller cancellation must not poison retries.

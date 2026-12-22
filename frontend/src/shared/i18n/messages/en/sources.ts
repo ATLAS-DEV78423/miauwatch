@@ -71,6 +71,7 @@ export const sources = {
   'sources.installFailed': 'Could not add {name}.',
   'sources.installedEntry': 'Added {name}.',
   'sources.noEntries': 'No sources match.',
+  'sources.showMore': 'Show more',
   'sources.type.all': 'All types',
   'sources.type.cardigann': 'Indexers',
   'sources.type.stremio': 'Stremio addons',

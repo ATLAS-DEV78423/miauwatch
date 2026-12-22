@@ -356,3 +356,17 @@ it('resolves url references serving either a native document or an API definitio
   );
   expect(viaNative).toEqual([{ catalogType: 'cardigann', id: 'example', yaml: 'site: example\n' }]);
 });
+
+it('requires an explicit source for new miauwatch cardigann references', () => {
+  const entry = {
+    id: 'idx',
+    name: 'Idx',
+    version: '1',
+    kind: 'cardigann',
+    cardigann: 'sample',
+  };
+  expect(() => decodeStatic('miauwatch', [entry])).toThrow('source is required');
+  expect(
+    decodeStatic('miauwatch', [{ ...entry, source: 'Prowlarr/Indexers@master:definitions/v11' }])
+  ).toHaveLength(1);
+});

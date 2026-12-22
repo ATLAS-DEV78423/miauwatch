@@ -43,9 +43,18 @@ function setup(handler: (url: string) => unknown) {
     },
   } as unknown as HttpClient;
   const storedYaml = new Map<string, string>();
+  const listOpts: unknown[] = [];
   const definitions = {
-    list: async () => ({ sha: 'tree1', entries: [{ id: 'folder-indexer', sha: null }] }),
+    list: async (_source: unknown, _signal: unknown, opts?: unknown) => {
+      listOpts.push(opts);
+      return { sha: 'tree1', entries: [{ id: 'folder-indexer', sha: 'blob1' }] };
+    },
     put: (_source: string, id: string, yaml: string) => storedYaml.set(id, yaml),
+    row: (_source: string, id: string) =>
+      storedYaml.has(id)
+        ? { source: _source, id, yaml: storedYaml.get(id), sha: null, fetched_at: 0 }
+        : undefined,
+    download: async () => 'site: downloaded\n',
     ensure: async (_source: string, id: string) => (storedYaml.has(id) ? {} : new Error('missing')),
     source: () => undefined,
   };
@@ -61,7 +70,14 @@ function setup(handler: (url: string) => unknown) {
     viewProvider: row => ({ id: row.id, kind: row.kind, enabled: !!row.enabled }) as never,
     onChange: () => undefined,
   });
-  return { store, catalogs, stremioInstalls, storedYaml, signal: new AbortController().signal };
+  return {
+    store,
+    catalogs,
+    stremioInstalls,
+    storedYaml,
+    listOpts,
+    signal: new AbortController().signal,
+  };
 }
 
 const MIXED = [
@@ -180,4 +196,116 @@ it('migrates existing repositories to catalogs idempotently without touching pro
   expect(all[0].sourceUrl).toBe('https://repo.example/providers.json');
   expect(all[0].entryCounts).toEqual({ miauwatch: 1 });
   expect(store.providers()).toHaveLength(0);
+});
+
+it('browses with a catalog selector and a type filter', async () => {
+  const { catalogs, signal } = setup(() => ({}));
+  const view = await catalogs.add({ document: MIXED }, signal);
+  const byType = await catalogs.browse({
+    catalogId: view.id,
+    type: 'stremio',
+    offset: 0,
+    limit: 10,
+  });
+  expect(byType.entries.map(e => e.upstreamId)).toEqual(['example-addon']);
+  expect(byType.total).toBe(1);
+  expect(byType.counts).toEqual({ miauwatch: 1, stremio: 1, nuvio: 1, cardigann: 1 });
+});
+
+it('binds adding to the previewed document hash', async () => {
+  const { catalogs, signal } = setup(() => ({}));
+  const preview = await catalogs.preview({ document: MIXED }, signal);
+  await expect(catalogs.add({ document: MIXED, expectedHash: 'deadbeef' }, signal)).rejects.toThrow(
+    'changed since it was previewed'
+  );
+  const view = await catalogs.add({ document: MIXED, expectedHash: preview.hash }, signal);
+  expect(view.totalEntries).toBe(4);
+});
+
+it('re-fetches the top-level catalog document on refresh and stages reference changes', async () => {
+  let doc: unknown = { type: 'miauwatch', url: 'https://manifests.example/providers.json' };
+  const { catalogs, signal } = setup(url => {
+    if (url === 'https://catalog.example/list.json') return doc;
+    if (url === 'https://manifests.example/providers.json') return [MIAUWATCH_ENTRY];
+    return {};
+  });
+  const view = await catalogs.add({ url: 'https://catalog.example/list.json' }, signal);
+  expect(view.totalEntries).toBe(1);
+  doc = [
+    { type: 'miauwatch', url: 'https://manifests.example/providers.json' },
+    { type: 'cardigann', definition: [{ id: 'inline-indexer', yaml: 'site: example\n' }] },
+  ];
+  const refreshed = await catalogs.refresh(view.id, signal);
+  expect(refreshed.references).toHaveLength(2);
+  expect(refreshed.totalEntries).toBe(2);
+});
+
+it('lists cardigann folders with internal destinations blocked', async () => {
+  const { catalogs, listOpts, signal } = setup(() => ({}));
+  await catalogs.add(
+    { document: [{ type: 'cardigann', url: 'http://127.0.0.1:8799/definitions' }] },
+    signal
+  );
+  expect(listOpts).toEqual([{ blockInternal: true }]);
+});
+
+it('shows updates for an installed entry and applies one whose destination is unchanged', async () => {
+  let version = '1';
+  const { store, catalogs, signal } = setup(url =>
+    url === 'https://manifests.example/providers.json' ? [{ ...MIAUWATCH_ENTRY, version }] : {}
+  );
+  const view = await catalogs.add(
+    { document: { type: 'miauwatch', url: 'https://manifests.example/providers.json' } },
+    signal
+  );
+  const ref = view.references[0];
+  await catalogs.install(view.id, ref.id, 'example-http', signal);
+  version = '2';
+  await catalogs.refresh(view.id, signal);
+  const browsed = await catalogs.browse({ offset: 0, limit: 10 });
+  expect(browsed.entries[0].updateAvailable).toBe(true);
+  expect(browsed.entries[0].installed).toBe(true);
+  await catalogs.install(view.id, ref.id, 'example-http', signal);
+  expect(store.provider('example-http')?.version).toBe('2');
+  expect(store.providers()).toHaveLength(1);
+});
+
+it('requires retained cardigann definitions for miauwatch installs', async () => {
+  const { store, catalogs, storedYaml, signal } = setup(() => ({}));
+  const entry = {
+    ...MIAUWATCH_ENTRY,
+    id: 'example-cardigann',
+    kind: 'cardigann',
+    baseUrl: undefined,
+    cardigann: 'sample',
+    source: 'Prowlarr/Indexers@master:definitions/v11',
+  };
+  const view = await catalogs.add(
+    { document: [{ type: 'miauwatch', definition: [entry] }] },
+    signal
+  );
+  await expect(
+    catalogs.install(view.id, view.references[0].id, 'example-cardigann', signal)
+  ).rejects.toThrow('missing');
+  expect(store.provider('example-cardigann')).toBeUndefined();
+  storedYaml.set('sample', 'site: example\n');
+  await catalogs.install(view.id, view.references[0].id, 'example-cardigann', signal);
+  expect(store.provider('example-cardigann')).toBeDefined();
+});
+
+it('migration skips a colliding manual catalog, continues with the rest, and a removal sticks', async () => {
+  const { store, catalogs, signal } = setup(url => (url.includes('repo') ? [MIAUWATCH_ENTRY] : {}));
+  store.insertRepository('repo:one', 'https://one.example/providers.json', 'one');
+  store.insertRepository('repo:two', 'https://two.example/providers.json', 'two');
+  await catalogs.add(
+    { document: { type: 'miauwatch', url: 'https://one.example/providers.json' } },
+    signal
+  );
+  expect(await catalogs.migrateRepositories(signal)).toBe(1);
+  const migrated = catalogs.list().find(c => c.sourceUrl === 'https://two.example/providers.json')!;
+  catalogs.remove(migrated.id);
+  expect(await catalogs.migrateRepositories(signal)).toBe(0);
+  expect(catalogs.list().some(c => c.sourceUrl === 'https://two.example/providers.json')).toBe(
+    false
+  );
 });

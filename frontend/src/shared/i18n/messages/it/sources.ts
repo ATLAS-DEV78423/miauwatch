@@ -71,6 +71,7 @@ export const sources: Translation<typeof english> = {
   'sources.installFailed': 'Impossibile aggiungere {name}.',
   'sources.installedEntry': 'Aggiunto {name}.',
   'sources.noEntries': 'Nessuna origine corrisponde.',
+  'sources.showMore': 'Mostra altro',
   'sources.type.all': 'Tutti i tipi',
   'sources.type.cardigann': 'Indicizzatori',
   'sources.type.stremio': 'Componenti aggiuntivi Stremio',

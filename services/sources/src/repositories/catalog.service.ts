@@ -290,10 +290,15 @@ export class CatalogService {
     return 'Catalog';
   }
 
+  private documentHash(document: unknown): string {
+    return createHash('sha256').update(JSON.stringify(document)).digest('hex');
+  }
+
   async preview(input: AddCatalogRequest, signal: AbortSignal): Promise<CatalogPreview> {
     const { document, sourceUrl } = await this.resolveDocument(input, signal);
     const references = this.parseReferences(document);
     return {
+      hash: this.documentHash(document),
       name: this.nameOf(input, sourceUrl, references),
       origins: this.originsOf(sourceUrl, references),
       references: references.map(reference => ({
@@ -353,6 +358,11 @@ export class CatalogService {
 
   async add(input: AddCatalogRequest, signal: AbortSignal): Promise<CatalogView> {
     const { document, sourceUrl } = await this.resolveDocument(input, signal);
+    if (input.expectedHash && input.expectedHash !== this.documentHash(document))
+      throw new AdminError(
+        'bad_request',
+        'This catalog changed since it was previewed. Preview it again before adding.'
+      );
     const references = this.parseReferences(document);
     return this.createCatalog(
       this.nameOf(input, sourceUrl, references),
@@ -401,7 +411,9 @@ export class CatalogService {
           this.store.db
             .query('UPDATE catalog_references SET last_error=? WHERE catalog_id=? AND id=?')
             .run(
-              (error instanceof Error ? error.message : 'Refresh failed').slice(0, 300),
+              (error instanceof Error ? error.message : 'Refresh failed')
+                .replace(/\?[^\s"']*/g, '')
+                .slice(0, 300),
               reference.catalog_id,
               reference.id
             );
@@ -428,7 +440,7 @@ export class CatalogService {
         source &&
         (source.kind === 'github' || !/\.(json|yml|yaml)$/i.test(new URL(reference.url).pathname));
       if (source && folderish) {
-        const listing = await this.deps.definitions.list(source, signal);
+        const listing = await this.deps.definitions.list(source, signal, { blockInternal: true });
         return listing.entries.map(entry => ({
           upstreamId: entry.id,
           name: entry.id,
@@ -437,6 +449,7 @@ export class CatalogService {
             source: source.key,
             slug: source.slug,
             folderUrl: reference.url,
+            sha: entry.sha,
           },
         }));
       }
@@ -454,35 +467,132 @@ export class CatalogService {
   }
 
   async refresh(id: string, signal: AbortSignal): Promise<CatalogView> {
-    if (!this.catalogRow(id)) throw new AdminError('not_found', `Unknown catalog ${id}`);
+    const catalog = this.catalogRow(id);
+    if (!catalog) throw new AdminError('not_found', `Unknown catalog ${id}`);
+    if (catalog.source_url) await this.reconcileDocument(catalog, signal);
     for (const reference of this.referenceRows(id))
       await this.refreshReference(reference, signal).catch(() => undefined);
     this.deps.onChange();
     return this.view(this.catalogRow(id)!);
   }
 
-  /** Refresh every remote reference not fetched for a day; a failed one keeps its snapshot. */
+  /**
+   * Re-reads the catalog document at its URL and stages reference changes: a reference matched
+   * by type + URL (or canonical inline content) keeps its id and snapshot; unmatched references
+   * are dropped with their entries, new ones start fresh. A fetch/parse failure changes nothing.
+   */
+  private async reconcileDocument(catalog: CatalogRow, signal: AbortSignal): Promise<void> {
+    let document: unknown;
+    try {
+      document = await this.fetchJson(signal)(catalog.source_url!);
+    } catch (error) {
+      throw new AdminError(
+        'bad_request',
+        error instanceof Error ? error.message : 'Could not fetch the catalog document'
+      );
+    }
+    const references = this.parseReferences(document);
+    const keyOf = (type: string, url: string | null, definition: string | null) =>
+      `${type}|${url ?? definition ?? ''}`;
+    const existing = this.referenceRows(catalog.id);
+    const byKey = new Map(existing.map(row => [keyOf(row.type, row.url, row.definition), row]));
+    const usedIds = new Set(existing.map(row => row.id));
+    const matched = new Set<string>();
+    let freshOrdinal = existing.reduce((max, row) => Math.max(max, row.ordinal), -1) + 1;
+    this.store.db.transaction(() => {
+      references.forEach((reference, ordinal) => {
+        const key = keyOf(
+          reference.type,
+          reference.url ?? null,
+          reference.definition === undefined ? null : JSON.stringify(reference.definition)
+        );
+        const row = byKey.get(key);
+        if (row && !matched.has(row.id)) {
+          matched.add(row.id);
+          this.store.db
+            .query(
+              'UPDATE catalog_references SET ordinal=?,type=?,url=?,definition=?,attribution=? WHERE catalog_id=? AND id=?'
+            )
+            .run(
+              ordinal,
+              reference.type,
+              reference.url ?? null,
+              reference.definition === undefined ? null : JSON.stringify(reference.definition),
+              JSON.stringify(attributionOf(reference.definition)),
+              catalog.id,
+              row.id
+            );
+        } else {
+          let freshId = `r${freshOrdinal++}`;
+          while (usedIds.has(freshId)) freshId = `r${freshOrdinal++}`;
+          usedIds.add(freshId);
+          this.store.db
+            .query(
+              'INSERT INTO catalog_references (id,catalog_id,ordinal,type,url,definition,attribution) VALUES (?,?,?,?,?,?,?)'
+            )
+            .run(
+              freshId,
+              catalog.id,
+              ordinal,
+              reference.type,
+              reference.url ?? null,
+              reference.definition === undefined ? null : JSON.stringify(reference.definition),
+              JSON.stringify(attributionOf(reference.definition))
+            );
+        }
+      });
+      for (const row of existing) {
+        if (matched.has(row.id)) continue;
+        this.store.db
+          .query('DELETE FROM catalog_entries WHERE catalog_id=? AND reference_id=?')
+          .run(catalog.id, row.id);
+        this.store.db
+          .query('DELETE FROM catalog_references WHERE catalog_id=? AND id=?')
+          .run(catalog.id, row.id);
+      }
+      this.store.db
+        .query('UPDATE catalogs SET document=? WHERE id=?')
+        .run(JSON.stringify(document), catalog.id);
+    })();
+  }
+
+  /** Refresh every stale remote reference not fetched for a day; failures keep snapshots. */
   async refreshStale(signal: AbortSignal): Promise<void> {
-    const rows = this.store.db
-      .query<ReferenceRow, []>('SELECT * FROM catalog_references ORDER BY catalog_id,ordinal')
+    const catalogs = this.store.db
+      .query<CatalogRow, []>('SELECT * FROM catalogs ORDER BY id')
       .all();
-    for (const reference of rows) {
-      const remote =
-        reference.url !== null ||
-        (reference.definition !== null && isApiDefinition(JSON.parse(reference.definition)));
-      if (!remote) continue;
-      if ((reference.last_fetched_at ?? 0) + REFRESH_AFTER_MS <= this.now())
-        await this.refreshReference(reference, signal).catch(() => undefined);
+    for (const catalog of catalogs) {
+      const references = this.referenceRows(catalog.id);
+      const stale = (row: ReferenceRow) =>
+        (row.last_fetched_at ?? 0) + REFRESH_AFTER_MS <= this.now();
+      if (catalog.source_url) {
+        if (references.length === 0 || references.some(stale))
+          await this.refresh(catalog.id, signal).catch(() => undefined);
+        continue;
+      }
+      for (const reference of references) {
+        const remote =
+          reference.url !== null ||
+          (reference.definition !== null && isApiDefinition(JSON.parse(reference.definition)));
+        if (remote && stale(reference))
+          await this.refreshReference(reference, signal).catch(() => undefined);
+      }
     }
   }
 
   remove(id: string): void {
-    if (!this.catalogRow(id)) throw new AdminError('not_found', `Unknown catalog ${id}`);
+    const catalog = this.catalogRow(id);
+    if (!catalog) throw new AdminError('not_found', `Unknown catalog ${id}`);
     // Discovery only: installed providers and their definitions stay.
     this.store.db.transaction(() => {
       this.store.db.query('DELETE FROM catalog_entries WHERE catalog_id=?').run(id);
       this.store.db.query('DELETE FROM catalog_references WHERE catalog_id=?').run(id);
       this.store.db.query('DELETE FROM catalogs WHERE id=?').run(id);
+      // A catalog migrated from a repository must not resurrect on the next startup.
+      if (catalog.source_url)
+        this.store.db
+          .query('INSERT OR IGNORE INTO catalog_migration_dismissals (source_url) VALUES (?)')
+          .run(catalog.source_url);
     })();
     this.deps.onChange();
   }
@@ -494,16 +604,29 @@ export class CatalogService {
       if (repository.built_in || repository.id === LOCAL_REPOSITORY) continue;
       if (this.store.db.query('SELECT id FROM catalogs WHERE source_url=?').get(repository.url))
         continue;
-      const document = { type: 'miauwatch', url: repository.url };
-      const references = this.parseReferences(document);
-      await this.createCatalog(
-        repository.name ?? repository.url,
-        repository.url,
-        document,
-        references,
-        signal
-      );
-      created++;
+      if (
+        this.store.db
+          .query('SELECT source_url FROM catalog_migration_dismissals WHERE source_url=?')
+          .get(repository.url)
+      )
+        continue;
+      try {
+        const document = { type: 'miauwatch', url: repository.url };
+        const id = `cat:${this.documentHash(document).slice(0, 12)}`;
+        if (this.catalogRow(id)) continue; // the same catalog was added manually
+        const references = this.parseReferences(document);
+        await this.createCatalog(
+          repository.name ?? repository.url,
+          repository.url,
+          document,
+          references,
+          signal
+        );
+        created++;
+      } catch {
+        // One bad repository must not block the rest; it is retried next startup.
+        signal.throwIfAborted();
+      }
     }
     return created;
   }
@@ -524,19 +647,19 @@ export class CatalogService {
     const clauses: string[] = [];
     const params: (string | number)[] = [];
     if (typeof query?.catalogId === 'string' && query.catalogId) {
-      clauses.push('catalog_id=?');
+      clauses.push('e.catalog_id=?');
       params.push(query.catalogId);
     }
     const search = typeof query?.query === 'string' ? query.query.trim().slice(0, 100) : '';
     if (search) {
-      clauses.push('(instr(lower(name),lower(?))>0 OR instr(lower(upstream_id),lower(?))>0)');
+      clauses.push('(instr(lower(e.name),lower(?))>0 OR instr(lower(e.upstream_id),lower(?))>0)');
       params.push(search, search);
     }
     const where = clauses.length ? ` WHERE ${clauses.join(' AND ')}` : '';
     const counts = Object.fromEntries(
       this.store.db
         .query<{ type: CatalogType; n: number }, (string | number)[]>(
-          `SELECT type, COUNT(*) AS n FROM catalog_entries${where} GROUP BY type`
+          `SELECT e.type, COUNT(*) AS n FROM catalog_entries e${where} GROUP BY e.type`
         )
         .all(...params)
         .map(row => [row.type, row.n])
@@ -545,7 +668,7 @@ export class CatalogService {
     const filterClauses = [...clauses];
     const filterParams = [...params];
     if (query?.type) {
-      filterClauses.push('type=?');
+      filterClauses.push('e.type=?');
       filterParams.push(query.type);
     }
     const filterWhere = filterClauses.length ? ` WHERE ${filterClauses.join(' AND ')}` : '';
@@ -554,7 +677,7 @@ export class CatalogService {
         .query<
           { n: number },
           (string | number)[]
-        >(`SELECT COUNT(*) AS n FROM catalog_entries${filterWhere}`)
+        >(`SELECT COUNT(*) AS n FROM catalog_entries e${filterWhere}`)
         .get(...filterParams)?.n ?? 0;
     const rows =
       limit === 0
@@ -566,8 +689,9 @@ export class CatalogService {
             >(`SELECT e.*, r.attribution FROM catalog_entries e JOIN catalog_references r ON r.catalog_id=e.catalog_id AND r.id=e.reference_id${filterWhere} ORDER BY lower(e.name), e.upstream_id LIMIT ? OFFSET ?`)
             .all(...filterParams, limit, offset);
     const installed = this.store.catalogInstalled();
+    const providerVersions = new Map(this.store.providers().map(row => [row.id, row.version]));
     return {
-      entries: rows.map(row => this.entryView(row, installed)),
+      entries: rows.map(row => this.entryView(row, installed, providerVersions)),
       total,
       counts,
     };
@@ -575,31 +699,57 @@ export class CatalogService {
 
   private entryView(
     row: EntryRow & { attribution: string | null },
-    installed: Map<string, string | null>
+    installed: Map<string, string | null>,
+    providerVersions: Map<string, string | null>
   ): CatalogEntryView {
     const payload = JSON.parse(row.payload) as Record<string, unknown>;
-    const installedVersion = installed.get(
+    const provenanceVersion = installed.get(
       `${row.catalog_id}|${row.reference_id}|${row.upstream_id}`
     );
-    const isInstalled = installed.has(`${row.catalog_id}|${row.reference_id}|${row.upstream_id}`);
+    // Providers installed before provenance existed show as installed by their well-known id.
+    const candidateId =
+      row.type === 'miauwatch'
+        ? row.upstream_id
+        : row.type === 'cardigann'
+          ? `${typeof payload.slug === 'string' && payload.slug ? payload.slug : 'catalog'}-${row.upstream_id}`
+          : null;
+    const fallbackVersion = candidateId ? providerVersions.get(candidateId) : undefined;
+    const isInstalled =
+      installed.has(`${row.catalog_id}|${row.reference_id}|${row.upstream_id}`) ||
+      fallbackVersion !== undefined;
+    const installedVersion = provenanceVersion ?? fallbackVersion ?? null;
     let version: string | null = null;
     let kind: string | null = null;
     let manifestUrl: string | null = null;
     let configureUrl: string | null = null;
     let instanceCount = 0;
     let supportedTypes: string[] = [];
+    let destination: string | null = null;
     if (row.type === 'miauwatch') {
-      const entry = payload.entry as { kind?: string; version?: string; baseUrl?: string };
+      const entry = payload.entry as {
+        kind?: string;
+        version?: string;
+        baseUrl?: string;
+        source?: string;
+        cardigann?: string;
+      };
       kind = entry.kind ?? null;
       version = entry.version ?? null;
       manifestUrl = entry.kind === 'stremio' ? (entry.baseUrl ?? null) : null;
+      destination = entry.baseUrl ?? entry.source ?? null;
+    } else if (row.type === 'cardigann') {
+      destination =
+        (typeof payload.source === 'string' ? payload.source : null) ??
+        (typeof payload.folderUrl === 'string' ? payload.folderUrl : null);
     } else if (row.type === 'stremio') {
+      destination = typeof payload.manifestUrl === 'string' ? payload.manifestUrl : null;
       manifestUrl = typeof payload.manifestUrl === 'string' ? payload.manifestUrl : null;
       configureUrl = typeof payload.configureUrl === 'string' ? payload.configureUrl : null;
       instanceCount = Array.isArray(payload.instances) ? payload.instances.length : 0;
       const manifest = payload.manifest as { version?: unknown } | undefined;
       version = typeof manifest?.version === 'string' ? manifest.version : null;
     } else if (row.type === 'nuvio') {
+      destination = typeof payload.filename === 'string' ? payload.filename : null;
       version = typeof payload.version === 'string' ? payload.version : null;
       supportedTypes = Array.isArray(payload.supportedTypes)
         ? (payload.supportedTypes as string[])
@@ -616,6 +766,7 @@ export class CatalogService {
       version,
       manifestUrl,
       configureUrl,
+      destination,
       instanceCount,
       supportedTypes,
       attribution: row.attribution ? (JSON.parse(row.attribution) as CatalogAttribution) : null,
@@ -633,6 +784,49 @@ export class CatalogService {
     return Math.min(999, Math.max(0, ...this.store.providers().map(p => p.priority)) + 10);
   }
 
+  /** Canonical JSON (sorted keys) so a live re-read compares equal to the reviewed snapshot. */
+  private canonical(value: unknown): string {
+    if (Array.isArray(value)) return `[${value.map(item => this.canonical(item)).join(',')}]`;
+    if (value !== null && typeof value === 'object')
+      return `{${Object.entries(value as Record<string, unknown>)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, item]) => `${JSON.stringify(key)}:${this.canonical(item)}`)
+        .join(',')}}`;
+    return JSON.stringify(value) ?? 'null';
+  }
+
+  /** Re-reads a URL-backed reference live; the entry must match the reviewed snapshot exactly. */
+  private async recheckFresh(
+    reference: ReferenceRow | undefined,
+    row: EntryRow,
+    signal: AbortSignal
+  ): Promise<void> {
+    if (!reference?.url) return; // inline snapshots are the source of truth
+    const fresh = (await this.resolveEntries(reference, signal)).find(
+      entry => entry.upstreamId === row.upstream_id
+    );
+    if (!fresh || this.canonical(fresh.payload) !== this.canonical(JSON.parse(row.payload)))
+      throw new AdminError(
+        'bad_request',
+        'This entry changed since the catalog was reviewed. Refresh the catalog and choose again.'
+      );
+  }
+
+  private byProvenance(
+    catalogId: string,
+    referenceId: string,
+    upstreamId: string
+  ): ProviderRow | undefined {
+    return this.store
+      .providers()
+      .find(
+        provider =>
+          provider.catalog_id === catalogId &&
+          provider.catalog_reference_id === referenceId &&
+          provider.catalog_upstream_id === upstreamId
+      );
+  }
+
   async install(
     catalogId: string,
     referenceId: string,
@@ -647,17 +841,27 @@ export class CatalogService {
         >('SELECT * FROM catalog_entries WHERE catalog_id=? AND reference_id=? AND upstream_id=?')
         .get(catalogId, referenceId, upstreamId) ?? undefined;
     if (!row) throw new AdminError('not_found', 'Unknown catalog entry');
-    if (this.store.catalogInstalled().has(`${catalogId}|${referenceId}|${upstreamId}`))
-      throw new AdminError('bad_request', 'This entry is already installed');
+    if (row.type === 'nuvio')
+      throw new AdminError('bad_request', 'Nuvio scripts are not runnable yet');
     const payload = JSON.parse(row.payload) as Record<string, unknown>;
+    const reference = this.referenceRows(catalogId).find(r => r.id === referenceId);
+    await this.recheckFresh(reference, row, signal);
+
+    const existing = this.byProvenance(catalogId, referenceId, upstreamId);
+    if (existing) return this.updateInstalled(existing, row, payload, signal);
 
     let view: ProviderView;
-    if (row.type === 'nuvio') {
-      throw new AdminError('bad_request', 'Nuvio scripts are not runnable yet');
-    } else if (row.type === 'miauwatch') {
+    if (row.type === 'miauwatch') {
       const entry = manifestEntrySchema.parse(payload.entry);
       if (this.store.provider(entry.id))
         throw new AdminError('bad_request', `${entry.id} is already available; enable it instead`);
+      if (entry.kind === 'cardigann' && entry.cardigann) {
+        // Retain the approved definition before the provider exists, so it can never be broken.
+        const ready = await this.deps.definitions.ensure(entry.source, entry.cardigann, signal, {
+          blockInternal: true,
+        });
+        if (ready instanceof Error) throw new AdminError('bad_request', ready.message);
+      }
       this.store.ensureLocalRepository();
       this.store.insertProvider({
         id: entry.id,
@@ -673,11 +877,17 @@ export class CatalogService {
     } else if (row.type === 'cardigann') {
       if (!DEFINITION_ID.test(upstreamId))
         throw new AdminError('bad_request', 'Invalid definition id');
-      const reference = this.referenceRows(catalogId).find(r => r.id === referenceId);
       const sourceKey =
         typeof payload.source === 'string' && payload.source
           ? payload.source
           : `catalog:${catalogId}:${referenceId}`;
+      const slug = typeof payload.slug === 'string' && payload.slug ? payload.slug : 'catalog';
+      const providerId = `${slug}-${upstreamId}`;
+      if (this.store.provider(providerId))
+        throw new AdminError(
+          'bad_request',
+          `${upstreamId} is already available; enable it instead`
+        );
       if (typeof payload.yaml === 'string') {
         this.deps.definitions.put(sourceKey, upstreamId, payload.yaml);
       } else if (!this.deps.definitions.row(sourceKey, upstreamId)) {
@@ -686,17 +896,14 @@ export class CatalogService {
           (reference?.url ? (parseSource(reference.url) ?? undefined) : undefined);
         if (!source)
           throw new AdminError('bad_request', 'This definition source is no longer available');
-        await this.deps.definitions.download(source, upstreamId, signal);
+        await this.deps.definitions.download(source, upstreamId, signal, null, {
+          blockInternal: true,
+        });
       }
-      const ready = await this.deps.definitions.ensure(sourceKey, upstreamId, signal);
+      const ready = await this.deps.definitions.ensure(sourceKey, upstreamId, signal, {
+        blockInternal: true,
+      });
       if (ready instanceof Error) throw new AdminError('bad_request', ready.message);
-      const slug = typeof payload.slug === 'string' && payload.slug ? payload.slug : 'catalog';
-      const providerId = `${slug}-${upstreamId}`;
-      if (this.store.provider(providerId))
-        throw new AdminError(
-          'bad_request',
-          `${upstreamId} is already available; enable it instead`
-        );
       this.store.ensureLocalRepository();
       this.store.insertProvider({
         id: providerId,
@@ -722,5 +929,77 @@ export class CatalogService {
     this.store.setCatalogProvenance(view.id, catalogId, referenceId, upstreamId);
     this.deps.onChange();
     return view;
+  }
+
+  /**
+   * Applies a reviewed update to an installed entry. Version/YAML changes apply in place
+   * (settings, credentials and enabled state are preserved by `updateProviderDefinition`);
+   * an endpoint change is refused — removing and re-adding is the deliberate acceptance.
+   */
+  private async updateInstalled(
+    existing: ProviderRow,
+    row: EntryRow,
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<ProviderView> {
+    if (row.type === 'miauwatch') {
+      const entry = manifestEntrySchema.parse(payload.entry);
+      if (entry.version === existing.version)
+        throw new AdminError('bad_request', 'This entry is already installed');
+      const before = JSON.parse(existing.definition) as Record<string, unknown>;
+      const after = definitionOf(entry) as unknown as Record<string, unknown>;
+      for (const field of ['baseUrl', 'cardigann', 'source'])
+        if (before[field] !== after[field])
+          throw new AdminError(
+            'bad_request',
+            'This update changes where the source goes. Remove it and add it again to accept.'
+          );
+      if (entry.kind === 'cardigann' && entry.cardigann) {
+        const ready = await this.deps.definitions.ensure(entry.source, entry.cardigann, signal, {
+          blockInternal: true,
+        });
+        if (ready instanceof Error) throw new AdminError('bad_request', ready.message);
+      }
+      this.store.updateProviderDefinition(existing.id, {
+        name: entry.name,
+        version: entry.version,
+        kind: entry.kind,
+        definition: definitionOf(entry),
+      });
+      this.deps.onChange();
+      return this.deps.viewProvider(this.store.provider(existing.id)!);
+    }
+    if (row.type === 'cardigann') {
+      const sourceKey =
+        typeof payload.source === 'string' && payload.source
+          ? payload.source
+          : `catalog:${row.catalog_id}:${row.reference_id}`;
+      const cached = this.deps.definitions.row(sourceKey, row.upstream_id);
+      if (typeof payload.yaml === 'string') {
+        if (cached?.yaml === payload.yaml)
+          throw new AdminError('bad_request', 'This entry is already installed');
+        this.deps.definitions.put(sourceKey, row.upstream_id, payload.yaml);
+      } else {
+        if (typeof payload.sha === 'string' && cached?.sha === payload.sha)
+          throw new AdminError('bad_request', 'This entry is already installed');
+        const reference = this.referenceRows(row.catalog_id).find(r => r.id === row.reference_id);
+        const source =
+          this.deps.definitions.source(sourceKey) ??
+          (reference?.url ? (parseSource(reference.url) ?? undefined) : undefined);
+        if (!source)
+          throw new AdminError('bad_request', 'This definition source is no longer available');
+        await this.deps.definitions.download(source, row.upstream_id, signal, null, {
+          blockInternal: true,
+        });
+      }
+      const ready = await this.deps.definitions.ensure(sourceKey, row.upstream_id, signal, {
+        blockInternal: true,
+      });
+      if (ready instanceof Error) throw new AdminError('bad_request', ready.message);
+      this.deps.onChange();
+      return this.deps.viewProvider(existing);
+    }
+    // Stremio addons fetch their manifest live at prepare time; re-adding only rechecks it.
+    return this.deps.viewProvider(existing);
   }
 }

@@ -58,6 +58,7 @@ const catalogInputSchema = z.object({
   url: z.string().url().max(2000).optional(),
   // A pasted catalog document (single reference or mixed array); validated by the service.
   document: z.unknown().optional(),
+  expectedHash: z.string().max(128).optional(),
 });
 const catalogBrowseSchema = z.object({
   catalogId: z.string().max(300).optional(),

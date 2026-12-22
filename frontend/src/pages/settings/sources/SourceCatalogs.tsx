@@ -9,7 +9,6 @@ import {
 } from '@features/sources/api/sources.api';
 import type {
   AddCatalogRequest,
-  CatalogBrowseResult,
   CatalogEntryView,
   CatalogPreview,
   CatalogType,
@@ -65,8 +64,11 @@ export function SourceCatalogs({ onAdded, onNotice, onError }: SourceCatalogsPro
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [type, setType] = useState<CatalogType | null>(null);
-  const [result, setResult] = useState<CatalogBrowseResult | null>(null);
+  const [entries, setEntries] = useState<CatalogEntryView[]>([]);
+  const [total, setTotal] = useState(0);
+  const [counts, setCounts] = useState<Partial<Record<CatalogType, number>>>({});
   const [reloadKey, setReloadKey] = useState(0);
+  const [installingKey, setInstallingKey] = useState<string | null>(null);
   const [browseCatalog] = useBrowseCatalogMutation();
 
   useEffect(() => {
@@ -74,28 +76,44 @@ export function SourceCatalogs({ onAdded, onNotice, onError }: SourceCatalogsPro
     return () => clearTimeout(timer);
   }, [search]);
 
-  const load = useCallback(async () => {
-    try {
-      const page = await browseCatalog({
-        ...(catalogId ? { catalogId } : {}),
-        ...(debouncedSearch.trim() ? { query: debouncedSearch.trim() } : {}),
-        ...(type ? { type } : {}),
-        offset: 0,
-        limit: PAGE_SIZE,
-      }).unwrap();
-      setResult(page);
-    } catch {
-      setResult(current => current ?? { entries: [], total: 0, counts: {} });
-    }
-  }, [browseCatalog, catalogId, debouncedSearch, type]);
+  const loadPage = useCallback(
+    async (offset: number, append: boolean) => {
+      try {
+        const page = await browseCatalog({
+          ...(catalogId ? { catalogId } : {}),
+          ...(debouncedSearch.trim() ? { query: debouncedSearch.trim() } : {}),
+          ...(type ? { type } : {}),
+          offset,
+          limit: PAGE_SIZE,
+        }).unwrap();
+        setCounts(page.counts);
+        setTotal(page.total);
+        setEntries(current => {
+          if (!append) return page.entries;
+          const seen = new Set(
+            current.map(entry => `${entry.catalogId}|${entry.referenceId}|${entry.upstreamId}`)
+          );
+          return [
+            ...current,
+            ...page.entries.filter(
+              entry => !seen.has(`${entry.catalogId}|${entry.referenceId}|${entry.upstreamId}`)
+            ),
+          ];
+        });
+      } catch {
+        // Keep the entries already shown; a failed page changes nothing.
+      }
+    },
+    [browseCatalog, catalogId, debouncedSearch, type]
+  );
 
   useEffect(() => {
-    void load();
-  }, [load, reloadKey]);
+    void loadPage(0, false);
+  }, [loadPage, reloadKey]);
 
   const [refreshCatalog] = useRefreshCatalogMutation();
   const [removeCatalog] = useRemoveCatalogMutation();
-  const [installEntry, { isLoading: installing }] = useInstallCatalogEntryMutation();
+  const [installEntry] = useInstallCatalogEntryMutation();
 
   const run = async (task: () => Promise<unknown>, success: string, failure: string) => {
     try {
@@ -108,6 +126,8 @@ export function SourceCatalogs({ onAdded, onNotice, onError }: SourceCatalogsPro
   };
 
   const install = async (entry: CatalogEntryView) => {
+    const key = `${entry.catalogId}|${entry.referenceId}|${entry.upstreamId}`;
+    setInstallingKey(key);
     try {
       const view = await installEntry({
         catalogId: entry.catalogId,
@@ -119,6 +139,8 @@ export function SourceCatalogs({ onAdded, onNotice, onError }: SourceCatalogsPro
       setReloadKey(key => key + 1);
     } catch (error) {
       onError(errorMessage(error, t('sources.installFailed', { name: entry.name })));
+    } finally {
+      setInstallingKey(null);
     }
   };
 
@@ -176,13 +198,14 @@ export function SourceCatalogs({ onAdded, onNotice, onError }: SourceCatalogsPro
                     label={t('sources.removeName', { name })}
                     tooltip={t('sources.remove')}
                     icon={<RemoveIcon />}
-                    onClick={() =>
-                      void run(
+                    onClick={() => {
+                      if (catalogId === catalog.id) setCatalogId('');
+                      return void run(
                         () => removeCatalog(catalog.id).unwrap(),
                         t('sources.catalogRemoved'),
                         t('sources.catalogRemoveFailed')
-                      )
-                    }
+                      );
+                    }}
                   />
                 </>
               }
@@ -230,14 +253,14 @@ export function SourceCatalogs({ onAdded, onNotice, onError }: SourceCatalogsPro
                 selected={type === item}
                 onSelectedChange={() => setType(type === item ? null : item)}
               >
-                {`${t(`sources.type.${item}`)} (${result?.counts[item] ?? 0})`}
+                {`${t(`sources.type.${item}`)} (${counts[item] ?? 0})`}
               </FilterChip>
             ))}
           </div>
         </FocusGroup>
 
         <List label={t('sources.browseSources')} divided>
-          {(result?.entries ?? []).map(entry => (
+          {entries.map(entry => (
             <ListItem
               key={`${entry.catalogId}|${entry.referenceId}|${entry.upstreamId}`}
               title={entry.name}
@@ -254,7 +277,19 @@ export function SourceCatalogs({ onAdded, onNotice, onError }: SourceCatalogsPro
               }
               description={
                 <span className={styles.facts}>
+                  {entry.destination && <span>{entry.destination}</span>}
+                  {entry.configureUrl && <span>{entry.configureUrl}</span>}
+                  {entry.instanceCount > 0 && (
+                    <span>{t('sources.entries', { count: entry.instanceCount })}</span>
+                  )}
                   {entry.attribution && <span>{entry.attribution.name}</span>}
+                  {entry.snapshotAt && (
+                    <span>
+                      {t('sources.updatedAt', {
+                        date: new Date(entry.snapshotAt).toLocaleString(),
+                      })}
+                    </span>
+                  )}
                   {!entry.available && entry.unavailableReason && (
                     <span>{t('sources.notAvailable', { reason: entry.unavailableReason })}</span>
                   )}
@@ -265,8 +300,14 @@ export function SourceCatalogs({ onAdded, onNotice, onError }: SourceCatalogsPro
                   navId={CATALOG_NAV.install(
                     `${entry.catalogId}|${entry.referenceId}|${entry.upstreamId}`
                   )}
-                  disabled={entry.installed || !entry.available || installing}
-                  loading={installing}
+                  disabled={
+                    (entry.installed && !entry.updateAvailable) ||
+                    !entry.available ||
+                    installingKey === `${entry.catalogId}|${entry.referenceId}|${entry.upstreamId}`
+                  }
+                  loading={
+                    installingKey === `${entry.catalogId}|${entry.referenceId}|${entry.upstreamId}`
+                  }
                   onClick={() => void install(entry)}
                 >
                   {t('sources.install')}
@@ -275,8 +316,11 @@ export function SourceCatalogs({ onAdded, onNotice, onError }: SourceCatalogsPro
             />
           ))}
         </List>
-        {result && result.entries.length === 0 && (
-          <Text tone="secondary">{t('sources.noEntries')}</Text>
+        {entries.length === 0 && <Text tone="secondary">{t('sources.noEntries')}</Text>}
+        {entries.length < total && (
+          <Button navId={CATALOG_NAV.more} onClick={() => void loadPage(entries.length, true)}>
+            {t('sources.showMore')}
+          </Button>
         )}
       </Stack>
     </Section>
@@ -316,9 +360,9 @@ function AddCatalogForm({
 
   const confirm = async () => {
     const value = input();
-    if (!value || adding) return;
+    if (!value || !preview || adding) return;
     try {
-      await addCatalog(value).unwrap();
+      await addCatalog({ ...value, expectedHash: preview.hash }).unwrap();
       setUrl('');
       setJson('');
       setPreview(null);
@@ -355,7 +399,10 @@ function AddCatalogForm({
             type="url"
             placeholder="https://example.com/catalog.json"
             value={url}
-            onChange={event => setUrl(event.target.value)}
+            onChange={event => {
+              setUrl(event.target.value);
+              setPreview(null);
+            }}
           />
           <TextArea
             navId={CATALOG_NAV.json}
@@ -363,7 +410,10 @@ function AddCatalogForm({
             label={t('sources.catalogJson')}
             rows={4}
             value={json}
-            onChange={event => setJson(event.target.value)}
+            onChange={event => {
+              setJson(event.target.value);
+              setPreview(null);
+            }}
           />
         </div>
       </FormSection>

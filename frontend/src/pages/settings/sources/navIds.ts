@@ -21,6 +21,7 @@ export const CATALOG_NAV = {
   refresh: (id: string) => `catalog:${id}:refresh`,
   remove: (id: string) => `catalog:${id}:remove`,
   install: (key: string) => `catalog-install:${key}`,
+  more: 'catalog-more',
 } as const;
 
 /** Navigation IDs of the indexer catalog, the Stremio form and the Torznab form. */

@@ -62,4 +62,6 @@ export const migrations = [
    ALTER TABLE providers ADD COLUMN catalog_id TEXT;
    ALTER TABLE providers ADD COLUMN catalog_reference_id TEXT;
    ALTER TABLE providers ADD COLUMN catalog_upstream_id TEXT;`,
+  // Repository URLs the admin removed as catalogs: startup migration must not resurrect them.
+  `CREATE TABLE catalog_migration_dismissals (source_url TEXT PRIMARY KEY);`,
 ];

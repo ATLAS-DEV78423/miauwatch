@@ -220,6 +220,9 @@ function decodeItem(type: CatalogType, mapped: unknown, context: string): Catalo
         return { catalogType: type, ...item };
       }
       case 'miauwatch': {
+        const raw = mapped as Record<string, unknown>;
+        if (raw.kind === 'cardigann' && !raw.source)
+          throw new Error(`${context}: source is required for cardigann entries`);
         const entry = manifestEntrySchema.parse(mapped);
         return { catalogType: type, entry };
       }
@@ -275,15 +278,22 @@ export function decodeStatic(
           context
         );
       }
-      case 'miauwatch':
+      case 'miauwatch': {
+        const entries = manifestSchema.parse(document);
+        const rawItems = Array.isArray(document) ? document : [];
         return withIds(
           type,
-          manifestSchema.parse(document).map(entry => ({
-            catalogType: type,
-            entry,
-          })),
+          entries.map((entry, index) => {
+            const raw = rawItems[index] as Record<string, unknown> | undefined;
+            if (entry.kind === 'cardigann' && !raw?.source)
+              throw new Error(
+                `${context}: entry ${index} source is required for cardigann entries`
+              );
+            return { catalogType: type, entry };
+          }),
           context
         );
+      }
     }
   } catch (error) {
     fail(context, error);
