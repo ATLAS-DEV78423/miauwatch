@@ -19,6 +19,11 @@ export const audio = {
   'audio.cannotPlayHere': "Can't play on this device",
   'audio.inPlace': 'Switches instantly, without reloading',
   'audio.inPlaceBadge': 'Instant',
+  'audio.synced': 'From another release, lined up with this picture',
+  'audio.syncedBadge': 'Synced',
+  'audio.outOfSyncNote':
+    'This track comes from another release, lined up with this picture. If it is out of sync, report it: that release plays instead, and the track is checked again.',
+  'audio.reportOutOfSync': 'Report out of sync',
   'audio.direct': 'Direct link: streamed from a server, not from peers',
   'audio.directBadge': 'Direct',
   'audio.back': 'Back',

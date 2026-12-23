@@ -182,15 +182,25 @@ const attribute = (line: string, name: string): string | undefined =>
  * Reads a playlist. A master playlist names its highest-bandwidth variant and that variant's
  * audio renditions. A media playlist must be complete (`#EXT-X-ENDLIST`), unencrypted and of
  * MPEG-TS segments; anything else (a live stream, encryption, fMP4) cannot be one TS file and is
- * refused.
+ * refused. Its URIs resolve against `base`; with none (a playlist given inline, which has no
+ * location) each must be absolute.
  * @throws ErrorWithStatus `add_error` naming what the playlist needs that is not supported.
  */
-export function parseHlsPlaylist(text: string, base: URL): ParsedPlaylist {
+export function parseHlsPlaylist(text: string, base: URL | null): ParsedPlaylist {
   const lines = text.split(/\r?\n/).map(line => line.trim());
   if (lines[0]?.replace(/^﻿/, '') !== '#EXTM3U')
     throw new RenditionRefusedError('The http source is not an HLS playlist');
   const unsupported = (what: string) =>
     new RenditionRefusedError(`The HLS stream ${what}, which is not supported`);
+  const parseUri = (uri: string): URL | null => (base ? URL.parse(uri, base) : URL.parse(uri));
+  const resolve = (uri: string): URL => {
+    const url = parseUri(uri);
+    if (!url)
+      throw new RenditionRefusedError(
+        base ? 'The HLS playlist has an invalid URI' : 'The inline HLS playlist has a relative URI'
+      );
+    return url;
+  };
   if (lines.some(line => line.startsWith('#EXT-X-STREAM-INF'))) {
     let best: { bandwidth: number; url: URL; audio?: string; subtitles?: string } | null = null;
     for (const [index, line] of lines.entries()) {
@@ -201,7 +211,7 @@ export function parseHlsPlaylist(text: string, base: URL): ParsedPlaylist {
       if (!best || bandwidth > best.bandwidth)
         best = {
           bandwidth,
-          url: new URL(uri, base),
+          url: resolve(uri),
           audio: attribute(line, 'AUDIO'),
           subtitles: attribute(line, 'SUBTITLES'),
         };
@@ -228,7 +238,7 @@ export function parseHlsPlaylist(text: string, base: URL): ParsedPlaylist {
         };
         continue;
       }
-      const url = new URL(uri, base);
+      const url = resolve(uri);
       if (audio.some(known => known.url.href === url.href)) continue;
       audio.push({
         url,
@@ -245,14 +255,16 @@ export function parseHlsPlaylist(text: string, base: URL): ParsedPlaylist {
         if (!line.startsWith('#EXT-X-MEDIA:') || attribute(line, 'TYPE') !== 'SUBTITLES') continue;
         const groupId = attribute(line, 'GROUP-ID');
         const uri = attribute(line, 'URI');
-        if (groupId !== best.subtitles || !uri || !URL.canParse(uri, base)) continue;
+        if (groupId !== best.subtitles || !uri) continue;
+        const url = parseUri(uri);
+        if (!url) continue;
         const language = attribute(line, 'LANGUAGE');
         const name = attribute(line, 'NAME');
         subtitles.push({
           groupId,
           ...(language ? { language } : {}),
           ...(name ? { name } : {}),
-          uri: new URL(uri, base).href,
+          uri: url.href,
           default: attribute(line, 'DEFAULT') === 'YES',
           forced: attribute(line, 'FORCED') === 'YES',
         });
@@ -290,7 +302,7 @@ export function parseHlsPlaylist(text: string, base: URL): ParsedPlaylist {
         offset: offset === undefined ? undefined : Number(offset),
       };
     } else if (!line.startsWith('#')) {
-      const url = new URL(line, base);
+      const url = resolve(line);
       let range: PlaylistEntry['range'];
       if (pending) {
         // Without an offset a range continues the previous range of the same resource.
@@ -437,7 +449,11 @@ export class HlsReader {
     onTransient: () => void
   ): Promise<HlsLayout> {
     const linkUrl = new URL(link.url);
-    let playlist = await this.playlist(linkUrl, link, signal);
+    // An inline master is read as given; the playlists it names are fetched as any other.
+    let playlist =
+      link.playlist === undefined
+        ? await this.playlist(linkUrl, link, signal)
+        : { parsed: this.inline(link.playlist), url: linkUrl };
     let audio: HlsAudioRendition[] = [];
     let muxed: { language?: string; isDefault?: boolean } | undefined;
     let renditions: HlsSubtitleRendition[] = [];
@@ -876,6 +892,13 @@ export class HlsReader {
     return { parsed: parseHlsPlaylist(text + decoder.decode(), final), url: final };
   }
 
+  /** A playlist given inline: bounded like a fetched one, with only absolute URIs. */
+  private inline(text: string): ParsedPlaylist {
+    if (Buffer.byteLength(text) > MAX_PLAYLIST_BYTES)
+      throw new RenditionRefusedError('The HLS playlist is too large');
+    return parseHlsPlaylist(text, null);
+  }
+
   /**
    * A segment's size and prefix, from its head; with its TS head too when `keepHead`. A WebVTT
    * segment (`vtt`) is stored whole: no TS check and no prefix, so `skip` stays 0.
@@ -955,6 +978,7 @@ export class HlsReader {
 function layoutKey(link: HttpLink): string {
   return JSON.stringify([
     link.url,
+    link.playlist ?? null,
     Object.entries(link.headers).sort(([a], [b]) => a.localeCompare(b)),
     link.mirrors ?? [],
     link.stripPrefixUntilTsSync ?? false,

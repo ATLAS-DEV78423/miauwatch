@@ -24,6 +24,9 @@ const profile = (
     },
     watchOnce: false,
     showSourceStats: false,
+    dualSourceOffer: true,
+    maxVideoQuality: null,
+    maxBitrateKbps: null,
   },
 });
 

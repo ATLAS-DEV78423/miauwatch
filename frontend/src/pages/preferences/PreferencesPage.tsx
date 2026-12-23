@@ -1,5 +1,7 @@
 import {
+  useUpdateDualSourceOfferMutation,
   useUpdateLanguagePreferencesMutation,
+  useUpdatePlaybackLimitsMutation,
   useUpdateShowSourceStatsMutation,
   useUpdateWatchOnceMutation,
 } from '@features/profiles/api/profiles.api';
@@ -7,7 +9,7 @@ import {
   languagePreferencesOf,
   supportsAutoSubtitles,
 } from '@features/profiles/lib/language-preferences';
-import type { LanguagePreferences } from '@miauwatch/backend';
+import type { LanguagePreferences, UserDto } from '@miauwatch/backend';
 import { List, Message, Section, Select, SettingRow } from '@shared/design-system';
 import type { SelectItems } from '@shared/design-system/option-list/selectItems';
 import {
@@ -38,7 +40,18 @@ const NAV = {
   animeSubtitles: 'preferences-anime-subtitles',
   watchOnce: 'preferences-watch-once',
   sourceStats: 'preferences-source-stats',
+  dualSource: 'preferences-dual-source',
+  maxVideoQuality: 'preferences-max-video-quality',
+  maxBitrate: 'preferences-max-bitrate',
 } as const;
+
+type PlaybackLimits = Partial<Pick<UserDto, 'maxBitrateKbps' | 'maxVideoQuality'>>;
+
+/** The select value for no limit: any picture class, the device's own bitrate. */
+const NO_LIMIT = 'none';
+
+/** The bitrates offered, in kbit/s. */
+const BITRATES_KBPS = [4_000, 6_000, 8_000, 11_000, 15_000, 20_000, 30_000, 50_000];
 
 type Kind = 'audio' | 'subtitles';
 type Audience = 'default' | 'anime';
@@ -75,6 +88,18 @@ export default function PreferencesPage({ onDismiss }: { onDismiss: () => void }
   const latestSourceStats = useRef<{ showSourceStats: boolean } | null>(null);
   // A server from before the setting sends no flag, and has no route to save it
   const sourceStatsSupported = typeof user?.showSourceStats === 'boolean';
+  const [updateDualSource, savingDualSource] = useUpdateDualSourceOfferMutation();
+  // Same as watch-once: the choice until its save lands, and the newest one
+  const [dualSourceDraft, setDualSourceDraft] = useState<boolean | null>(null);
+  const latestDualSource = useRef<{ dualSourceOffer: boolean } | null>(null);
+  const dualSourceSupported = typeof user?.dualSourceOffer === 'boolean';
+  const [updateLimits, savingLimits] = useUpdatePlaybackLimitsMutation();
+  // The limits chosen until their save lands, and the newest choice
+  const [limitsDraft, setLimitsDraft] = useState<PlaybackLimits | null>(null);
+  const latestLimits = useRef<PlaybackLimits | null>(null);
+  // A server from before the setting sends no limits, and has no route to save them
+  const limitsSupported = user?.maxVideoQuality !== undefined;
+  const limits = { ...user, ...limitsDraft };
   const [changed, setChanged] = useState(false);
   // Choices not yet saved. Each save replaces every preference, so later choices build on these
   // rather than on the stored profile; kept after a failure, so the next choice retries them.
@@ -83,7 +108,12 @@ export default function PreferencesPage({ onDismiss }: { onDismiss: () => void }
   const queue = useRef<Promise<void>>(Promise.resolve());
   const preferences = draft ?? languagePreferencesOf(user);
   const autoSubtitlesSupported = supportsAutoSubtitles(user);
-  const failed = saving.isError || savingWatchOnce.isError || savingSourceStats.isError;
+  const failed =
+    saving.isError ||
+    savingWatchOnce.isError ||
+    savingSourceStats.isError ||
+    savingDualSource.isError ||
+    savingLimits.isError;
 
   const update = (next: LanguagePreferences) => {
     if (!session) return;
@@ -122,6 +152,42 @@ export default function PreferencesPage({ onDismiss }: { onDismiss: () => void }
         if (latestWatchOnce.current === choice) setWatchOnceDraft(null);
       } catch {
         // The message reports the failure; the switch shows the choice until a later one
+      }
+    });
+  };
+  const changeDualSource = (dualSourceOffer: boolean) => {
+    if (!session) return;
+    setChanged(true);
+    setDualSourceDraft(dualSourceOffer);
+    const choice = { dualSourceOffer };
+    latestDualSource.current = choice;
+    queue.current = queue.current.then(async () => {
+      if (latestDualSource.current !== choice) return;
+      try {
+        await updateDualSource({ session, dualSourceOffer }).unwrap();
+        if (latestDualSource.current === choice) setDualSourceDraft(null);
+      } catch {
+        // The message reports the failure; the switch shows the choice until a later one
+      }
+    });
+  };
+  const changeLimits = (change: PlaybackLimits) => {
+    if (!session) return;
+    setChanged(true);
+    // Unsaved choices go along: the newest save carries both limits
+    const next = { ...latestLimits.current, ...change };
+    setLimitsDraft(next);
+    latestLimits.current = next;
+    queue.current = queue.current.then(async () => {
+      if (latestLimits.current !== next) return;
+      try {
+        await updateLimits({ session, limits: next }).unwrap();
+        if (latestLimits.current === next) {
+          setLimitsDraft(null);
+          latestLimits.current = null;
+        }
+      } catch {
+        // The message reports the failure; the selects show the choice until a later one
       }
     });
   };
@@ -212,6 +278,60 @@ export default function PreferencesPage({ onDismiss }: { onDismiss: () => void }
           )}
         </List>
       </Section>
+      {(limitsSupported || dualSourceSupported) && (
+        <Section title={t('preferences.playback')}>
+          <List>
+            {limitsSupported && (
+              <SettingRow
+                title={t('preferences.maxVideoQuality')}
+                description={t('preferences.maxVideoQualityDescription')}
+                control={props => (
+                  <Select
+                    {...props}
+                    navId={NAV.maxVideoQuality}
+                    value={limits.maxVideoQuality ?? NO_LIMIT}
+                    items={qualityItems(t)}
+                    onChange={value =>
+                      changeLimits({
+                        maxVideoQuality:
+                          value === NO_LIMIT ? null : (value as UserDto['maxVideoQuality']),
+                      })
+                    }
+                  />
+                )}
+              />
+            )}
+            {limitsSupported && (
+              <SettingRow
+                title={t('preferences.maxBitrate')}
+                description={t('preferences.maxBitrateDescription')}
+                control={props => (
+                  <Select
+                    {...props}
+                    navId={NAV.maxBitrate}
+                    value={limits.maxBitrateKbps ? String(limits.maxBitrateKbps) : NO_LIMIT}
+                    items={bitrateItems(t, limits.maxBitrateKbps ?? null)}
+                    onChange={value =>
+                      changeLimits({ maxBitrateKbps: value === NO_LIMIT ? null : Number(value) })
+                    }
+                  />
+                )}
+              />
+            )}
+            {dualSourceSupported && (
+              <SettingRow
+                title={t('preferences.dualSource')}
+                description={t('preferences.dualSourceDescription')}
+                toggle={{
+                  navId: NAV.dualSource,
+                  checked: dualSourceDraft ?? user?.dualSourceOffer ?? true,
+                  onCheckedChange: changeDualSource,
+                }}
+              />
+            )}
+          </List>
+        </Section>
+      )}
       <Section title={t('preferences.audio')}>
         <List>
           {row('audio', 'default')}
@@ -241,7 +361,11 @@ export default function PreferencesPage({ onDismiss }: { onDismiss: () => void }
           toneLabel={failed ? t('common.error') : undefined}
           live={failed ? 'assertive' : 'polite'}
         >
-          {saving.isLoading || savingWatchOnce.isLoading || savingSourceStats.isLoading
+          {saving.isLoading ||
+          savingWatchOnce.isLoading ||
+          savingSourceStats.isLoading ||
+          savingDualSource.isLoading ||
+          savingLimits.isLoading
             ? t('preferences.saving')
             : failed
               ? t('preferences.saveFailed')
@@ -250,6 +374,32 @@ export default function PreferencesPage({ onDismiss }: { onDismiss: () => void }
       )}
     </SettingsLayout>
   );
+}
+
+/** The picture classes, highest first; each named by its height, as players show them. */
+function qualityItems(t: Translate): SelectItems {
+  return [
+    { value: NO_LIMIT, label: t('preferences.anyQuality') },
+    { value: '4K', label: '4K (2160p)' },
+    { value: '2K', label: '1440p' },
+    { value: 'FHD', label: '1080p' },
+    { value: 'HD', label: '720p' },
+  ];
+}
+
+/** The offered bitrates, with the saved one when it is not among them. */
+function bitrateItems(t: Translate, saved: number | null): SelectItems {
+  const values =
+    saved && !BITRATES_KBPS.includes(saved) ? [...BITRATES_KBPS, saved] : BITRATES_KBPS;
+  return [
+    { value: NO_LIMIT, label: t('preferences.deviceBitrate') },
+    ...[...values]
+      .sort((a, b) => a - b)
+      .map(kbps => ({
+        value: String(kbps),
+        label: t('preferences.megabits', { value: String(kbps / 1000) }),
+      })),
+  ];
 }
 
 function deviceLanguage(t: Translate, code: string): string {

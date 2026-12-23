@@ -12,7 +12,9 @@ import { InvalidAvatarImageError, MAX_AVATAR_IMAGE_BYTES } from '@services/profi
 import type { UserDto } from './auth.types';
 import type { RouteDeps } from './common.types';
 import {
+  dualSourceOfferSchema,
   languagePreferencesSchema,
+  playbackLimitsSchema,
   showSourceStatsSchema,
   updateProfileSchema,
   watchOnceSchema,
@@ -77,6 +79,33 @@ export const createProfileRoutes = ({
           user.id,
           c.req.valid('json').showSourceStats
         );
+        if (!updated) throw new InvalidTokenError();
+        return c.json(toUserDto(updated) satisfies UserDto);
+      }
+    )
+    .put(
+      '/session/dual-source',
+      rateLimitGuard(2),
+      authGuard(),
+      zValidator('json', dualSourceOfferSchema),
+      async c => {
+        const { user } = c.get('sessionInfo');
+        const updated = await profileService.updateDualSourceOffer(
+          user.id,
+          c.req.valid('json').dualSourceOffer
+        );
+        if (!updated) throw new InvalidTokenError();
+        return c.json(toUserDto(updated) satisfies UserDto);
+      }
+    )
+    .put(
+      '/session/playback-limits',
+      rateLimitGuard(2),
+      authGuard(),
+      zValidator('json', playbackLimitsSchema),
+      async c => {
+        const { user } = c.get('sessionInfo');
+        const updated = await profileService.updatePlaybackLimits(user.id, c.req.valid('json'));
         if (!updated) throw new InvalidTokenError();
         return c.json(toUserDto(updated) satisfies UserDto);
       }

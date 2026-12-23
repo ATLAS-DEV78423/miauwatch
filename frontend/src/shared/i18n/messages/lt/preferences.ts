@@ -21,6 +21,19 @@ export const preferences: Translation<typeof english> = {
   'preferences.sourceStats': 'Šaltinio duomenys realiuoju laiku',
   'preferences.sourceStatsDescription':
     'Kol rodomas vaizdo įrašas, virš peržiūros juostos rodo šaltinio dalintojus, siuntėjus ir atsisiuntimo bei išsiuntimo greitį.',
+  'preferences.dualSource': 'Ieškoti geresnės vaizdo kokybės',
+  'preferences.dualSourceDescription':
+    'Kai pasirenkate ne originalų garsą, fone ieškoti ryškesnės filmo kopijos ir perjungti į ją su sinchronizuotu jūsų garsu.',
+  'preferences.playback': 'Atkūrimas',
+  'preferences.maxVideoQuality': 'Didžiausia vaizdo kokybė',
+  'preferences.maxVideoQualityDescription':
+    'Aukštesnės kokybės šaltiniai rodomi tik tada, kai nėra kitų, o geresnės vaizdo kokybės paieška čia sustoja.',
+  'preferences.anyQuality': 'Bet kokia',
+  'preferences.maxBitrate': 'Didžiausia sparta',
+  'preferences.maxBitrateDescription':
+    'Kiek atlaiko jūsų ryšys: šaltiniai virš šios ribos rodomi tik tada, kai nėra kitų. Pakeičia įrenginio ribą.',
+  'preferences.deviceBitrate': 'Įrenginio nustatyta',
+  'preferences.megabits': '{value} Mbit/s',
   'preferences.audio': 'Garsas',
   'preferences.subtitles': 'Subtitrai',
   'preferences.moviesAndShows': 'Filmai ir serialai',

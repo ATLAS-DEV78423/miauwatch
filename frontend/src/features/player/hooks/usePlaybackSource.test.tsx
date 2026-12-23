@@ -159,7 +159,7 @@ describe('usePlaybackSource', () => {
     await waitFor(() => expect(result.current.status).toBe('ready'));
     expect(result.current.session?.streamingKey).toBe('key-1');
     expect(handlers.onRequestStart).toHaveBeenCalledTimes(1);
-    expect(handlers.onSessionCreated).toHaveBeenCalledWith(sessionFor(1));
+    expect(handlers.onSessionCreated).toHaveBeenCalledWith(sessionFor(1), undefined);
     expect(result.current.sessionSubtitleKey.current).toBe('subtitles');
   });
 
@@ -389,6 +389,34 @@ describe('usePlaybackSource', () => {
     act(() => result.current.handleMediaError());
     await waitFor(() => expect(result.current.session?.source.id).toBe(2));
     expect(createSession.mock.lastCall?.[0]).not.toHaveProperty('sourceId');
+  });
+
+  it("hands the chosen audio track to the chosen source's session only", async () => {
+    createSession
+      .mockReturnValueOnce({ unwrap: () => Promise.resolve(sessionFor(1)) })
+      .mockReturnValueOnce({ unwrap: () => Promise.resolve(sessionFor(5)) });
+    const { result } = renderSource(handlers);
+    await waitFor(() => expect(result.current.session?.source.id).toBe(1));
+    expect(handlers.onSessionCreated).toHaveBeenLastCalledWith(sessionFor(1), undefined);
+
+    act(() => result.current.chooseSource(5, 'it', 3));
+    await waitFor(() => expect(result.current.session?.source.id).toBe(5));
+    expect(handlers.onSessionCreated).toHaveBeenLastCalledWith(sessionFor(5), 3);
+  });
+
+  it("forgets the chosen track when the server plays another source: it is not that file's", async () => {
+    createSession
+      .mockReturnValueOnce({ unwrap: () => Promise.resolve(sessionFor(1)) })
+      .mockReturnValue({ unwrap: () => Promise.resolve(sessionFor(6)) });
+    const { result } = renderSource(handlers);
+    await waitFor(() => expect(result.current.session?.source.id).toBe(1));
+
+    act(() => result.current.chooseSource(5, 'it', 3));
+    await waitFor(() => expect(result.current.session?.source.id).toBe(6));
+    act(() => result.current.restartSession());
+    await waitFor(() => expect(handlers.onSessionCreated).toHaveBeenCalledTimes(3));
+    expect(createSession.mock.lastCall?.[0]).toMatchObject({ sourceId: 6 });
+    expect(handlers.onSessionCreated).toHaveBeenLastCalledWith(sessionFor(6), undefined);
   });
 
   it('asks again for a chosen source that failed here before, instead of avoiding it', async () => {

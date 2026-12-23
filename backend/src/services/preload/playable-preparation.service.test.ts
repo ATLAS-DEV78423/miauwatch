@@ -419,7 +419,8 @@ describe('PlayablePreparationService', () => {
     const setupCapped = (
       sources: object[],
       downloadedIds: number[] = [],
-      quality: Quality | 'auto' = 'auto'
+      quality: Quality | 'auto' = 'auto',
+      limits: { maxVideoQuality?: 'FHD'; maxBitrateKbps?: number } = { maxBitrateKbps: 8_000 }
     ) => {
       const mediaService = {
         getMovieByMediaId: jest.fn().mockResolvedValue({ local: { id: 7, runtime: 100 } }),
@@ -445,7 +446,7 @@ describe('PlayablePreparationService', () => {
           { kind: 'movie', mediaId: 42 },
           {
             through,
-            preferences: { quality, allowHevc: true, maxBitrateKbps: 8_000 },
+            preferences: { quality, allowHevc: true, ...limits },
             workClass: 'interactive',
           }
         );
@@ -489,6 +490,39 @@ describe('PlayablePreparationService', () => {
       const { prepare } = setupCapped([fresh, downloaded], [downloaded.id]);
 
       expect((await prepare('warm')).source).toBe(downloaded);
+    });
+
+    it("ranks sources within the viewer's picture class first", async () => {
+      const lean4k = source(1, 4.5, 10_000);
+      const fhd = { ...source(2, 3, 5_000), quality: Quality.FHD };
+      const limits = { maxVideoQuality: 'FHD' as const, maxBitrateKbps: 8_000 };
+
+      expect((await setupCapped([lean4k, fhd], [], 'auto', limits).prepare('warm')).source).toBe(
+        fhd
+      );
+      // Released only above it: still plays
+      expect((await setupCapped([lean4k], [], 'auto', limits).prepare('warm')).source).toBe(lean4k);
+    });
+
+    it('keeps the bitrate over the class and the requested quality when none fits both', async () => {
+      const heavyFhd = { ...source(1, 12, 10_000), quality: Quality.FHD };
+      const lean4k = source(2, 4.5, 5_000);
+      const { prepare } = setupCapped([heavyFhd, lean4k], [], Quality.FHD, {
+        maxVideoQuality: 'FHD',
+        maxBitrateKbps: 8_000,
+      });
+
+      expect((await prepare('sources')).source).toBe(lean4k);
+    });
+
+    it("passes over a finished download above the viewer's picture class", async () => {
+      const downloaded4k = source(1, 4, 10_000);
+      const fhd = { ...source(2, 3, 5_000), quality: Quality.FHD };
+      const { prepare } = setupCapped([downloaded4k, fhd], [downloaded4k.id], 'auto', {
+        maxVideoQuality: 'FHD',
+      });
+
+      expect((await prepare('warm')).source).toBe(fhd);
     });
 
     it('falls back to the leanest source when none fits', async () => {
@@ -946,6 +980,76 @@ describe('PlayablePreparationService', () => {
     preferences: { quality: 'auto' as const, allowHevc: true },
     workClass: 'interactive' as const,
     ...(onSourceAttempt ? { onSourceAttempt } : {}),
+  });
+
+  it.each([
+    ['it', null, 'it'],
+    ['original', null, 'ja'],
+    ['it', 'fr', 'fr'],
+  ])(
+    'uses the profile audio %s with anime override %s when omitted',
+    async (normal, anime, expected) => {
+      const sourceService = movieService([candidate(1, 100)]);
+      const users = {
+        findAudioPreference: jest.fn().mockResolvedValue({ default: normal, anime }),
+      };
+      const service = new PlayablePreparationService({
+        sourceService: sourceService as never,
+        users: users as never,
+        mediaService: {
+          getMovieByMediaId: jest.fn().mockResolvedValue({
+            local: { id: 7 },
+            detail: { mediaType: 'movie', originalLanguage: 'ja', genres: [{ id: 16 }] },
+          }),
+        } as never,
+      });
+      const onProfileAudio = jest.fn();
+      const options = {
+        ...warmOptions(),
+        through: 'sources' as const,
+        userId: 'viewer',
+        onProfileAudio,
+      };
+      await service.prepare({ kind: 'movie', mediaId: 42 }, options);
+      expect(onProfileAudio).toHaveBeenCalledWith(expected);
+      expect(sourceService.getSourcesForMovieWithOnDemandSearch.mock.calls[0][2]).toBe(expected);
+      await service.prepare(
+        { kind: 'movie', mediaId: 42 },
+        { ...options, preferences: { ...options.preferences, audioLanguage: 'es' } }
+      );
+      expect(sourceService.getSourcesForMovieWithOnDemandSearch.mock.calls[1][2]).toBe('es');
+      expect(users.findAudioPreference).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('prefers direct files only when enabled and keeps the requested language ahead of transport', async () => {
+    const torrent = { ...candidate(1, 9000, true), audioLangProbed: ['it'] };
+    const direct = {
+      ...candidate(2, 100, true),
+      transport: 'http',
+      url: 'sealed',
+      filename: 'movie.mp4',
+      file: null,
+      audioLangProbed: ['it'],
+    };
+    let prefer = false;
+    const service = new PlayablePreparationService({
+      mediaService: {
+        getMovieByMediaId: jest.fn().mockResolvedValue({ local: { id: 7 } }),
+      } as never,
+      sourceService: { ...movieService([torrent, direct]), preferHttp: () => prefer } as never,
+      targets: movieTargets as never,
+    });
+    const prepare = () =>
+      service.prepare(
+        { kind: 'movie', mediaId: 42 },
+        { ...warmOptions(), preferences: { quality: 'auto', allowHevc: true, audioLanguage: 'it' } }
+      );
+    expect((await prepare()).source).toBe(torrent);
+    prefer = true;
+    expect((await prepare()).source).toBe(direct);
+    direct.audioLangProbed = ['en'];
+    expect((await prepare()).source).toBe(torrent);
   });
 
   function audioRace(targets: unknown = movieTargets) {

@@ -28,7 +28,7 @@ const fetched = await Promise.all(
     return response.text();
   })
 );
-const source = fetched[0];
+const source = fetched.join('|');
 if (!playlist) {
   // A pre-pass normalization spawn: fetch the one input (done above), PUT the converted
   // staging file. FAKE_FFMPEG_EXIT/HANG/RELEASE apply to the main spawn only.

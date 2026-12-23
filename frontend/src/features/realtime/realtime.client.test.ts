@@ -355,6 +355,50 @@ describe('RealtimeClient', () => {
     client.stop();
   });
 
+  it('keeps which release a synced track comes from', () => {
+    const onDelivery = vi.fn();
+    const client = new RealtimeClient(
+      'session-1',
+      'tab-1',
+      vi.fn(),
+      undefined,
+      undefined,
+      onDelivery
+    );
+    client.start();
+    const socket = FakeWebSocket.instances[0]!;
+    socket.open();
+    const frame = {
+      type: 'playback-delivery',
+      playbackId: 'p1',
+      update: {
+        type: 'delivery',
+        streamUrl: '/api/stream/key',
+        delivery: {
+          mode: 'direct',
+          audioCodec: null,
+          durationSeconds: 120,
+          mimeType: 'video/mp4',
+          audioTracks: [
+            {
+              index: 1,
+              language: 'ita',
+              title: null,
+              codec: 'aac',
+              channels: 2,
+              isDefault: false,
+              synced: true,
+              syncedFrom: 42,
+            },
+          ],
+        },
+      },
+    };
+    socket.message(frame);
+    expect(onDelivery).toHaveBeenCalledWith(frame);
+    client.stop();
+  });
+
   it('ignores malformed search frames before dispatch', () => {
     const onSearch = vi.fn();
     const client = new RealtimeClient(

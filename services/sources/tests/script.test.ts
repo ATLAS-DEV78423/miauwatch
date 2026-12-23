@@ -538,3 +538,114 @@ it.skipIf(!external)(
   },
   30000
 );
+
+// A synthetic scraper returning generated `data:` master playlists, as DualSync-style scrapers do:
+// a video variant joined with audio and subtitles served apart. Example hosts only.
+const INLINE_BUNDLE = `
+function master(token, audioHost) {
+  var q = '?t=' + token;
+  return '#EXTM3U\\n' +
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="Italiano",LANGUAGE="it",DEFAULT=YES,URI="https://' + audioHost + '/a/it.m3u8' + q + '"\\n' +
+    '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="sub",NAME="Italiano",LANGUAGE="it",URI="https://cdn.media.example.com/s/it.m3u8' + q + '"\\n' +
+    '#EXT-X-STREAM-INF:BANDWIDTH=5000000,AUDIO="aud",SUBTITLES="sub"\\n' +
+    'https://cdn.media.example.com/v/1080.m3u8' + q + '\\n';
+}
+function getStreams() {
+  return fetch('https://api.example.com/3/token').then(function (res) { return res.json(); })
+    .then(function (found) {
+      var data = 'data:application/vnd.apple.mpegurl;base64,';
+      return [
+        { name: 'Dual', title: 'Example Movie 1080p', type: 'hls',
+          url: data + btoa(master(found.token, 'audio.media.example.com')),
+          headers: { Referer: 'https://site.example.com/' } },
+        { name: 'Elsewhere', title: 'Example Movie other audio',
+          url: data + btoa(master(found.token, 'other.example.net')) },
+        { name: 'Relative', title: 'Example Movie relative',
+          url: data + btoa('#EXTM3U\\n#EXT-X-STREAM-INF:BANDWIDTH=1\\nv.m3u8\\n') },
+      ];
+    });
+}
+globalThis.getStreams = getStreams;
+`;
+
+it('takes a data: master playlist whose URIs are all on approved hosts, and renews it', async () => {
+  let token = 0;
+  const client = await install(async url => {
+    if (url.host === 'repo.example.com')
+      return url.pathname === '/manifest.json' ? json(REPOSITORY) : new Response(INLINE_BUNDLE);
+    if (url.href === 'https://api.example.com/3/token') return json({ token: ++token });
+    return new Response('not found', { status: 404 });
+  });
+  const id = 'example-hls';
+  await client.updateProvider({
+    id,
+    enabled: true,
+    settings: { allowedHosts: 'api.example.com,*.media.example.com' },
+  });
+  const test = await client.testProvider({ id });
+  expect(test.message).toContain('3 streams, 1 usable');
+  expect(test.message).toContain(
+    'Streams on unapproved hosts: other.example.net, invalid inline playlist'
+  );
+
+  const found: SourceCandidate[] = [];
+  for await (const item of client.search({ ...movie, acceptHttp: true }))
+    if (item.type === 'candidate') found.push(item.candidate);
+  expect(found).toHaveLength(1);
+  const ref = found[0]!.httpRef!;
+  const link = await client.resolveHttp({ ref });
+  expect(link).toMatchObject({
+    url: `https://cdn.media.example.com/v/1080.m3u8?t=${token}`,
+    format: 'hls',
+    headers: { referer: 'https://site.example.com/' },
+  });
+  expect(link.playlist).toContain(`https://audio.media.example.com/a/it.m3u8?t=${token}`);
+  expect(link.playlist).toContain('#EXT-X-MEDIA:TYPE=SUBTITLES');
+
+  // Renewal asks the script again and picks the same master, with its fresh tokens.
+  const renewed = await client.renewHttp({ ref });
+  expect(renewed.url).toBe(`https://cdn.media.example.com/v/1080.m3u8?t=${token}`);
+  expect(renewed.playlist).toContain(`/a/it.m3u8?t=${token}`);
+  expect(renewed.playlist).not.toBe(link.playlist);
+
+  // Revoking a host only the master's audio is on revokes the sealed link.
+  await client.updateProvider({
+    id,
+    settings: { allowedHosts: 'api.example.com,cdn.media.example.com' },
+  });
+  await expect(client.resolveHttp({ ref })).rejects.toThrow('no longer available');
+});
+
+it('renews inline masters that share their video but not their audio, each its own', async () => {
+  let token = 0;
+  const bundle = INLINE_BUNDLE.replace(
+    /return \[\n[\s\S]*?\n {6}\];/,
+    `return ['audio-a', 'audio-b'].map(function (host) {
+        return { name: 'Dual', title: 'Example Movie 1080p', type: 'hls',
+          url: data + btoa(master(found.token, host + '.media.example.com')) };
+      });`
+  );
+  const client = await install(async url => {
+    if (url.host === 'repo.example.com')
+      return url.pathname === '/manifest.json' ? json(REPOSITORY) : new Response(bundle);
+    if (url.href === 'https://api.example.com/3/token') return json({ token: ++token });
+    return new Response('not found', { status: 404 });
+  });
+  await client.updateProvider({
+    id: 'example-hls',
+    enabled: true,
+    settings: { allowedHosts: 'api.example.com,*.media.example.com' },
+  });
+  const refs: string[] = [];
+  for await (const item of client.search({ ...movie, acceptHttp: true }))
+    if (item.type === 'candidate') refs.push(item.candidate.httpRef!);
+  expect(refs).toHaveLength(2);
+  const hosts: string[] = [];
+  for (const ref of refs) {
+    const before = /audio-[ab]/.exec((await client.resolveHttp({ ref })).playlist!)![0];
+    const renewed = await client.renewHttp({ ref });
+    expect(renewed.playlist).toContain(`https://${before}.media.example.com/a/it.m3u8?t=${token}`);
+    hosts.push(before);
+  }
+  expect(hosts.sort()).toEqual(['audio-a', 'audio-b']);
+});

@@ -75,6 +75,10 @@ Addons are searched by IMDb id, and for anime also by Kitsu id when the addon su
 
 Administrators can enable or disable providers, test whether they respond, change their order, edit supported settings, and remove user-added providers. Provider repositories can also distribute provider definitions and updates.
 
+When a movie or episode already has playable sources, Miauwatch can start playback while it checks providers for the viewer’s preferred audio language. Newly found sources become available for selection without interrupting playback.
+
+Enable **Prefer HTTP sources** (`SOURCE_PREFER_HTTP`, off by default) to favor compatible direct links over torrents with comparable audio and playback requirements. Torrents remain available as a fallback. The allowed transports setting always takes precedence.
+
 Miauwatch limits requests, caches results, and temporarily backs off from failing providers. Background searches share the available request budget with interactive searches, so background work does not use every request allowance.
 
 ## FlareSolverr support

@@ -39,7 +39,8 @@ const MAX_FILE_REF = 15000;
  * regardless. Loop bounds: ≤ tracks + headers re-seals.
  * Mirrors are never dropped here: with no headers or subtitles left, the media term at its
  * ingestion-bounded worst (href escaped ≤16,384 + mirrors escaped ≤4,000 + provider ≤318 +
- * JSON structure) seals to ~27.8k, under the guard cap (measured 27,634).
+ * JSON structure) seals to ~27.8k, under the guard cap (measured 27,634). An inline playlist
+ * shares the href's 16,384 (`httpLink` budgets the two together) and is never dropped either.
  */
 /**
  * What renewing an expired link needs: the provider query that found it and the file it named,

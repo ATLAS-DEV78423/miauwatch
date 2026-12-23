@@ -21,6 +21,19 @@ export const preferences: Translation<typeof english> = {
   'preferences.sourceStats': 'Dettagli della fonte in tempo reale',
   'preferences.sourceStatsDescription':
     'Durante la riproduzione, mostra sopra la barra di avanzamento i seeder, i leecher e le velocità di download e upload della fonte.',
+  'preferences.dualSource': 'Cerca una qualità video migliore',
+  'preferences.dualSourceDescription':
+    "Quando scegli un audio diverso dall'originale, cerca in background una copia più nitida del film e passa a quella con il tuo audio sincronizzato.",
+  'preferences.playback': 'Riproduzione',
+  'preferences.maxVideoQuality': 'Qualità video massima',
+  'preferences.maxVideoQualityDescription':
+    "Le fonti superiori vengono riprodotte solo se non c'è altro, e la ricerca di una qualità video migliore si ferma qui.",
+  'preferences.anyQuality': 'Qualsiasi',
+  'preferences.maxBitrate': 'Bitrate massimo',
+  'preferences.maxBitrateDescription':
+    "Quanto regge la tua connessione: le fonti oltre questo valore vengono riprodotte solo se non c'è altro. Sostituisce il limite del dispositivo.",
+  'preferences.deviceBitrate': 'Quello del dispositivo',
+  'preferences.megabits': '{value} Mbit/s',
   'preferences.audio': 'Audio',
   'preferences.subtitles': 'Sottotitoli',
   'preferences.moviesAndShows': 'Film e serie TV',

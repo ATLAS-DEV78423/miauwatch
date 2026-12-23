@@ -104,6 +104,36 @@ describe('PreloadIntentService', () => {
     }
   });
 
+  it("prepares again for a remaining viewer whose profile chooses the audio, not the first's", async () => {
+    jest.useFakeTimers();
+    const prepare = jest.fn(async (_playable: unknown, _options: { userId: string }) => ({
+      source: { id: 1 },
+    }));
+    const service = new PreloadIntentService({ prepare } as never);
+    const named = { audioLanguage: 'it', allowHevc: false };
+    try {
+      service.update('first', 'session', 'one', intent(1));
+      service.update('second', 'session', 'two', intent(1));
+      await jest.advanceTimersByTimeAsync(0);
+      expect(prepare.mock.calls.map(([, options]) => options.userId)).toEqual(['first']);
+      service.remove('first', 'session', 'one', 1);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(prepare.mock.calls.map(([, options]) => options.userId)).toEqual(['first', 'second']);
+
+      // A language the client names is the same for both
+      prepare.mockClear();
+      service.update('first', 'session', 'one', { ...intent(2), preferences: named });
+      service.update('second', 'session', 'two', { ...intent(2), preferences: named });
+      await jest.advanceTimersByTimeAsync(0);
+      const asked = prepare.mock.calls.length;
+      service.remove('first', 'session', 'one', 2);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(prepare).toHaveBeenCalledTimes(asked);
+    } finally {
+      service.close();
+    }
+  });
+
   it('applies audio and device preferences and rechecks the same title when they change', async () => {
     jest.useFakeTimers();
     // Runs until aborted, as a real preparation does

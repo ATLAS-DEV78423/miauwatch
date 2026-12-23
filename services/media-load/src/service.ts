@@ -317,6 +317,10 @@ export function createMediaLoadService(options: MediaLoadServiceOptions = {}): {
       ),
     remuxStatus: ({ sourceId, filePath }) => engine().remux.find(sourceId, filePath),
     remuxChanged: emit => engine().remux.onChange(emit),
+    requestSync: ({ request, priority }, ctx) =>
+      engineCall(ctx, () => engine().sync.request(request, priority)),
+    syncStatus: ({ key }) => engine().sync.find(key),
+    syncChanged: emit => engine().sync.onChange(emit),
     readRemux: ({ sourceId, filePath, name }, ctx) =>
       engineCall(ctx, () =>
         engine().remux.read(sourceId, filePath, name, ctx.headers.get('range') ?? undefined)

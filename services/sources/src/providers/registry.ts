@@ -27,6 +27,15 @@ const budgetSettings: ProviderSetting[] = [
   { name: 'dailyBudget', type: 'text', label: 'Daily request budget (blank for default)' },
   { name: 'perMinute', type: 'text', label: 'Requests per minute (blank for default)' },
 ];
+/** For providers whose results can be direct http links. */
+const httpSettings: ProviderSetting[] = [
+  {
+    name: 'connections',
+    type: 'select',
+    label: 'Parallel connections per http download (1 for hosts that revoke parallel reads)',
+    options: { '1': '1', '2': '2', '3': '3' },
+  },
+];
 export class Registry {
   private built = new Map<string, { key: string; provider: Provider }>();
   constructor(
@@ -63,6 +72,7 @@ export class Registry {
       default: automatic.join(',') || '*',
     });
     if (row.kind === 'script') schema.push(...scriptSettings);
+    if (row.kind === 'script' || row.kind === 'stremio') schema.push(...httpSettings);
     if (row.kind === 'torznab') schema.push(...torznabSettings);
     if (row.kind === 'stremio') schema.push(...stremioSettings);
     if (row.kind === 'cardigann') {
@@ -117,9 +127,11 @@ export class Registry {
   }
   private base(row: ProviderRow, settings: Record<string, string | boolean>): Provider | null {
     const definition = this.definition(row);
-    // Ranking overrides do not change provider credentials, capabilities or cached manifests.
+    // Ranking overrides and download limits do not change provider credentials, capabilities or
+    // cached manifests.
     settings = { ...settings };
     delete settings.targetLanguages;
+    delete settings.connections;
     if (row.kind === 'script' && definition.script)
       return new ScriptProvider(row.id, row.name, this.store, definition.script, options(settings));
     const key = JSON.stringify([row.version, definition, settings]);
@@ -191,7 +203,9 @@ export class Registry {
           ? []
           : languageCodes(override.split(','))
         : this.automaticLanguages(definition, base);
+    const connections = Number(settings.connections);
     return Object.assign(Object.create(base) as Provider, {
+      ...(connections >= 1 && connections <= 3 ? { connections } : {}),
       targetLanguages: hintOnly ? [] : targetLanguages,
       languageHint: hintOnly ? targetLanguages[0] : undefined,
       id: row.id,

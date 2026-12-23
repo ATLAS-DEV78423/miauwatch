@@ -14,7 +14,9 @@ const {
   stopAudioPlayback,
   searchSubtitles,
   requestAvailability,
+  reportOutOfSync,
 } = vi.hoisted(() => ({
+  reportOutOfSync: vi.fn(),
   requestAvailability: vi.fn(),
   searchSubtitles: vi.fn(),
   createSession: vi.fn(),
@@ -31,6 +33,7 @@ vi.mock('@features/player/api/playback.api', async () => {
     // The audio panel's sources load only once it opens
     useGetAudioSourcesQuery: () => ({ data: undefined, isError: false }),
     useSearchAudioSourcesMutation: () => [vi.fn(), { isLoading: false, isError: false }],
+    useReportOutOfSyncMutation: () => [reportOutOfSync],
     useCreateSessionMutation: () => {
       const [result, setResult] = React.useState<{ data?: CreatePlaybackSessionResponse }>({});
       const [requestVersion, setRequestVersion] = React.useState(0);
@@ -1390,6 +1393,47 @@ describe('PlayerView', () => {
     video.currentTime = 0;
     fireEvent.timeUpdate(video);
     expect(screen.getByRole('slider', { name: 'Seek' })).toHaveValue('45');
+  });
+
+  it('reports a synced track out of sync and plays the release its audio comes from', async () => {
+    const synced = {
+      ...session,
+      delivery: {
+        mode: 'audio-transcode',
+        audioCodec: 'aac',
+        durationSeconds: 120,
+        mimeType: 'video/mp4',
+        defaultAudioTrackIndex: 1,
+        audioTracks: [
+          { index: 0, language: 'eng', title: null, codec: 'aac', channels: 2, isDefault: true },
+          {
+            index: 1,
+            language: 'ita',
+            title: null,
+            codec: 'aac',
+            channels: 2,
+            isDefault: false,
+            synced: true,
+            syncedFrom: 9,
+          },
+        ],
+      },
+    };
+    createSession.mockReturnValue({ unwrap: () => Promise.resolve(synced) });
+    render(<PlayerView playable={playable} title="Synced" onBack={vi.fn()} />);
+    await screen.findByLabelText('Synced');
+    fireEvent.click(screen.getByRole('button', { name: 'Audio' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Italian tracks and sources' }));
+    const calls = createSession.mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Report out of sync' }));
+
+    expect(reportOutOfSync).toHaveBeenCalledWith({
+      playbackId: session.playbackId,
+      fromSourceId: 9,
+      language: 'it',
+    });
+    await waitFor(() => expect(createSession.mock.calls.length).toBe(calls + 1));
+    expect(createSession.mock.lastCall?.[0]).toMatchObject({ sourceId: 9 });
   });
 
   it.each([

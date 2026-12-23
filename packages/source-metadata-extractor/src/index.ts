@@ -3,6 +3,7 @@ export { type AnimeRelease, namesOtherTitle, parseAnimeRelease } from './core/an
 export { extractSourceMetadata } from './core/extractor';
 
 // Export all types
+export { RELEASE_LANGUAGE_CODES, releaseLanguageCode } from './release-language';
 export * from './types';
 
 // Utility functions

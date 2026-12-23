@@ -706,6 +706,92 @@ describe('SourceService', () => {
     });
   });
 
+  it('returns a cached movie immediately, sharing a background refresh per language and storing late results', async () => {
+    const {
+      service,
+      mockMovie,
+      mockSourcesClient,
+      mockContentSourceRepository,
+      mockMovieRepository,
+    } = setupTest();
+    const gate = Promise.withResolvers<void>();
+    mockSourcesClient.search.mockImplementation(async function* () {
+      await gate.promise;
+      yield candidateItem();
+      yield summaryItem;
+    });
+    const movie = { ...mockMovie, contentDirectoriesSearched: ['indexer-a'] };
+    const lookup = (language: string) =>
+      service.getSourcesForMovieWithOnDemandSearch(movie, 3000, language);
+    expect(await lookup('it')).toHaveLength(2);
+    await lookup('it');
+    await lookup('fr');
+    await jest.advanceTimersByTimeAsync(0);
+    expect(mockSourcesClient.search.mock.calls.map(([r]) => r.audioLanguage)).toEqual(['it', 'fr']);
+    expect(mockSourcesClient.search.mock.calls[0][0]).toMatchObject({ supplemental: true });
+    expect(mockContentSourceRepository.upsertForMovie).not.toHaveBeenCalled();
+    gate.resolve();
+    await jest.advanceTimersByTimeAsync(0);
+    expect(mockContentSourceRepository.upsertForMovie).toHaveBeenCalledTimes(2);
+    expect(mockMovieRepository.recordSourceSearch).not.toHaveBeenCalled();
+  });
+
+  it('checks audio coverage for cached episodes without waiting for remote results or searching local-only requests', async () => {
+    const { service, mockDatabase, mockSourcesClient, mockContentSource1 } = setupTest();
+    const gate = Promise.withResolvers<void>();
+    mockSourcesClient.search.mockImplementation(async function* () {
+      await gate.promise;
+      yield summaryItem;
+    });
+    const match = { source: mockContentSource1, matchKind: 'single', videoFilePath: 'episode.mkv' };
+    (mockDatabase.getEpisodeSourceRepository().findByEpisodeId as jest.Mock).mockResolvedValue([
+      match,
+    ]);
+    const episode = {
+      episodeId: 77,
+      showTmdbId: 23,
+      showImdbId: 'tt1234567',
+      seasonNumber: 1,
+      episodeNumber: 3,
+      audioLanguage: 'it',
+    };
+    await service.getSourcesForEpisodeWithOnDemandSearch({ ...episode, localOnly: true });
+    expect(mockSourcesClient.search).not.toHaveBeenCalled();
+    expect(await service.getSourcesForEpisodeWithOnDemandSearch(episode)).toEqual([match]);
+    await service.getSourcesForEpisodeWithOnDemandSearch(episode);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(mockSourcesClient.search).toHaveBeenCalledTimes(1);
+    expect(mockSourcesClient.search.mock.calls[0][0]).toMatchObject({
+      audioLanguage: 'it',
+      supplemental: true,
+      episode: 3,
+    });
+    gate.resolve();
+    await jest.advanceTimersByTimeAsync(0);
+  });
+
+  it('refreshes for preferred HTTP without requiring an audio choice and respects the transport ceiling', async () => {
+    const { service, mockMovie, mockConfigService, mockSourcesClient } = setupTest();
+    let ceiling = 'all';
+    mockConfigService.get.mockImplementation(((key: string) =>
+      key === 'SOURCE_PREFER_HTTP'
+        ? true
+        : key === 'SOURCE_ALLOWED_TRANSPORTS'
+          ? ceiling
+          : undefined) as never);
+    await service.getSourcesForMovieWithOnDemandSearch({
+      ...mockMovie,
+      contentDirectoriesSearched: [],
+    });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(mockSourcesClient.search.mock.calls[0][0]).toMatchObject({
+      supplemental: true,
+      preferHttp: true,
+    });
+    ceiling = 'torrent-only';
+    expect(service.preferHttp()).toBe(false);
+  });
+
   describe('admin transport ceiling', () => {
     const withCeiling = (ceiling: string) => {
       const mocks = setupTest();

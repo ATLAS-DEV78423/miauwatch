@@ -13,7 +13,7 @@ import { Quality, VideoCodec } from '@miauwatch/source-metadata-extractor';
 import { afterEach, expect, it } from 'bun:test';
 
 import { mergeCandidate, toCandidate } from '../src/normalize/candidate';
-import { httpLink, httpSourceHash } from '../src/normalize/http-link';
+import { dataPlaylist, httpLink, httpSourceHash, inlineHlsLink } from '../src/normalize/http-link';
 import { streamToResult } from '../src/providers/stremio/stremio';
 import type { Provider } from '../src/providers/types';
 import { createSourcesService } from '../src/service';
@@ -303,6 +303,17 @@ it('resolves an http source to its link while its provider is configured', async
     url: URL_STREAM.url,
     headers: { referer: 'https://site.example/' },
   });
+  // The provider's connection limit is read when the link is resolved, so it applies to sources
+  // found before it was set.
+  await client.updateProvider({ id: view.id, settings: { connections: '1' } });
+  expect(await client.resolveHttp({ ref: candidate!.httpRef! })).toMatchObject({
+    connections: 1,
+  });
+  await expect(
+    client.updateProvider({ id: view.id, settings: { connections: '9' } })
+  ).rejects.toThrow();
+  await client.updateProvider({ id: view.id, settings: { connections: '' } });
+  expect(await client.resolveHttp({ ref: candidate!.httpRef! })).not.toHaveProperty('connections');
   const notFound = async (ref: string) =>
     isContractError(
       await client.resolveHttp({ ref }).catch((error: unknown) => error),
@@ -866,6 +877,92 @@ it('bounds the sealed http ref against JSON escaping of headers and URL', () => 
   expect(payload.headers).toEqual({});
   expect(payload.url).toBe(escaped.url);
   expect(payload.mirrors).toEqual(escaped.mirrors);
+});
+
+// A synthetic master joining a video variant with audio and subtitles served apart.
+const inlineMaster = (token: string, audio = 'a/it.m3u8') =>
+  '#EXTM3U\n' +
+  `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="Italiano",LANGUAGE="it",DEFAULT=YES,URI="https://cdn.example/${audio}?t=${token}"\n` +
+  `#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="sub",NAME="Italiano",LANGUAGE="it",URI="https://subs.example/s/it.m3u8?t=${token}"\n` +
+  '#EXT-X-STREAM-INF:BANDWIDTH=5000000,AUDIO="aud",SUBTITLES="sub"\n' +
+  `https://cdn.example/v/1080.m3u8?t=${token}\n`;
+const base64Url = (text: string) =>
+  `data:application/vnd.apple.mpegurl;base64,${Buffer.from(text).toString('base64')}`;
+
+it('takes a data: master playlist whose URIs are all absolute', () => {
+  const master = inlineMaster('1');
+  const link = inlineHlsLink(base64Url(master), { Referer: 'https://site.example/' })!;
+  expect(link).toEqual({
+    url: 'https://cdn.example/v/1080.m3u8?t=1',
+    headers: { referer: 'https://site.example/' },
+    format: 'hls',
+    playlist: master,
+  });
+  // Percent-encoded works too, and the link re-validates as sealed.
+  expect(inlineHlsLink(`data:application/x-mpegURL,${encodeURIComponent(master)}`)?.playlist).toBe(
+    master
+  );
+  expect(httpLink(link.url, link.headers, link)).toEqual(link);
+  // A relative URI has nothing to resolve against; another scheme or credentials are refused.
+  for (const bad of [
+    master.replace('https://cdn.example/a/it.m3u8', 'a/it.m3u8'),
+    master.replace('https://cdn.example/v/1080.m3u8', '/v/1080.m3u8'),
+    master.replace('https://subs.example', 'ftp://subs.example'),
+    master.replace('https://cdn.example/v', 'https://user:pw@cdn.example/v'),
+  ])
+    expect(inlineHlsLink(base64Url(bad))).toBeNull();
+  // Not a master, not a playlist, a foreign media type or bad base64: refused.
+  expect(inlineHlsLink(base64Url('#EXTM3U\n#EXTINF:6,\nhttps://cdn.example/0.ts\n'))).toBeNull();
+  expect(dataPlaylist(`data:text/html;base64,${btoa(master)}`)).toBeNull();
+  expect(dataPlaylist('data:application/vnd.apple.mpegurl;base64,%%%')).toBeNull();
+  expect(dataPlaylist(`data:,${encodeURIComponent('<html>')}`)).toBeNull();
+  // The sealed playlist must name the url it travels with.
+  expect(httpLink('https://cdn.example/other.m3u8', {}, { playlist: master })).toBeNull();
+  expect(httpLink(link.url, {}, { playlist: 42 })).toBeNull();
+});
+
+it('budgets an inline playlist with its url and seals it under the guard cap', () => {
+  const { seal: realSeal, open } = createSeal('unused', 'test');
+  const pad = (size: number) =>
+    inlineMaster('1').replace(
+      '#EXTM3U\n',
+      `#EXTM3U\n#EXT-X-SESSION-DATA:DATA-ID="x",VALUE="${'x'.repeat(size)}"\n`
+    );
+  // Just past the shared budget: refused. Within it: kept whole.
+  expect(inlineHlsLink(base64Url(pad(16000)))).toBeNull();
+  const big = inlineHlsLink(
+    base64Url(pad(15000)),
+    { 'x-h0': 'a'.repeat(4096), 'x-h1': 'a'.repeat(3888) },
+    { subtitles: [{ url: 'https://subs.example/en.vtt', language: 'en' }] }
+  )!;
+  expect(big.playlist).toBe(pad(15000));
+  const candidate = toCandidate(
+    { title: 'Example Movie 2020 1080p', link: big, size: 0 },
+    provider,
+    'imdb',
+    { kind: 'movie' },
+    { ...movie, acceptHttp: true },
+    realSeal
+  )!;
+  expect(candidate.httpRef!.length).toBeLessThanOrEqual(31000);
+  const payload = JSON.parse(open(candidate.httpRef!));
+  expect(payload.playlist).toBe(big.playlist);
+  expect(payload.url).toBe(big.url);
+});
+
+it('knows an inline playlist by every location it names, not by its tokens', () => {
+  const hash = (master: string) =>
+    httpSourceHash('script-x', 'Example.ts', 0, inlineHlsLink(base64Url(master))!);
+  expect(hash(inlineMaster('1'))).toBe(hash(inlineMaster('2')));
+  expect(hash(inlineMaster('1', 'a/en.m3u8'))).not.toBe(hash(inlineMaster('1')));
+  // A plain link at the variant is another source than the master joining it with audio.
+  expect(
+    httpSourceHash('script-x', 'Example.ts', 0, {
+      url: 'https://cdn.example/v/1080.m3u8',
+      headers: {},
+      format: 'hls',
+    })
+  ).not.toBe(hash(inlineMaster('1')));
 });
 
 it('charges mirrors at their JSON-escaped size so the zero-header media term fits', () => {

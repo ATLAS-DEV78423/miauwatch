@@ -25,6 +25,12 @@ const MAX_URL = 8192;
 // carry are budgeted too: url (8192) + headers (8000) + mirrors (4000) stays well under it.
 const MAX_HEADER_BYTES = 8000;
 
+// An inline playlist names `url` among its own URIs, so the two share the budget a url alone
+// had at its JSON-escaped worst: the sealed media term stays the same size.
+const MAX_INLINE_PLAYLIST_TERM = 16384;
+/** A `data:` URL carrying a playlist, before decoding. */
+export const MAX_DATA_URL = 32768;
+
 const MAX_MIRRORS = 10;
 const MAX_MIRROR_BYTES = 512;
 const MAX_MIRRORS_BYTES = 4000;
@@ -41,14 +47,30 @@ const MAX_TEXT = 128;
  * `extras` may say the link is an HLS playlist (`format`), and give its `mirrors`,
  * `stripPrefixUntilTsSync`, sanitized `subtitles` and `skip` windows; a URL ending in
  * `.m3u8` is HLS unless it says otherwise. Bad subtitles/skip drop individually.
+ *
+ * `extras.playlist` is an inline HLS master playlist (see `inlineHlsLink`): kept only when it is
+ * a master whose URIs are all absolute http(s), `url` is one of them, and the two fit their
+ * budget; otherwise the whole link is refused. A link with one is always HLS.
  */
 export function httpLink(url: unknown, headers?: unknown, extras?: unknown): HttpLink | null {
   const parsed = httpUrl(url);
   if (!parsed) return null;
   const clean = cleanHeaders(headers);
   const given = (extras && typeof extras === 'object' ? extras : {}) as Record<string, unknown>;
-  const format =
-    given.format === 'hls' || given.format === 'file'
+  let playlist: string | undefined;
+  if (given.playlist !== undefined) {
+    if (typeof given.playlist !== 'string') return null;
+    const uris = playlistUris(given.playlist);
+    if (!uris?.some(uri => uri.href === parsed.href)) return null;
+    const cost =
+      Buffer.byteLength(JSON.stringify(given.playlist)) +
+      Buffer.byteLength(JSON.stringify(parsed.href));
+    if (cost > MAX_INLINE_PLAYLIST_TERM) return null;
+    playlist = given.playlist;
+  }
+  const format = playlist
+    ? 'hls'
+    : given.format === 'hls' || given.format === 'file'
       ? given.format
       : /\.m3u8$/i.test(parsed.pathname)
         ? 'hls'
@@ -81,10 +103,91 @@ export function httpLink(url: unknown, headers?: unknown, extras?: unknown): Htt
     url: parsed.href,
     headers: clean,
     format,
+    ...(playlist ? { playlist } : {}),
     ...(mirrors.length ? { mirrors } : {}),
     ...(given.stripPrefixUntilTsSync === true ? { stripPrefixUntilTsSync: true } : {}),
     ...extra,
   };
+}
+
+/**
+ * A provider's `data:` HLS master playlist (base64 or percent-encoded) as a link: the playlist
+ * travels in `playlist`, and `url` is its first variant, which the link's host, credentials and
+ * identity go by. Null when it is not a bounded master with only absolute http(s) URIs.
+ */
+export function inlineHlsLink(
+  dataUrl: string,
+  headers?: unknown,
+  extras?: Record<string, unknown>
+): HttpLink | null {
+  const text = dataPlaylist(dataUrl);
+  const variant = text === null ? undefined : masterVariants(text)[0];
+  if (!variant) return null;
+  return httpLink(variant, headers, { ...extras, format: 'hls', playlist: text });
+}
+
+/** The text of a `data:` URL holding an M3U playlist, or null. */
+export function dataPlaylist(dataUrl: string): string | null {
+  if (dataUrl.length > MAX_DATA_URL) return null;
+  const match = /^data:([^,]*),(.*)$/is.exec(dataUrl);
+  if (!match) return null;
+  const meta = match[1]!.split(';').map(part => part.trim().toLowerCase());
+  const type = meta[0]!;
+  if (type && !/mpegurl$/.test(type) && type !== 'text/plain') return null;
+  let text: string;
+  try {
+    if (meta.slice(1).includes('base64')) {
+      const payload = match[2]!.replace(/\s+/g, '');
+      if (!/^[A-Za-z0-9+/_-]*={0,2}$/.test(payload)) return null;
+      text = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(payload, 'base64'));
+    } else text = decodeURIComponent(match[2]!);
+  } catch {
+    return null;
+  }
+  return text.replace(/^\uFEFF/, '').startsWith('#EXTM3U') ? text : null;
+}
+
+const playlistLines = (text: string) =>
+  text
+    .replace(/^\uFEFF/, '')
+    .split(/\r?\n/)
+    .map(line => line.trim());
+
+/** A master playlist's variant URIs, in order, as written. */
+function masterVariants(text: string): string[] {
+  const lines = playlistLines(text);
+  const variants: string[] = [];
+  for (const [index, line] of lines.entries()) {
+    if (!line.startsWith('#EXT-X-STREAM-INF')) continue;
+    const uri = lines.slice(index + 1).find(next => next && !next.startsWith('#'));
+    if (uri && !variants.includes(uri)) variants.push(uri);
+  }
+  return variants;
+}
+
+/**
+ * Every URI an inline master playlist names (its variants, and the `URI` of any tag: renditions,
+ * I-frame streams, session data), each absolute http(s) without credentials. Null when it is not
+ * a master playlist, names none, or any URI is relative or another scheme: there is no base to
+ * resolve it against.
+ */
+export function playlistUris(text: string): URL[] | null {
+  const lines = playlistLines(text);
+  if (lines[0] !== '#EXTM3U' || !lines.some(line => line.startsWith('#EXT-X-STREAM-INF')))
+    return null;
+  const written: string[] = [];
+  for (const line of lines) {
+    if (!line) continue;
+    if (!line.startsWith('#')) written.push(line);
+    else for (const [, uri] of line.matchAll(/(?:^|[:,])URI="([^"]*)"/g)) written.push(uri!);
+  }
+  const uris: URL[] = [];
+  for (const raw of written) {
+    const url = /^https?:\/\//i.test(raw) ? httpUrl(raw) : null;
+    if (!url) return null;
+    if (!uris.some(known => known.href === url.href)) uris.push(url);
+  }
+  return uris.length ? uris : null;
 }
 
 /** Headers the engine may send: lowercased plain strings; reserved/malformed dropped. */
@@ -224,6 +327,17 @@ function httpUrl(value: unknown): URL | null {
 }
 
 /**
+ * Every location a link names, without queries (they change as it is re-signed): an inline
+ * playlist's are all its URIs, so a master with another audio or subtitles differs.
+ */
+export function linkLocations(link: Pick<HttpLink, 'playlist' | 'url'>): string[] {
+  return (link.playlist ? (playlistUris(link.playlist) ?? []) : [new URL(link.url)])
+    .map(url => url.origin + url.pathname)
+    .filter((location, index, all) => all.indexOf(location) === index)
+    .sort();
+}
+
+/**
  * The key an http source is known by where sources are keyed by info hash: the provider, the
  * file (name, size, and the link's path, as a size and name alone say little of an HLS stream)
  * and the title and episode it was found for, so two titles' files at one generic path differ. Stable across link refreshes that only change the query
@@ -236,7 +350,6 @@ export function httpSourceHash(
   link: HttpLink,
   episode?: { tmdbId?: number; season?: number; episode?: number }
 ): string {
-  const url = new URL(link.url);
   return createHash('sha1')
     .update(
       [
@@ -244,7 +357,7 @@ export function httpSourceHash(
         provider,
         filename,
         size,
-        url.origin + url.pathname,
+        linkLocations(link).join('\n'),
         episode?.tmdbId ?? '',
         episode?.season ?? '',
         episode?.episode ?? '',

@@ -1,4 +1,4 @@
-import type { RemuxStatus } from '@miauwatch/service-contracts';
+import type { RemuxStatus, RemuxSyncedTrack } from '@miauwatch/service-contracts';
 
 import type { PlaybackDelivery, ProbeResult } from './audio-playback.service';
 import {
@@ -17,6 +17,16 @@ const stream = (
   codec_name: string,
   extra: Partial<NonNullable<ProbeResult['streams']>[number]> = {}
 ) => ({ codec_type, codec_name, ...extra });
+
+/** Italian laid in from another release. */
+const italian: RemuxSyncedTrack = {
+  source: { sourceId: 8, filePath: 'film.ita.mkv', matchKind: 'movie' },
+  audioIndex: 0,
+  pieces: [{ aStart: 0, aEnd: 60, bStart: 9.08, rate: 1 }],
+  channels: 6,
+  language: 'ita',
+  title: null,
+};
 
 const mobland: ProbeResult = {
   format: { duration: '3539.5', format_name: 'matroska,webm' },
@@ -83,31 +93,35 @@ describe('remuxPlan', () => {
   });
 
   it('merges sidecars past the embedded indices, mapped by extension with their flags', () => {
-    const plan = remuxPlan(mobland, [
-      { path: 'S01E02.en.vtt', language: 'en', release: 'S01E02.en.vtt', hearingImpaired: false },
-      {
-        path: 'S01E02.fr.forced.srt',
-        language: 'fr',
-        release: 'S01E02.fr.forced.srt',
-        hearingImpaired: true,
-        forced: true,
-      },
-      {
-        path: 'S01E02.ja.ass',
-        language: 'ja',
-        release: 'S01E02.ja.ass',
-        hearingImpaired: false,
-        styled: true,
-      },
-      {
-        path: 'S01E02.de.ssa',
-        language: 'de',
-        release: 'S01E02.de.ssa',
-        hearingImpaired: false,
-        styled: true,
-      },
-      { path: 'S01E02.es.txt', language: 'es', release: 'S01E02.es.txt', hearingImpaired: false },
-    ])!;
+    const plan = remuxPlan(
+      mobland,
+      [],
+      [
+        { path: 'S01E02.en.vtt', language: 'en', release: 'S01E02.en.vtt', hearingImpaired: false },
+        {
+          path: 'S01E02.fr.forced.srt',
+          language: 'fr',
+          release: 'S01E02.fr.forced.srt',
+          hearingImpaired: true,
+          forced: true,
+        },
+        {
+          path: 'S01E02.ja.ass',
+          language: 'ja',
+          release: 'S01E02.ja.ass',
+          hearingImpaired: false,
+          styled: true,
+        },
+        {
+          path: 'S01E02.de.ssa',
+          language: 'de',
+          release: 'S01E02.de.ssa',
+          hearingImpaired: false,
+          styled: true,
+        },
+        { path: 'S01E02.es.txt', language: 'es', release: 'S01E02.es.txt', hearingImpaired: false },
+      ]
+    )!;
     // mobland has 4 subtitle streams (eia_608 at 3 is dropped, trailing): allocation
     // starts past every embedded stream index, dropped kinds included, at 4.
     expect(plan.subtitles).toHaveLength(7);
@@ -178,6 +192,7 @@ describe('remuxPlan', () => {
             ...codecs.map(codec => stream('subtitle', codec)),
           ],
         },
+        [],
         [sidecar]
       )!.subtitles.map(track => track.subtitleIndex);
     // Dropped kind in the middle: kept 0 and 2, allocation at the stream count, 3.
@@ -201,7 +216,7 @@ describe('remuxPlan', () => {
       release: 'a.en.vtt',
       hearingImpaired: false,
     };
-    expect(remuxPlan(playable, [sidecar])).toBeNull();
+    expect(remuxPlan(playable, [], [sidecar])).toBeNull();
   });
 
   it('caps embedded plus external tracks at 999, dropping later sidecars', () => {
@@ -211,7 +226,7 @@ describe('remuxPlan', () => {
       release: `a.${index}.vtt`,
       hearingImpaired: false,
     }));
-    const subtitles = remuxPlan(mobland, sidecars)!.subtitles;
+    const subtitles = remuxPlan(mobland, [], sidecars)!.subtitles;
     expect(subtitles).toHaveLength(999);
     // 3 embedded kept (indices 0-2, eia_608@3 dropped), externals take 4..999.
     expect(subtitles.at(-1)).toMatchObject({
@@ -235,6 +250,46 @@ describe('remuxPlan', () => {
     expect(
       remuxPlan({ format: { duration: '60' }, streams: [stream('video', 'h264')] })
     ).toBeNull();
+  });
+});
+
+describe('synced tracks in the plan', () => {
+  const playable: ProbeResult = {
+    format: { duration: '60' },
+    streams: [stream('video', 'h264'), stream('audio', 'aac', { tags: { language: 'eng' } })],
+  };
+
+  it('makes a remux worth building for a file the TV already plays', () => {
+    const plan = remuxPlan(playable, [italian])!;
+    expect(plan.audio).toEqual([expect.objectContaining({ audioIndex: 0, copy: true })]);
+    expect(plan.synced).toEqual([italian]);
+    expect(remuxPlan(playable, [])).toBeNull();
+    expect(remuxPlan(mobland)!.synced).toBeUndefined();
+  });
+
+  it('lists them after the file’s own tracks, as AC-3, never the default', () => {
+    const plan = remuxPlan(playable, [italian, { ...italian, channels: 2, language: 'fra' }])!;
+    expect(remuxCodecs(plan, playable).audioCodecs).toEqual(['aac', 'ac3', 'ac3']);
+    const delivery = remuxDelivery(
+      { mode: 'audio-transcode', durationSeconds: 60 } as PlaybackDelivery,
+      plan,
+      playable
+    );
+    expect(
+      delivery.audioTracks?.map(track => [
+        track.index,
+        track.language,
+        track.codec,
+        track.channels,
+        track.synced ?? false,
+        track.syncedFrom ?? null,
+        track.isDefault,
+      ])
+    ).toEqual([
+      [0, 'eng', 'aac', null, false, null, true],
+      [1, 'ita', 'ac3', 6, true, 8, false],
+      [2, 'fra', 'ac3', 2, true, 8, false],
+    ]);
   });
 });
 
@@ -300,10 +355,10 @@ describe('TvRemuxService', () => {
     // A fake media-load in miniature: it keeps the plan it was asked for, and once
     // `finishRemux` flips it, reports the sidecars it would have written from that
     // plan (named as media-load's `sidecarFor` names them) and serves their bytes.
-    type CapturedTrack = { subtitleIndex: number; kind: string; codec: string } & Record<
+    type CapturedTrack = Record<
       string,
       unknown
-    >;
+    > & { subtitleIndex: number; kind: string; codec: string };
     let captured: { durationSeconds: number; subtitles: CapturedTrack[] } | null = null;
     let finished = false;
     const formatOf = (track: CapturedTrack) =>
@@ -378,6 +433,7 @@ describe('TvRemuxService', () => {
         audio as never,
         undefined,
         undefined,
+        undefined,
         subtitles as never
       ),
       mediaLoad,
@@ -389,6 +445,66 @@ describe('TvRemuxService', () => {
       capturedPlan: () => captured,
     };
   };
+
+  describe('with synced tracks', () => {
+    const setupSynced = (built?: RemuxSyncedTrack[]) => {
+      const { mediaLoad, audio } = setupTest();
+      mediaLoad.getRemuxStatus.mockImplementation(async () =>
+        built ? ({ state: 'complete', synced: built } as never) : null
+      );
+      mediaLoad.requestRemux.mockImplementation(
+        async (_target: unknown, plan: { durationSeconds: number }, priority: string) =>
+          ({ state: 'queued', priority, synced: built }) as never
+      );
+      const synced = { forFile: jest.fn(async () => [italian]) };
+      const variants = {
+        find: jest.fn(async () => null),
+        save: jest.fn(),
+        setState: jest.fn(),
+        remove: jest.fn(),
+      };
+      const service = new TvRemuxService(
+        mediaLoad as never,
+        audio as never,
+        variants as never,
+        undefined,
+        synced
+      );
+      return { service, mediaLoad, synced, variants };
+    };
+
+    it('asks for the tracks available now, keeping the ones it was built with', async () => {
+      const kept = { ...italian, audioIndex: 3 };
+      const { service, mediaLoad, synced } = setupSynced([kept]);
+      await service.request(target, 'watching');
+      expect(synced.forFile).toHaveBeenCalledWith(target, mobland, [kept]);
+      expect(mediaLoad.requestRemux).toHaveBeenCalledWith(
+        target,
+        expect.objectContaining({ synced: [italian] }),
+        'watching'
+      );
+    });
+
+    it('describes a remux by the synced tracks it was built with', async () => {
+      const { service } = setupSynced([{ ...italian, audioIndex: 3 }]);
+      expect((await service.existing(target))?.plan.synced).toEqual([
+        { ...italian, audioIndex: 3 },
+      ]);
+      // A media-load that kept its remux (its original gone) answers with what it has
+      expect((await service.request(target, 'next'))?.plan.synced).toEqual([
+        { ...italian, audioIndex: 3 },
+      ]);
+    });
+
+    it('builds a new map’s track into a file that has a TV version, only then', async () => {
+      const { service, mediaLoad, variants } = setupSynced();
+      await service.refresh(target);
+      expect(mediaLoad.requestRemux).not.toHaveBeenCalled();
+      variants.find.mockResolvedValue({ state: 'ready' } as never);
+      await service.refresh(target);
+      expect(mediaLoad.requestRemux).toHaveBeenCalledWith(target, expect.anything(), 'background');
+    });
+  });
 
   it('asks for a remux of a probed file that needs one', async () => {
     const { service, mediaLoad } = setupTest();
@@ -810,6 +926,7 @@ describe('TV versions recorded as versions of their file', () => {
       audio as never,
       variants as never,
       probes as never,
+      undefined,
       subtitles as never
     );
     const report = async (state: string, sourceId = 4) => {

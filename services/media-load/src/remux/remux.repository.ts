@@ -289,6 +289,17 @@ export class RemuxRepository {
     })();
   }
 
+  /**
+   * Give a remux a new plan and forget what was built with the old one, in one transaction: a
+   * process stopped halfway never leaves the new plan on the old media.
+   */
+  replan(id: number, plan: RemuxPlan): void {
+    this.db.transaction(() => {
+      this.db.query('UPDATE remux SET plan = ? WHERE id = ?').run(this.encryptPlan(plan), id);
+      this.reset(id);
+    })();
+  }
+
   /** Forget a remux's files and progress, to build it again from the start. */
   reset(id: number): void {
     this.db.transaction(() => {

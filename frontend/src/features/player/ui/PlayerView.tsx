@@ -1,6 +1,8 @@
 import { useRequestAvailabilityMutation } from '@features/notifications/api/notifications.api';
+import { useReportOutOfSyncMutation } from '@features/player/api/playback.api';
 import { useAudioDelivery } from '@features/player/hooks/useAudioDelivery';
 import { useAudioSources } from '@features/player/hooks/useAudioSources';
+import { useBetterVideoSwitch } from '@features/player/hooks/useBetterVideoSwitch';
 import {
   resumePosition,
   usePlaybackProgress,
@@ -30,6 +32,7 @@ import { languageName, mediaLanguage } from '@shared/i18n';
 import { useT } from '@shared/i18n';
 import { FocusScope, NavigationProvider, useNavigation } from '@shared/navigation';
 import { selectCurrentSessionId, selectCurrentUser } from '@store/slices/auth';
+import { selectPlaybackBetterVideo } from '@store/slices/realtime';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useSelector } from 'react-redux';
 
@@ -40,6 +43,7 @@ import {
   getSourceAttemptMessage,
   getStreamStageMessage,
 } from '../lib/playback-copy';
+import type { AudioTrack } from './AudioMenu';
 import { AvplayVideo, type PlayerMediaEvents } from './AvplayVideo';
 import { LanguageButtons } from './LanguageButtons';
 import { PlayerControls, PlayerHeader, PlayerPrompt } from './PlayerControls';
@@ -331,6 +335,30 @@ function PlayerScreen({
     completeOnce: progress.completeOnce,
     onPlayNext,
   });
+  const [reportOutOfSync] = useReportOutOfSyncMutation();
+  /** A synced track heard out of sync: reported, and the release its audio comes from plays. */
+  const reportSyncedTrack = useCallback(
+    (track: AudioTrack) => {
+      const language = mediaLanguage(track.language);
+      if (!session || !track.syncedFrom || !language) return;
+      void reportOutOfSync({
+        playbackId: session.playbackId,
+        fromSourceId: track.syncedFrom,
+        language,
+      });
+      playSource(track.syncedFrom, language);
+    },
+    [playSource, reportOutOfSync, session]
+  );
+  /** A better picture from another source, with this source's audio synced onto it. */
+  const betterVideo = useSelector(selectPlaybackBetterVideo(session?.playbackId));
+  const switchingToBetterVideo = useBetterVideoSwitch(
+    session?.playbackId ?? null,
+    status === 'ready',
+    betterVideo,
+    prompts.skipCountdown !== null || prompts.nextCountdown !== null,
+    playSource
+  );
 
   // A switch from converted audio to AVPlay: the paused <video> keeps its last frame on top while
   // AVPlay prepares underneath from the same position. AVPlay's picture replaces it once it plays.
@@ -528,8 +556,9 @@ function PlayerScreen({
   const { sourceAttempt, streamStage } = source;
   // Sources are tried only while a session is being created: once one plays, a wait (a seek, a
   // track switch) is its stream restarting, and the backend says where that stands.
-  const statusMessage =
-    !session && sourceAttempt && (status === 'checking' || status === 'preparing')
+  const statusMessage = switchingToBetterVideo
+    ? t('player.switchingToBetterVideo')
+    : !session && sourceAttempt && (status === 'checking' || status === 'preparing')
       ? getSourceAttemptMessage(sourceAttempt, title)
       : session && status === 'preparing' && streamStage && streamStage !== 'ready'
         ? getStreamStageMessage(streamStage, title)
@@ -751,6 +780,7 @@ function PlayerScreen({
                 searchFailed: audioSources.searchFailed,
                 onSearch: audioSources.searchLanguage,
                 onPlaySource: chooseSource,
+                onReportOutOfSync: reportSyncedTrack,
                 onOpenChange: audioSources.onPanelOpenChange,
               }}
               onSeek={audioDelivery ? audio.seekConvertedAudio : undefined}
@@ -758,7 +788,9 @@ function PlayerScreen({
             />
             <p
               className={styles.videoStatus}
-              data-ready={status === 'ready' || pictureHeld || undefined}
+              data-ready={
+                (!switchingToBetterVideo && (status === 'ready' || pictureHeld)) || undefined
+              }
               role="status"
               aria-live="polite"
             >

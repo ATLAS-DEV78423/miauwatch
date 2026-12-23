@@ -24,8 +24,10 @@ import {
   PLAYLIST_NAME,
   type PlaylistSegment,
   remuxArgs,
+  sameSynced,
   SEGMENT_PATTERN,
   sidecarFor,
+  syncedSources,
 } from './remux-command';
 
 /** Niceness of a remux nobody is waiting for, and of one a viewer is waiting for. */
@@ -277,13 +279,31 @@ export class RemuxService {
       )
         return { ...this.status(existing), planAccepted: false };
 
+      // Keep playable media when the original or a synced source has been evicted.
+      if (existing.state === 'complete') {
+        const ready = await this.fileComplete({ ...existing, plan });
+        const current = this.deps.repository.findById(existing.id);
+        if (
+          !current ||
+          current.state !== 'complete' ||
+          externalSet(current.plan) !== externalSet(existing.plan) ||
+          !sameSynced(current.plan, existing.plan)
+        )
+          return this.request(sourceId, filePath, plan, priority);
+        if (!ready) return this.status(current);
+      }
+
       // Invalidate the playlist and file index durably first. run() removes the old
       // directory before writing, including when a restart picks up this queued row.
       this.deps.repository.requeueWithPlan(existing.id, plan, priority);
       this.emit(existing.id);
     }
     this.deps.repository.upsert(storage.id, filePath, plan, priority);
-    const record = this.deps.repository.find(sourceId, filePath)!;
+    let record = this.deps.repository.find(sourceId, filePath)!;
+    // Other synced tracks (a new map, a better source for a language): built again, unless a
+    // file it reads is gone (an evicted original): the remux it has is all there is.
+    if (!sameSynced(record.plan, plan) && (await this.fileComplete({ ...record, plan })))
+      record = this.replan(record, plan);
     const job = this.job;
     if (job?.record.id === record.id) {
       // The stored priority only rises: the running job ranks as it does now, so a queued remux
@@ -295,6 +315,30 @@ export class RemuxService {
     }
     this.schedule();
     return this.status(record);
+  }
+
+  /**
+   * Give a remux a new plan and build it again. It is queued with nothing ready at once, so its
+   * new tracks are never reported over media built without them; the old files go when it runs
+   * (or, for a running build, as that stops).
+   */
+  private replan(record: RemuxRecord, plan: RemuxPlan): RemuxRecord {
+    const current = this.deps.repository.findById(record.id);
+    // Given this plan by another request, while this one checked the files
+    if (
+      current &&
+      (sameSynced(current.plan, plan) || externalSet(current.plan) !== externalSet(record.plan))
+    )
+      return current;
+    logger.info('Remux', `Remux ${record.id} gets other synced tracks: building it again`);
+    const job = this.job;
+    if (job?.record.id === record.id) {
+      job.stopped ??= 'requeue';
+      job.child?.kill('SIGKILL');
+    }
+    this.deps.repository.replan(record.id, plan);
+    this.emit(record.id);
+    return this.deps.repository.findById(record.id)!;
   }
 
   find(sourceId: number, filePath: string): RemuxStatus | null {
@@ -364,6 +408,7 @@ export class RemuxService {
       durationSeconds: record.plan.durationSeconds,
       bytes: record.bytes,
       subtitles,
+      ...(record.plan.synced?.length ? { synced: record.plan.synced } : {}),
       ...(record.error ? { error: record.error } : {}),
     };
   }
@@ -412,6 +457,8 @@ export class RemuxService {
       .catch(error => logger.error('Remux', 'Remux scheduling failed', error))
       .finally(() => {
         this.scheduling = false;
+        // A request can arrive after drain returned but before this callback ran.
+        if (this.rescan) this.schedule();
       });
   }
 
@@ -432,7 +479,10 @@ export class RemuxService {
       if (!(await this.fileComplete(record))) continue;
       // Shut down while the file was checked: nothing is left to stop a remux started now.
       if (this.closed) return false;
-      await this.run(record);
+      const current = this.deps.repository.findById(record.id);
+      if (current?.state !== 'queued') continue;
+      // Given another plan meanwhile, whose files were not checked: look at the queue again.
+      if (sameSynced(current.plan, record.plan)) await this.run(current);
       return true;
     }
     // Files still downloading are looked at again later.
@@ -473,7 +523,7 @@ export class RemuxService {
   }
 
   /**
-   * Whether a remux's video and each of its external sidecar files are downloaded; a failed
+   * Whether a remux's video, synced audio files and sidecars are downloaded; a failed
    * check counts as not yet, and is retried by the queue's retry loop.
    */
   private async fileComplete(record: RemuxRecord): Promise<boolean> {
@@ -485,6 +535,8 @@ export class RemuxService {
           !(await this.deps.isFileComplete(record.sourceId, track.source.path))
         )
           return false;
+      for (const source of syncedSources(record.plan))
+        if (!(await this.deps.isFileComplete(source.sourceId, source.filePath))) return false;
       return true;
     } catch (error) {
       logger.warn('Remux', `Could not check whether remux ${record.id} can run`, error);
@@ -513,6 +565,13 @@ export class RemuxService {
       const range = request.headers.get('range') ?? undefined;
       if (name === 'input')
         return this.deps.readSource(job.record.sourceId, job.record.filePath, range);
+      if (name.startsWith('input-')) {
+        // `input-N`: the Nth other file the synced tracks come from
+        const other = /^input-(\d+)$/.exec(name);
+        const source = other ? syncedSources(job.record.plan)[Number(other[1]) - 1] : undefined;
+        if (!source) return new Response(null, { status: 404 });
+        return this.deps.readSource(source.sourceId, source.filePath, range);
+      }
       const index = SUBTITLE_TOKEN.exec(name)?.[1];
       if (index === undefined) return new Response(null, { status: 404 });
       // The token resolves only through this job's plan: the Nth external track's layout path.
@@ -574,6 +633,9 @@ export class RemuxService {
     const encrypted = this.deps.encryption.encryptBuffer(body);
     await writeFile(`${path}.part`, encrypted);
     await rename(`${path}.part`, path);
+    // Stopped while it was written: the remux may be queued again already, with nothing ready.
+    // The stopped job deletes the file once its uploads end.
+    if (job.stopped) return;
     repository.addFile(job.record.id, {
       name,
       kind,
@@ -817,7 +879,13 @@ export class RemuxService {
       const code = await new Promise<number | null>((resolve, reject) => {
         const child = spawn(
           this.deps.ffmpegPath ?? 'ffmpeg',
-          remuxArgs(`${base}/input`, base, effectivePlan, externalInputs),
+          remuxArgs(
+            `${base}/input`,
+            base,
+            effectivePlan,
+            externalInputs,
+            syncedSources(record.plan).map((_, index) => `${base}/input-${index + 1}`)
+          ),
           { stdio: ['ignore', 'ignore', 'pipe'] }
         );
         job.child = child;
@@ -871,9 +939,9 @@ export class RemuxService {
     const storage = await this.deps.storage.getStorageBySource(record.sourceId);
     const file = storage?.encryptedLayout?.files.find(entry => entry.path === record.filePath);
     const { audio, durationSeconds } = record.plan;
-    const convertedKbps = audio
-      .filter(track => !track.copy)
-      .reduce((total, track) => total + ac3Layout(track).kbps, 0);
+    const convertedKbps = [...audio.filter(track => !track.copy), ...(record.plan.synced ?? [])]
+      .map(track => ac3Layout(track).kbps)
+      .reduce((total, kbps) => total + kbps, 0);
     const convertedBytes = (convertedKbps * 1000 * Math.max(0, durationSeconds)) / 8;
     return Math.ceil((file?.length ?? 0) * REMUX_SIZE_RATIO + convertedBytes);
   }

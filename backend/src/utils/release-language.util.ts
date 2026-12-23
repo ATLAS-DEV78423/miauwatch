@@ -1,41 +1,9 @@
-import { Language } from '@miauwatch/source-metadata-extractor';
+import { Language, RELEASE_LANGUAGE_CODES } from '@miauwatch/source-metadata-extractor';
 
 import type { ContentSource } from '@entities/content-source.entity';
 import { streamLanguageCode } from '@utils/stream-language.util';
 
-/** ISO 639-1 and 639-2 codes of each language a release name can give. */
-const CODES: Partial<Record<Language, string[]>> = {
-  [Language.ENGLISH]: ['en', 'eng'],
-  [Language.FRENCH]: ['fr', 'fra', 'fre'],
-  [Language.SPANISH]: ['es', 'spa'],
-  [Language.GERMAN]: ['de', 'deu', 'ger'],
-  [Language.ITALIAN]: ['it', 'ita'],
-  [Language.PORTUGUESE]: ['pt', 'por'],
-  [Language.DUTCH]: ['nl', 'nld', 'dut'],
-  [Language.SWEDISH]: ['sv', 'swe'],
-  [Language.CZECH]: ['cs', 'ces', 'cze'],
-  [Language.SLOVAK]: ['sk', 'slk', 'slo'],
-  [Language.CHINESE]: ['zh', 'zho', 'chi'],
-  [Language.JAPANESE]: ['ja', 'jpn'],
-  [Language.KOREAN]: ['ko', 'kor'],
-  [Language.LITHUANIAN]: ['lt', 'lit'],
-  [Language.DANISH]: ['da', 'dan'],
-  [Language.NORWEGIAN]: ['no', 'nor', 'nb', 'nob'],
-  [Language.FINNISH]: ['fi', 'fin'],
-  [Language.POLISH]: ['pl', 'pol'],
-  [Language.HUNGARIAN]: ['hu', 'hun'],
-  [Language.ROMANIAN]: ['ro', 'ron', 'rum'],
-  [Language.RUSSIAN]: ['ru', 'rus'],
-  [Language.UKRAINIAN]: ['uk', 'ukr'],
-  [Language.TURKISH]: ['tr', 'tur'],
-  [Language.GREEK]: ['el', 'ell', 'gre'],
-  [Language.HINDI]: ['hi', 'hin'],
-};
-
-/** The ISO 639-1 code of a language a release name gives; undefined for MULTI. */
-export function releaseLanguageCode(language: Language): string | undefined {
-  return CODES[language]?.[0];
-}
+export { releaseLanguageCode } from '@miauwatch/source-metadata-extractor';
 
 /**
  * Languages a release name gives only when it was made for that language's market: a dub or
@@ -92,7 +60,7 @@ export function madeForOtherLanguage(
 ): boolean {
   const languages = source.languages ?? [];
   const understood = (language: Language) =>
-    CODES[language]?.some(code => viewer.includes(code)) ?? false;
+    RELEASE_LANGUAGE_CODES[language]?.some(code => viewer.includes(code)) ?? false;
   // English is the one most viewers follow too, so an English release is never demoted.
   if (languages.some(understood) || languages.includes(Language.ENGLISH)) return false;
   return languages.some(language => MARKET_LANGUAGES.has(language));
