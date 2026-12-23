@@ -610,7 +610,7 @@ describe('HttpTorrent HLS multi-file layout', () => {
         });
       },
     });
-    return { download, opened };
+    return { download, opened, layout };
   }
 
   /** Selections recorded while paused (private in TS, plain at runtime). */
@@ -704,6 +704,24 @@ describe('HttpTorrent HLS multi-file layout', () => {
     await right.download.attach();
     expect(right.download.length).toBe(video + P + 50);
     right.download.destroy();
+  });
+
+  it('does not raise source_changed on a second start with renditions, but catches a genuine change', async () => {
+    const P = HTTP_PIECE_LENGTH;
+    const video = 2 * P + 100;
+    const { download, layout } = hlsDownload({
+      videoLength: video,
+      subtitles: [{ name: 'Episode 01.en.vtt', length: P }],
+    });
+    await download.attach();
+    // Second start: the provider size must still be compared to the video length alone,
+    // not to the summed total (video + sidecars) stored by the first start.
+    await download.attach();
+    expect(download.length).toBe(video + P);
+    layout.length = video + 1;
+    const error = await download.attach().catch(error => error);
+    expect(error.status).toBe('source_changed');
+    download.destroy();
   });
 
   it('keeps saved offsets and invalidates only the extended partial piece', async () => {

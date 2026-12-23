@@ -146,6 +146,7 @@ const startMediaLoad = async () => {
     },
     requestRemux: ({ target, plan, priority }, ctx) => {
       known(target.sourceId, ctx.fail);
+      calls.push(`remuxSubtitles:${plan.subtitles.length}`);
       calls.push(`requestRemux:${target.sourceId}:${priority}:${plan.audio.length}`);
       return {
         sourceId: target.sourceId,
@@ -429,6 +430,37 @@ describe('MediaLoadClientService', () => {
     // Routes return it after CORS headers were set: Hono must be able to copy them on.
     expect(() => response.headers.set('access-control-allow-origin', '*')).not.toThrow();
     await expect(response.text()).resolves.toBe('range=bytes=10-');
+  });
+
+  it.each([6, 7])('sends file tracks only to capable workers (1.%i)', async minor => {
+    const { client, calls } = await setupTest();
+    jest
+      .spyOn(client as unknown as { peerMinor: () => number }, 'peerMinor')
+      .mockReturnValue(minor);
+    const track = {
+      subtitleIndex: 0,
+      kind: 'text' as const,
+      codec: 'webvtt',
+      language: null,
+      title: null,
+      isDefault: false,
+      forced: false,
+      hearingImpaired: false,
+    };
+    await client.requestRemux(
+      target(),
+      {
+        videoCodec: 'hevc',
+        durationSeconds: 60,
+        audio: [],
+        subtitles: [
+          track,
+          { ...track, subtitleIndex: 1, source: { kind: 'file', path: 'en.vtt' } },
+        ],
+      },
+      'next'
+    );
+    expect(calls).toContain(`remuxSubtitles:${minor === 6 ? 1 : 2}`);
   });
 
   it('requests remuxes for described sources and reads their files with the Range', async () => {

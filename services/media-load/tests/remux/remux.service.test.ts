@@ -29,6 +29,86 @@ const plan: RemuxPlan = {
   ],
 };
 
+// External tracks carry allocator subtitleIndices 1 and 2; their loopback tokens are their
+// positions among the external tracks alone (sub0, sub1), never their subtitleIndex.
+const externalPlan: RemuxPlan = {
+  ...plan,
+  subtitles: [
+    ...plan.subtitles,
+    {
+      subtitleIndex: 1,
+      kind: 'text',
+      codec: 'webvtt',
+      language: 'eng',
+      title: 'English',
+      isDefault: false,
+      forced: false,
+      hearingImpaired: false,
+      source: { kind: 'file', path: 'Show/Subs/English forced.vtt' },
+    },
+    {
+      subtitleIndex: 2,
+      kind: 'text',
+      codec: 'subrip',
+      language: 'fra',
+      title: 'Français',
+      isDefault: false,
+      forced: false,
+      hearingImpaired: false,
+      source: { kind: 'file', path: 'Show/Subs/Français.srt' },
+    },
+  ],
+};
+
+// Continuing-style: LOCAL rises per segment (0s, 6s) and cue times continue (1s, 7s).
+// Segment-1 LOCAL=0 is normal here and must not read as reset-style.
+const CONTINUING_VTT = [
+  'WEBVTT',
+  'X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:900000',
+  '',
+  '00:01.000 --> 00:02.500',
+  'First',
+  '',
+  // The same boundary-spanning cue appears in two adjacent segments.
+  'WEBVTT',
+  'X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:900000',
+  '',
+  '00:01.000 --> 00:02.500',
+  'First',
+  '',
+  'WEBVTT',
+  'X-TIMESTAMP-MAP=LOCAL:00:00:06.000,MPEGTS:1440000',
+  '',
+  '00:07.000 --> 00:08.500',
+  'Second',
+  '',
+].join('\n');
+
+// Reset-style: LOCAL restarts at 0 in every segment and cues are segment-relative (1s again).
+const RESET_VTT = [
+  'WEBVTT',
+  'X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:900000',
+  '',
+  '00:01.000 --> 00:02.500',
+  'First',
+  '',
+  '00:03.000 --> 00:04.000',
+  'Opening',
+  '',
+  'WEBVTT',
+  'X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:1440000',
+  '',
+  '00:01.000 --> 00:02.500',
+  'Second',
+  '',
+  'WEBVTT',
+  'X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:1980000',
+  '',
+  '00:01.000 --> 00:02.500',
+  'Third',
+  '',
+].join('\n');
+
 const italian: NonNullable<RemuxPlan['synced']>[number] = {
   source: { sourceId: 2, filePath: 'Show/E02.mkv', matchKind: 'movie' },
   audioIndex: 1,
@@ -46,13 +126,23 @@ afterEach(async () => {
   delete process.env.FAKE_FFMPEG_RELEASE;
 });
 
-const setup = async (options: { complete?: boolean; retryMs?: number } = {}) => {
+const setup = async (
+  options: {
+    complete?: boolean;
+    retryMs?: number;
+    /** Per-path bytes served by readSource instead of the synthesized external bytes. */
+    externalBytes?: Record<string, string>;
+    ffmpegPath?: string;
+  } = {}
+) => {
   const root = await mkdtemp(join(tmpdir(), 'remux-test-'));
   cleanups.push(() => rm(root, { recursive: true, force: true }));
   const ffmpeg = join(root, 'ffmpeg');
+  // Record each spawn's argv so a test can find the running job's loopback base (token included)
+  // and probe it over HTTP while the fake FFmpeg hangs.
   await writeFile(
     ffmpeg,
-    `#!/bin/sh\nexec "${process.execPath}" "${join(import.meta.dir, 'fake-ffmpeg.ts')}" "$@"\n`
+    `#!/bin/sh\nprintf '%s\\n' "$@" > "${join(root, 'ffmpeg-argv')}"\nexec "${process.execPath}" "${join(import.meta.dir, 'fake-ffmpeg.ts')}" "$@"\n`
   );
   await chmod(ffmpeg, 0o755);
   const database = await testDatabase();
@@ -78,6 +168,8 @@ const setup = async (options: { complete?: boolean; retryMs?: number } = {}) => 
     value: options.complete ?? true,
     /** Sources whose file is still downloading, whatever `value` says. */
     downloading: new Set<number>(),
+    /** Individual files (e.g. one external sidecar) still downloading. */
+    files: new Set<string>(),
     error: null as Error | null,
     /** Holds every check until it resolves. */
     gate: null as Promise<void> | null,
@@ -95,18 +187,33 @@ const setup = async (options: { complete?: boolean; retryMs?: number } = {}) => 
       else completeListener = listener as () => void;
     }),
   };
+  // Stands in for the file-streamer: the main file's bytes, per-path bytes for anything else,
+  // honouring a bounded Range the way the streamer does.
+  const readSource = jest.fn(async (_sourceId: number, filePath: string, range?: string) => {
+    if (_sourceId !== 1) return new Response(`${_sourceId}:${filePath}`);
+    const bytes =
+      options.externalBytes?.[filePath] ??
+      (filePath.endsWith('.mkv') ? 'source bytes' : `external bytes for ${filePath}`);
+    const match = range?.match(/^bytes=(\d+)-(\d*)$/);
+    if (!match) return new Response(bytes);
+    const start = Number(match[1]);
+    const end = match[2] ? Number(match[2]) : bytes.length - 1;
+    return new Response(bytes.slice(start, end + 1), {
+      status: 206,
+      headers: { 'content-range': `bytes ${start}-${end}/${bytes.length}` },
+    });
+  });
   const service = new RemuxService({
     repository: database.getRemuxRepository(),
     encryption: database.encryption,
     storage,
-    isFileComplete: async (sourceId: number) => {
+    isFileComplete: async (sourceId: number, filePath: string) => {
       await complete.gate;
       if (complete.error) throw complete.error;
-      return complete.value && !complete.downloading.has(sourceId);
+      return complete.value && !complete.downloading.has(sourceId) && !complete.files.has(filePath);
     },
-    readSource: async (sourceId: number, filePath: string) =>
-      new Response(sourceId === 1 ? 'source bytes' : `${sourceId}:${filePath}`),
-    ffmpegPath: ffmpeg,
+    readSource,
+    ffmpegPath: options.ffmpegPath ?? ffmpeg,
     retryMs: options.retryMs ?? 20,
   });
   cleanups.push(() => service.close());
@@ -134,12 +241,29 @@ const setup = async (options: { complete?: boolean; retryMs?: number } = {}) => 
     events,
     settled,
     complete,
+    readSource,
     removeStorage: (s: Storage) => deleteListener?.(s),
     filesComplete: () => completeListener?.(),
   };
 };
 
 const text = async (response: Response) => response.text();
+
+/** The running job's loopback base (`http://127.0.0.1:<port>/<token>`), from the spawn's argv. */
+const loopbackBase = async (root: string): Promise<string> => {
+  const argvFile = join(root, 'ffmpeg-argv');
+  for (let tries = 0; tries < 200; tries++) {
+    try {
+      const args = (await readFile(argvFile, 'utf8')).trim().split('\n');
+      const input = args[args.indexOf('-i') + 1];
+      if (input?.endsWith('/input')) return input.slice(0, -'/input'.length);
+    } catch {
+      // The spawn has not happened yet.
+    }
+    await Bun.sleep(10);
+  }
+  throw new Error('FFmpeg argv never appeared');
+};
 
 describe('RemuxService', () => {
   it('places segments while a sidecar upload is still open', async () => {
@@ -601,5 +725,516 @@ describe('RemuxService', () => {
     removeStorage(stored[0]);
     await Bun.sleep(100);
     expect(service.find(1, 'Show/E01.mkv')).toBeNull();
+  });
+
+  it('serves plan external sidecars over the loopback by index token, with Range forwarded', async () => {
+    const { root, service, readSource } = await setup();
+    process.env.FAKE_FFMPEG_HANG = '1';
+    await service.request(1, 'Show/E01.mkv', externalPlan, 'next');
+    while (service.find(1, 'Show/E01.mkv')?.state !== 'running') await Bun.sleep(5);
+    const base = await loopbackBase(root);
+
+    // sub0 is the first external track in plan order (its subtitleIndex is 1, not 0).
+    const first = await fetch(`${base}/sub0`);
+    expect(first.status).toBe(200);
+    expect(await first.text()).toBe('external bytes for Show/Subs/English forced.vtt');
+    expect(readSource).toHaveBeenCalledWith(1, 'Show/Subs/English forced.vtt', undefined);
+
+    const second = await fetch(`${base}/sub1`, { headers: { range: 'bytes=2-5' } });
+    expect(second.status).toBe(206);
+    expect(second.headers.get('content-range')).toBe(
+      `bytes 2-5/${'external bytes for Show/Subs/Français.srt'.length}`
+    );
+    expect(await second.text()).toBe('tern');
+    expect(readSource).toHaveBeenCalledWith(1, 'Show/Subs/Français.srt', 'bytes=2-5');
+
+    const head = await fetch(`${base}/sub0`, { method: 'HEAD' });
+    expect(head.status).toBe(200);
+    expect(await head.text()).toBe('');
+
+    // The main input is unchanged: same path, same Range forwarding.
+    const input = await fetch(`${base}/input`, { headers: { range: 'bytes=0-3' } });
+    expect(input.status).toBe(206);
+    expect(await input.text()).toBe('sour');
+    expect(readSource).toHaveBeenCalledWith(1, 'Show/E01.mkv', 'bytes=0-3');
+    delete process.env.FAKE_FFMPEG_HANG;
+  });
+
+  it('rejects loopback subtitle tokens outside the plan external set, without reading any source', async () => {
+    const { root, service, readSource } = await setup();
+    process.env.FAKE_FFMPEG_HANG = '1';
+    await service.request(1, 'Show/E01.mkv', externalPlan, 'next');
+    while (service.find(1, 'Show/E01.mkv')?.state !== 'running') await Bun.sleep(5);
+    const base = await loopbackBase(root);
+    // Let every read land so the call count below is stable: the webvtt external's reset-check
+    // read, both normalization fetches and the main spawn's three input fetches.
+    for (let tries = 0; readSource.mock.calls.length < 6; tries++) {
+      expect(tries).toBeLessThan(200);
+      await Bun.sleep(10);
+    }
+    const calls = readSource.mock.calls.length;
+    // sub2/sub999 are well-formed but past this job's two externals; the rest never match the
+    // token shape — including raw layout-path pieces and encoded traversal.
+    for (const name of [
+      'sub2',
+      'sub999',
+      'sub1234',
+      'sub-1',
+      'sub',
+      'subx',
+      '..%2finput',
+      '%2e%2e%2finput',
+      'sub0%2f..%2fsecret',
+      'Show',
+    ]) {
+      const response = await fetch(`${base}/${name}`);
+      expect(`${name}: ${response.status}`).toBe(`${name}: 404`);
+    }
+    expect(readSource.mock.calls.length).toBe(calls);
+    delete process.env.FAKE_FFMPEG_HANG;
+  });
+
+  it('carries external sidecars into the remux as s<N>.vtt outputs in status', async () => {
+    const { root, service, settled, readSource } = await setup();
+    const done = settled(1);
+    await service.request(1, 'Show/E01.mkv', externalPlan, 'next');
+    const status = await done;
+
+    expect(status.state).toBe('complete');
+    // Embedded s0 plus the two externals under their allocated indices 1 and 2.
+    expect(status.subtitles.map(sidecar => sidecar.name).sort()).toEqual([
+      's0.vtt',
+      's1.vtt',
+      's2.vtt',
+    ]);
+    expect(status.subtitles).toContainEqual(
+      expect.objectContaining({ name: 's2.vtt', format: 'vtt', language: 'fra' })
+    );
+    expect(await text(await service.read(1, 'Show/E01.mkv', 's2.vtt'))).toStartWith('WEBVTT');
+
+    // The fake FFmpeg fetches every -i: the externals reached readSource through their tokens.
+    expect(readSource).toHaveBeenCalledWith(1, 'Show/Subs/English forced.vtt', undefined);
+    expect(readSource).toHaveBeenCalledWith(1, 'Show/Subs/Français.srt', undefined);
+
+    // Token mapping: sub<N> is the position among file tracks, not the subtitleIndex (1, 2);
+    // both extra inputs come after the main -i and before every output.
+    const argv = (await readFile(join(root, 'ffmpeg-argv'), 'utf8')).trim().split('\n');
+    const base = await loopbackBase(root);
+    expect(argv).toContain(`${base}/sub0`);
+    expect(argv).toContain(`${base}/sub1`);
+    expect(argv.indexOf(`${base}/sub0`)).toBeGreaterThan(argv.indexOf(`${base}/input`));
+    expect(argv.indexOf(`${base}/sub1`)).toBeLessThan(argv.indexOf('-map'));
+    const line = argv.join(' ');
+    expect(line).toContain(`-map 1:s:0 -c:s webvtt -f webvtt -method PUT ${base}/s1.vtt`);
+    expect(line).toContain(`-map 2:s:0 -c:s webvtt -f webvtt -method PUT ${base}/s2.vtt`);
+    expect(line).toContain(`-map 0:s:0 -c:s webvtt -f webvtt -method PUT ${base}/s0.vtt`);
+  });
+
+  it('drops externals whose normalization fails, yields garbage or no cues, keeping embedded and good externals', async () => {
+    const { service, settled } = await setup({
+      externalBytes: {
+        'Show/Subs/Good.vtt': CONTINUING_VTT,
+        // Markers the fake FFmpeg turns into a nonzero normalization exit / garbage output /
+        // header-only output (real FFmpeg's answer for empty or garbage input).
+        'Show/Subs/BadExit.vtt': 'FAKE_NORM_EXIT not a subtitle file',
+        'Show/Subs/BadGarbage.vtt': 'FAKE_NORM_GARBAGE not a subtitle file',
+        'Show/Subs/BadCueless.vtt': 'FAKE_NORM_CUELESS not a subtitle file',
+      },
+    });
+    const mixedPlan: RemuxPlan = {
+      ...plan,
+      subtitles: [
+        ...plan.subtitles,
+        {
+          subtitleIndex: 1,
+          kind: 'text',
+          codec: 'webvtt',
+          language: 'eng',
+          title: 'Good',
+          isDefault: false,
+          forced: false,
+          hearingImpaired: false,
+          source: { kind: 'file', path: 'Show/Subs/Good.vtt' },
+        },
+        {
+          subtitleIndex: 2,
+          kind: 'text',
+          codec: 'webvtt',
+          language: 'fra',
+          title: 'Bad exit',
+          isDefault: false,
+          forced: false,
+          hearingImpaired: false,
+          source: { kind: 'file', path: 'Show/Subs/BadExit.vtt' },
+        },
+        {
+          subtitleIndex: 3,
+          kind: 'text',
+          codec: 'webvtt',
+          language: 'deu',
+          title: 'Bad garbage',
+          isDefault: false,
+          forced: false,
+          hearingImpaired: false,
+          source: { kind: 'file', path: 'Show/Subs/BadGarbage.vtt' },
+        },
+        {
+          subtitleIndex: 4,
+          kind: 'text',
+          codec: 'webvtt',
+          language: 'ita',
+          title: 'Bad cueless',
+          isDefault: false,
+          forced: false,
+          hearingImpaired: false,
+          source: { kind: 'file', path: 'Show/Subs/BadCueless.vtt' },
+        },
+      ],
+    };
+    const done = settled(1);
+    await service.request(1, 'Show/E01.mkv', mixedPlan, 'next');
+    const status = await done;
+
+    expect(status.state).toBe('complete');
+    // Only the embedded track and the one surviving external were written or expected.
+    expect(status.subtitles.map(sidecar => sidecar.name).sort()).toEqual(['s0.vtt', 's1.vtt']);
+  });
+
+  it('drops a reset-style external before normalization, keeping a continuing-style one', async () => {
+    const { root, service, settled, readSource } = await setup({
+      externalBytes: {
+        'Show/Subs/Reset.vtt': RESET_VTT,
+        'Show/Subs/Continuing.vtt': CONTINUING_VTT,
+      },
+    });
+    const resetPlan: RemuxPlan = {
+      ...plan,
+      subtitles: [
+        ...plan.subtitles,
+        {
+          subtitleIndex: 1,
+          kind: 'text',
+          codec: 'webvtt',
+          language: 'eng',
+          title: 'Reset',
+          isDefault: false,
+          forced: false,
+          hearingImpaired: false,
+          source: { kind: 'file', path: 'Show/Subs/Reset.vtt' },
+        },
+        {
+          subtitleIndex: 2,
+          kind: 'text',
+          codec: 'webvtt',
+          language: 'fra',
+          title: 'Continuing',
+          isDefault: false,
+          forced: false,
+          hearingImpaired: false,
+          source: { kind: 'file', path: 'Show/Subs/Continuing.vtt' },
+        },
+      ],
+    };
+    const done = settled(1);
+    await service.request(1, 'Show/E01.mkv', resetPlan, 'next');
+    const status = await done;
+
+    expect(status.state).toBe('complete');
+    expect(status.subtitles.map(sidecar => sidecar.name).sort()).toEqual(['s0.vtt', 's2.vtt']);
+    // The reset file was read once (detection on the local bytes) and never fetched for a spawn:
+    // dropped before normalization, so no normalization or main fetch of its token follows.
+    expect(readSource.mock.calls.filter(call => call[1] === 'Show/Subs/Reset.vtt')).toHaveLength(1);
+    // The continuing file (segment-1 LOCAL=0 included) was read for detection, normalization
+    // and the main spawn.
+    expect(
+      readSource.mock.calls.filter(call => call[1] === 'Show/Subs/Continuing.vtt')
+    ).toHaveLength(3);
+
+    // The main spawn carries only the survivor, under its original token sub1 mapped as input 1.
+    const argv = (await readFile(join(root, 'ffmpeg-argv'), 'utf8')).trim().split('\n');
+    const base = await loopbackBase(root);
+    expect(argv.join(' ')).not.toContain(`${base}/sub0`);
+    expect(argv.join(' ')).toContain(`${base}/sub1`);
+    expect(argv.join(' ')).toContain(`-map 1:s:0 -c:s webvtt -f webvtt -method PUT ${base}/s2.vtt`);
+  });
+
+  it('waits until every external sidecar is complete, then runs', async () => {
+    const { service, settled, complete } = await setup();
+    complete.files.add('Show/Subs/Français.srt');
+    const done = settled(1);
+    await service.request(1, 'Show/E01.mkv', externalPlan, 'next');
+    await Bun.sleep(80);
+    expect(service.find(1, 'Show/E01.mkv')?.state).toBe('queued');
+    complete.files.delete('Show/Subs/Français.srt');
+    const status = await done;
+    expect(status.state).toBe('complete');
+    expect(status.subtitles.map(sidecar => sidecar.name).sort()).toEqual([
+      's0.vtt',
+      's1.vtt',
+      's2.vtt',
+    ]);
+  });
+
+  it('fails the whole remux when FFmpeg cannot be spawned for normalization', async () => {
+    const { service, settled } = await setup({ ffmpegPath: '/nonexistent/ffmpeg-missing' });
+    const failed = settled(1);
+    await service.request(1, 'Show/E01.mkv', externalPlan, 'next');
+    const status = await failed;
+    // A spawn failure is infrastructure (the main spawn's error precedent): the job fails
+    // rather than silently dropping every external and completing embedded-only.
+    expect(status.state).toBe('failed');
+    expect(status.error).toContain('ENOENT');
+  });
+
+  it('carries a styled external through normalization into its mkv sidecar', async () => {
+    const { service, settled } = await setup({
+      externalBytes: { 'Show/Subs/Signs.ass': '[Script Info]\nTitle: Signs\n' },
+    });
+    const styledPlan: RemuxPlan = {
+      ...plan,
+      subtitles: [
+        ...plan.subtitles,
+        {
+          subtitleIndex: 1,
+          kind: 'styled',
+          codec: 'ass',
+          language: 'jpn',
+          title: 'Signs',
+          isDefault: false,
+          forced: true,
+          hearingImpaired: false,
+          source: { kind: 'file', path: 'Show/Subs/Signs.ass' },
+        },
+      ],
+    };
+    const done = settled(1);
+    await service.request(1, 'Show/E01.mkv', styledPlan, 'next');
+    const status = await done;
+
+    expect(status.state).toBe('complete');
+    // The pre-pass validates the styled file with the same webvtt conversion spawn; the main
+    // spawn still carries it via the existing styled path (s1.mkv, fonts from the main input).
+    expect(status.subtitles.map(sidecar => sidecar.name).sort()).toEqual(['s0.vtt', 's1.mkv']);
+  });
+
+  it('persists only embedded stream indices in the field read by pre-1.7 workers', async () => {
+    const { service, database } = await setup({ complete: false });
+    const encrypt = jest.spyOn(database.encryption, 'encryptString');
+    await service.request(1, 'Show/E01.mkv', externalPlan, 'next');
+    const stored = encrypt.mock.calls.find(([value]) => value.includes('"subtitles"'));
+    expect(JSON.parse(stored![0]).subtitles).toEqual(plan.subtitles);
+    expect(database.getRemuxRepository().find(1, 'Show/E01.mkv')?.plan).toEqual(externalPlan);
+  });
+
+  it('rebuilds a legacy completion but remembers a processed plan with no usable files', async () => {
+    const { service, complete, database, settled } = await setup({
+      complete: false,
+      externalBytes: {
+        'Show/Subs/English forced.vtt': 'FAKE_NORM_EXIT',
+        'Show/Subs/Français.srt': 'FAKE_NORM_EXIT',
+      },
+    });
+    const repo = database.getRemuxRepository();
+    const path = 'Show/E01.mkv';
+    await service.request(1, path, externalPlan, 'next');
+    const id = repo.find(1, path)!.id;
+    repo.setState(id, 'complete');
+    expect(repo.findById(id)?.plan.subtitles).toEqual(plan.subtitles);
+    complete.value = true;
+    const done = settled(1);
+    expect((await service.request(1, path, externalPlan, 'next')).state).toBe('queued');
+    expect((await done).subtitles.map(s => s.name)).toEqual(['s0.vtt']);
+    expect((await service.request(1, path, externalPlan, 'next')).state).toBe('complete');
+  });
+
+  it('keeps the whole playlist through the longest viewer grant, then allows a rebuild', async () => {
+    const { service, settled, database } = await setup();
+    const path = 'Show/E01.mkv';
+    const done = settled(1);
+    await service.request(1, path, plan, 'next');
+    await done;
+    const until = Date.now() + 60_000;
+    const playlist = await text(await service.read(1, path, 'index.m3u8', undefined, until));
+    await service.read(1, path, 'seg00000.ts', undefined, until - 1000);
+    expect(database.getRemuxRepository().find(1, path)?.protectedUntil).toBe(until);
+    expect(await service.request(1, path, externalPlan, 'watching')).toMatchObject({
+      state: 'complete',
+      planAccepted: false,
+    });
+    expect(await text(await service.read(1, path, 'index.m3u8', undefined, until))).toBe(playlist);
+    expect((await service.read(1, path, 'seg00001.ts', undefined, until)).ok).toBe(true);
+    const now = jest.spyOn(Date, 'now').mockReturnValue(until + 1);
+    try {
+      expect((await service.request(1, path, externalPlan, 'watching')).state).toBe('queued');
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('does not spawn normalization when stopped during the WebVTT read', async () => {
+    const { service, root, readSource } = await setup();
+    let release!: (response: Response) => void;
+    readSource.mockImplementationOnce(
+      () =>
+        new Promise<Response>(resolve => {
+          release = resolve;
+        })
+    );
+    await service.request(1, 'Show/E01.mkv', externalPlan, 'next');
+    while (!release) await Bun.sleep(5);
+    const closing = service.close();
+    release(new Response('WEBVTT'));
+    await closing;
+    expect(await readdir(root)).not.toContain('ffmpeg-argv');
+  });
+
+  it('preserves a completed remux when a subtitle update needs evicted synced audio', async () => {
+    const { service, settled, complete } = await setup();
+    const done = settled(1);
+    await service.request(1, 'Show/E01.mkv', { ...plan, synced: [italian] }, 'next');
+    await done;
+    complete.downloading.add(italian.source.sourceId);
+    const kept = await service.request(
+      1,
+      'Show/E01.mkv',
+      { ...externalPlan, synced: [italian] },
+      'next'
+    );
+    expect(kept).toMatchObject({ state: 'complete', readySeconds: 12, synced: [italian] });
+    expect(await text(await service.read(1, 'Show/E01.mkv', 'seg00000.ts'))).toContain(
+      '2:Show/E02.mkv'
+    );
+  });
+
+  it('requeues a complete remux when the external set changes and rebuilds without the dropped sidecar', async () => {
+    const { service, settled, database } = await setup();
+    const first = settled(1);
+    await service.request(1, 'Show/E01.mkv', externalPlan, 'next');
+    expect((await first).subtitles.map(sidecar => sidecar.name).sort()).toEqual([
+      's0.vtt',
+      's1.vtt',
+      's2.vtt',
+    ]);
+
+    // The same embedded track with only the first external: the external set changed.
+    const withoutFrench: RemuxPlan = {
+      ...externalPlan,
+      subtitles: externalPlan.subtitles.slice(0, 2),
+    };
+    const rebuilt = settled(1);
+    const requeued = await service.request(1, 'Show/E01.mkv', withoutFrench, 'next');
+    // Reset to queued with the new plan: progress and every written file are gone.
+    expect(requeued).toMatchObject({ state: 'queued', readySeconds: 0, bytes: 0 });
+    expect(requeued.subtitles).toEqual([]);
+    expect(database.getRemuxRepository().find(1, 'Show/E01.mkv')?.plan).toEqual(withoutFrench);
+
+    const status = await rebuilt;
+    expect(status.state).toBe('complete');
+    expect(status.subtitles.map(sidecar => sidecar.name).sort()).toEqual(['s0.vtt', 's1.vtt']);
+    await expect(service.read(1, 'Show/E01.mkv', 's2.vtt')).rejects.toMatchObject({
+      status: 'remux_not_found',
+    });
+  });
+
+  it('keeps a complete remux when the request repeats the same external set', async () => {
+    const { service, settled, database } = await setup();
+    const first = settled(1);
+    await service.request(1, 'Show/E01.mkv', externalPlan, 'next');
+    await first;
+
+    const repeated = await service.request(1, 'Show/E01.mkv', externalPlan, 'next');
+    expect(repeated).toMatchObject({ state: 'complete', readySeconds: 12 });
+    expect(repeated.subtitles.map(sidecar => sidecar.name).sort()).toEqual([
+      's0.vtt',
+      's1.vtt',
+      's2.vtt',
+    ]);
+    expect(database.getRemuxRepository().find(1, 'Show/E01.mkv')?.plan).toEqual(externalPlan);
+    await Bun.sleep(80);
+    expect(service.find(1, 'Show/E01.mkv')?.state).toBe('complete');
+  });
+
+  it('keeps a complete remux and its stored plan when only an embedded track changes', async () => {
+    const { service, settled, database } = await setup();
+    const first = settled(1);
+    await service.request(1, 'Show/E01.mkv', externalPlan, 'next');
+    await first;
+
+    const retitled: RemuxPlan = {
+      ...externalPlan,
+      subtitles: externalPlan.subtitles.map((track, index) =>
+        index === 0 ? { ...track, title: 'Anglais' } : track
+      ),
+    };
+    const repeated = await service.request(1, 'Show/E01.mkv', retitled, 'next');
+    expect(repeated.state).toBe('complete');
+    expect(repeated.subtitles).toContainEqual(
+      expect.objectContaining({ name: 's0.vtt', title: 'English' })
+    );
+    // Today's upsert semantics: a non-failed row keeps its stored plan untouched.
+    expect(database.getRemuxRepository().find(1, 'Show/E01.mkv')?.plan).toEqual(externalPlan);
+  });
+
+  it('adopts a new external set on a queued remux and builds with the new indices', async () => {
+    const { service, settled, complete, database } = await setup({ complete: false });
+    await service.request(1, 'Show/E01.mkv', externalPlan, 'next');
+    expect(service.find(1, 'Show/E01.mkv')?.state).toBe('queued');
+
+    // Same paths, one allocated index changed (1 -> 5): the external set differs.
+    const renumbered: RemuxPlan = {
+      ...externalPlan,
+      subtitles: externalPlan.subtitles.map(track =>
+        track.subtitleIndex === 1 ? { ...track, subtitleIndex: 5 } : track
+      ),
+    };
+    const adopted = await service.request(1, 'Show/E01.mkv', renumbered, 'next');
+    expect(adopted.state).toBe('queued');
+    expect(database.getRemuxRepository().find(1, 'Show/E01.mkv')?.plan).toEqual(renumbered);
+
+    const done = settled(1);
+    complete.value = true;
+    const status = await done;
+    expect(status.state).toBe('complete');
+    expect(status.subtitles.map(sidecar => sidecar.name).sort()).toEqual([
+      's0.vtt',
+      's2.vtt',
+      's5.vtt',
+    ]);
+  });
+
+  it('keeps a running remux on its plan, then requeues on the next request once it completes', async () => {
+    const { root, service, settled, database } = await setup();
+    const release = join(root, 'release');
+    process.env.FAKE_FFMPEG_RELEASE = release;
+    const first = settled(1);
+    await service.request(1, 'Show/E01.mkv', externalPlan, 'next');
+    while (service.find(1, 'Show/E01.mkv')?.state !== 'running') await Bun.sleep(5);
+
+    const withoutFrench: RemuxPlan = {
+      ...externalPlan,
+      subtitles: externalPlan.subtitles.slice(0, 2),
+    };
+    const during = await service.request(1, 'Show/E01.mkv', withoutFrench, 'watching');
+    // A running job is never mutated mid-flight: it keeps the plan it started with.
+    expect(during).toMatchObject({ state: 'running', priority: 'watching', planAccepted: false });
+    expect(database.getRemuxRepository().find(1, 'Show/E01.mkv')?.plan).toEqual(externalPlan);
+
+    await writeFile(release, '');
+    const status = await first;
+    expect(status.state).toBe('complete');
+    expect(status.subtitles.map(sidecar => sidecar.name).sort()).toEqual([
+      's0.vtt',
+      's1.vtt',
+      's2.vtt',
+    ]);
+
+    // The external set still differs, so the next request now requeues and rebuilds.
+    const rebuilt = settled(1);
+    const requeued = await service.request(1, 'Show/E01.mkv', withoutFrench, 'next');
+    expect(requeued.state).toBe('queued');
+    expect((await rebuilt).subtitles.map(sidecar => sidecar.name).sort()).toEqual([
+      's0.vtt',
+      's1.vtt',
+    ]);
   });
 });

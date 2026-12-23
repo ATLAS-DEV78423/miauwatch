@@ -115,6 +115,202 @@ describe('remuxArgs', () => {
   });
 });
 
+// Embedded {0, 2} (gap at 1) plus two file tracks the backend allocated subtitleIndices 3 and 4.
+// Their loopback tokens are their positions among the file tracks alone: sub0, sub1.
+const externalPlan: RemuxPlan = {
+  videoCodec: 'hevc',
+  durationSeconds: 12,
+  audio: [
+    { audioIndex: 1, copy: true, channels: 2, language: 'eng', title: null, isDefault: true },
+  ],
+  subtitles: [
+    {
+      subtitleIndex: 0,
+      kind: 'text',
+      codec: 'subrip',
+      language: 'eng',
+      title: null,
+      isDefault: false,
+      forced: false,
+      hearingImpaired: false,
+    },
+    {
+      subtitleIndex: 2,
+      kind: 'image',
+      codec: 'hdmv_pgs_subtitle',
+      language: 'ita',
+      title: null,
+      isDefault: false,
+      forced: false,
+      hearingImpaired: false,
+    },
+    {
+      subtitleIndex: 3,
+      kind: 'text',
+      codec: 'webvtt',
+      language: 'eng',
+      title: 'Forced',
+      isDefault: false,
+      forced: true,
+      hearingImpaired: false,
+      source: { kind: 'file', path: 'subs/en.vtt' },
+    },
+    {
+      subtitleIndex: 4,
+      kind: 'text',
+      codec: 'subrip',
+      language: 'fra',
+      title: null,
+      isDefault: false,
+      forced: false,
+      hearingImpaired: false,
+      source: { kind: 'file', path: 'subs/fr.srt' },
+    },
+  ],
+};
+
+const base = 'http://127.0.0.1:999/token';
+const externalInputs = [`${base}/sub0`, `${base}/sub1`];
+
+const hlsArgs = [
+  '-map',
+  '0:v:0',
+  '-c:v',
+  'copy',
+  '-map',
+  '0:a:1',
+  '-c:a:0',
+  'copy',
+  '-metadata:s:a:0',
+  'language=eng',
+  '-disposition:a:0',
+  'default',
+  '-map_metadata',
+  '-1',
+  '-map_chapters',
+  '-1',
+  '-threads',
+  '1',
+  '-max_muxing_queue_size',
+  '4096',
+  '-f',
+  'hls',
+  '-hls_time',
+  '6',
+  '-hls_list_size',
+  '0',
+  '-hls_playlist_type',
+  'event',
+  '-hls_segment_type',
+  'mpegts',
+  '-hls_segment_filename',
+  `${base}/seg%05d.ts`,
+  '-method',
+  'PUT',
+  `${base}/index.m3u8`,
+];
+
+describe('remuxArgs with external subtitle inputs', () => {
+  it('adds one -i per external after the main input and maps 1:s:0/2:s:0 to the allocated names', () => {
+    expect(remuxArgs(`${base}/input`, base, externalPlan, externalInputs)).toEqual([
+      '-nostdin',
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-threads',
+      '1',
+      '-i',
+      `${base}/input`,
+      '-i',
+      `${base}/sub0`,
+      '-i',
+      `${base}/sub1`,
+      ...hlsArgs,
+      // Embedded tracks keep mapping the main input by stream index, gaps and all.
+      '-map',
+      '0:s:0',
+      '-c:s',
+      'webvtt',
+      '-f',
+      'webvtt',
+      '-method',
+      'PUT',
+      `${base}/s0.vtt`,
+      '-map',
+      '0:s:2',
+      '-c:s',
+      'copy',
+      '-f',
+      'sup',
+      '-method',
+      'PUT',
+      `${base}/s2.sup`,
+      // Externals map the only subtitle stream of their own input to webvtt under the
+      // plan-allocated subtitleIndex — collision-free past the embedded maximum (2).
+      '-map',
+      '1:s:0',
+      '-c:s',
+      'webvtt',
+      '-f',
+      'webvtt',
+      '-method',
+      'PUT',
+      `${base}/s3.vtt`,
+      '-map',
+      '2:s:0',
+      '-c:s',
+      'webvtt',
+      '-f',
+      'webvtt',
+      '-method',
+      'PUT',
+      `${base}/s4.vtt`,
+    ]);
+  });
+
+  it('leaves embedded-only argv byte-identical when no external inputs are given', () => {
+    const embeddedOnly: RemuxPlan = {
+      ...externalPlan,
+      subtitles: externalPlan.subtitles.filter(track => track.source?.kind !== 'file'),
+    };
+    expect(remuxArgs(`${base}/input`, base, embeddedOnly)).toEqual([
+      '-nostdin',
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-threads',
+      '1',
+      '-i',
+      `${base}/input`,
+      ...hlsArgs,
+      '-map',
+      '0:s:0',
+      '-c:s',
+      'webvtt',
+      '-f',
+      'webvtt',
+      '-method',
+      'PUT',
+      `${base}/s0.vtt`,
+      '-map',
+      '0:s:2',
+      '-c:s',
+      'copy',
+      '-f',
+      'sup',
+      '-method',
+      'PUT',
+      `${base}/s2.sup`,
+    ]);
+  });
+
+  it('refuses file tracks without a matching external input', () => {
+    expect(() => remuxArgs(`${base}/input`, base, externalPlan)).toThrow(
+      'Expected 2 external inputs, got 0'
+    );
+  });
+});
+
 describe('synced tracks', () => {
   const b = { sourceId: 9, filePath: 'b.mkv', matchKind: 'movie' as const };
   const track = {
@@ -127,9 +323,23 @@ describe('synced tracks', () => {
   };
   const synced: RemuxPlan = { ...plan, synced: [track, { ...track, audioIndex: 2 }] };
 
+  it('maps file subtitles after the deduplicated synced audio inputs', () => {
+    const args = remuxArgs(
+      'main',
+      'out',
+      { ...externalPlan, synced: synced.synced },
+      ['sub0', 'sub1'],
+      ['audio']
+    );
+    expect(args.join(' ')).toContain('-i main -i audio -i sub0 -i sub1');
+    expect(after(args, '-filter_complex')).toContain('[1:a:2]');
+    expect(args).toContain('2:s:0');
+    expect(args).toContain('3:s:0');
+  });
+
   it('reads each other file once, as input 1 on', () => {
     expect(syncedSources(synced)).toEqual([b]);
-    const args = remuxArgs('http://in/input', 'http://out', synced, ['http://in/input-1']);
+    const args = remuxArgs('http://in/input', 'http://out', synced, [], ['http://in/input-1']);
     const line = args.join(' ');
     expect(line).toContain('-i http://in/input -i http://in/input-1 -filter_complex_threads 1');
     expect(after(args, '-filter_complex')).toContain('[1:a:1]');

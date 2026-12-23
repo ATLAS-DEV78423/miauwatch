@@ -13,6 +13,7 @@ import type { MediaProbeRepository } from '@repositories/media-probe.repository'
 import type { MediaVariantRepository, VariantCodecs } from '@repositories/media-variant.repository';
 import type { SyncedTracksService } from '@services/av-sync/synced-tracks.service';
 import type { MediaLoadClientService } from '@services/media-load/media-load-client.service';
+import type { SourceSubtitlesService } from '@services/subtitles/source-subtitles.service';
 
 import type {
   AudioPlaybackPreferences,
@@ -29,6 +30,26 @@ export const TV_AUDIO_CODECS = new Set(['aac', 'ac3', 'eac3', 'mp3']);
 const REMUX_COPY_CODECS = new Set(['aac', 'ac3', 'mp3']);
 /** Video copied into MPEG-TS HLS as it is; anything else would need a re-encode (not done yet). */
 const REMUX_VIDEO_CODECS = new Set(['h264', 'hevc']);
+/** One layout sidecar (a discovered torrent track) a remux can carry as a file track. */
+export interface RemuxSidecarInput {
+  /** Layout path of the sidecar file. */
+  path: string;
+  language: string;
+  /** Shown as the track title. */
+  release: string;
+  hearingImpaired: boolean;
+  forced?: boolean;
+  /** ASS/SSA sidecars are styled; the extension decides the mapping either way. */
+  styled?: boolean;
+}
+
+const SIDECAR_FORMATS: Record<string, Pick<RemuxSubtitleTrack, 'codec' | 'kind'>> = {
+  vtt: { kind: 'text', codec: 'webvtt' },
+  srt: { kind: 'text', codec: 'subrip' },
+  ass: { kind: 'styled', codec: 'ass' },
+  ssa: { kind: 'styled', codec: 'ass' },
+};
+
 const SUBTITLE_KINDS: Record<string, RemuxSubtitleKind> = {
   subrip: 'text',
   webvtt: 'text',
@@ -64,7 +85,8 @@ const languageKey = (language: string | undefined): string => {
  */
 export function remuxPlan(
   probe: ProbeResult,
-  synced: readonly RemuxSyncedTrack[] = []
+  synced: readonly RemuxSyncedTrack[] = [],
+  sidecars?: readonly RemuxSidecarInput[]
 ): RemuxPlan | null {
   const streams = probe.streams ?? [];
   const video = streams.find(stream => stream.codec_type === 'video');
@@ -137,11 +159,35 @@ export function remuxPlan(
         },
       ];
     });
+  if (sidecars?.length) {
+    // Allocation starts past every embedded subtitle stream: embedded indices are
+    // positions among those streams, dropped kinds included, so a trailing dropped
+    // kind never leaves its index to be reused.
+    let next = streams.filter(stream => stream.codec_type === 'subtitle').length;
+    for (const sidecar of sidecars) {
+      // ponytail: dual cap — ≤999 tracks total, and index ≤999 so every s<N> name is servable.
+      if (subtitles.length >= 999 || next > 999) break;
+      const format =
+        SIDECAR_FORMATS[/\.(vtt|srt|ass|ssa)$/i.exec(sidecar.path)?.[1].toLowerCase() ?? ''];
+      if (!format) continue;
+      subtitles.push({
+        subtitleIndex: next++,
+        kind: format.kind,
+        codec: format.codec,
+        language: languageKey(sidecar.language),
+        title: sidecar.release,
+        isDefault: false,
+        forced: sidecar.forced ?? false,
+        hearingImpaired: sidecar.hearingImpaired,
+        source: { kind: 'file', path: sidecar.path },
+      });
+    }
+  }
   return {
     videoCodec: video.codec_name!,
     durationSeconds,
     audio: audioTracks,
-    subtitles,
+    subtitles: subtitles.slice(0, 999),
     ...(synced.length ? { synced: [...synced] } : {}),
   };
 }
@@ -287,7 +333,9 @@ export class TvRemuxService {
     /** Probes, to record a TV version media-load reports before it was requested here. */
     private readonly probes?: Pick<MediaProbeRepository, 'find'>,
     /** Audio tracks other releases add to a file's remux; none without it. */
-    private readonly synced?: Pick<SyncedTracksService, 'forFile'>
+    private readonly synced?: Pick<SyncedTracksService, 'forFile'>,
+    /** Layout sidecars merged into plans; none in tests that skip it. */
+    private readonly subtitles?: Pick<SourceSubtitlesService, 'discover'>
   ) {
     if (!variants) return;
     try {
@@ -317,30 +365,28 @@ export class TvRemuxService {
    */
   async existing(target: PlaybackTarget): Promise<RemuxRequest | null> {
     const probe = await this.audio.knownProbe(target).catch(() => null);
-    if (!probe) return null;
-    // Looked up in turn with the status events, so an older answer is not recorded after them.
-    const found = await this.inOrder(target.source.id, target.filePath, async () => {
-      const status = await this.mediaLoad
-        .getRemuxStatus(target.source.id, target.filePath)
-        .catch(() => null);
-      const plan = status && remuxPlan(probe, status.synced);
-      if (status && plan)
-        await this.record(target.source.id, target.filePath, status, remuxCodecs(plan, probe));
-      return status && plan ? { status, plan } : null;
-    });
-    return found && found.status.state !== 'failed' ? { ...found, probe } : null;
+    const plan = probe ? await this.planFor(target, probe, true).catch(() => null) : null;
+    if (!probe || !plan) return null;
+    return this.requestFor(target, probe, plan, 'watching', true);
   }
 
   /**
    * The plan to ask for: the file's own tracks and the synced tracks available now, keeping the
    * ones it was built with whose source is gone.
    */
-  private async planFor(target: PlaybackTarget, probe: ProbeResult): Promise<RemuxPlan | null> {
-    if (!this.synced) return remuxPlan(probe);
+  private async planFor(
+    target: PlaybackTarget,
+    probe: ProbeResult,
+    existingOnly = false
+  ): Promise<RemuxPlan | null> {
+    if (!this.synced) return this.planWithSidecars(target, probe);
     const built = await this.mediaLoad
       .getRemuxStatus(target.source.id, target.filePath)
       .catch(() => null);
-    return remuxPlan(probe, await this.synced.forFile(target, probe, built?.synced));
+    const synced = existingOnly
+      ? built?.synced
+      : await this.synced.forFile(target, probe, built?.synced);
+    return this.planWithSidecars(target, probe, synced);
   }
 
   /**
@@ -371,8 +417,47 @@ export class TvRemuxService {
    */
   async request(target: PlaybackTarget, priority: RemuxPriority): Promise<RemuxRequest | null> {
     const probe = await this.audio.knownProbe(target).catch(() => null);
-    const plan = probe && (await this.planFor(target, probe));
+    const plan = probe ? await this.planFor(target, probe).catch(() => null) : null;
     return probe && plan ? this.requestFor(target, probe, plan, priority) : null;
+  }
+
+  /**
+   * A probe's plan with its layout sidecars merged in, or null when no remux is needed.
+   * The audio gate runs first, so sidecars are never prepared for a file that needs no remux.
+   */
+  private async planWithSidecars(
+    target: PlaybackTarget,
+    probe: ProbeResult,
+    synced?: readonly RemuxSyncedTrack[]
+  ): Promise<RemuxPlan | null> {
+    if (!remuxPlan(probe, synced)) return null;
+    return remuxPlan(probe, synced, await this.sidecarTracks(target));
+  }
+
+  /** The target's layout sidecars; an unknown inventory must never remove existing tracks. */
+  private async sidecarTracks(target: PlaybackTarget): Promise<RemuxSidecarInput[]> {
+    if (!this.subtitles) return [];
+    try {
+      // Non-speculative, so the sidecar bytes are prepared with the layout side of the remux.
+      const discovered = await this.subtitles.discover(target);
+      return discovered.flatMap(track =>
+        track.provider === 'torrent' && track.path
+          ? [
+              {
+                path: track.path,
+                language: track.language,
+                release: track.release,
+                hearingImpaired: track.hearingImpaired,
+                forced: track.forced,
+                styled: track.styled,
+              },
+            ]
+          : []
+      );
+    } catch (error) {
+      logger.debug('TvRemuxService', 'Sidecar discovery failed', error);
+      throw error;
+    }
   }
 
   /**
@@ -441,18 +526,33 @@ export class TvRemuxService {
     target: PlaybackTarget,
     probe: ProbeResult,
     plan: RemuxPlan,
-    priority: RemuxPriority
+    priority: RemuxPriority,
+    existingOnly = false
   ): Promise<RemuxRequest | null> {
     try {
       // Asked in turn with the status events, as `existing` looks it up.
       const status = await this.inOrder(target.source.id, target.filePath, async () => {
+        if (existingOnly) {
+          const found = await this.mediaLoad.getRemuxStatus(target.source.id, target.filePath);
+          if (!found) return null;
+          if (found.state === 'failed') {
+            await this.record(target.source.id, target.filePath, found, remuxCodecs(plan, probe));
+            return null;
+          }
+        }
         const requested = await this.mediaLoad.requestRemux(target, plan, priority);
         // As built: a remux whose original is gone keeps the synced tracks it has
-        const built = remuxPlan(probe, requested.synced) ?? plan;
+        const built = {
+          ...plan,
+          synced: requested.synced,
+          ...(requested.planAccepted === false ? { subtitles: requested.subtitles } : {}),
+        };
         await this.record(target.source.id, target.filePath, requested, remuxCodecs(built, probe));
         return { requested, built };
       });
-      return status.requested.state === 'failed'
+      return !status ||
+        (priority !== 'watching' && status.requested.planAccepted === false) ||
+        status.requested.state === 'failed'
         ? null
         : { status: status.requested, plan: status.built, probe };
     } catch (error) {

@@ -373,6 +373,12 @@ export interface RemuxSubtitleTrack {
   isDefault: boolean;
   forced: boolean;
   hearingImpaired: boolean;
+  /**
+   * Where the track comes from (since 1.7); absent means embedded in the file. A file track's
+   * `path` is a layout path of the source (never a URL), and its `subtitleIndex` is assigned by
+   * the backend rather than being a position among the file's subtitle streams.
+   */
+  source?: { kind: 'embedded' } | { kind: 'file'; path: string };
 }
 
 /**
@@ -418,6 +424,8 @@ export interface RemuxSidecar extends RemuxSubtitleTrack {
 export type RemuxState = 'queued' | 'running' | 'complete' | 'failed';
 
 export interface RemuxStatus {
+  /** False only on a request deferred while another plan remains in use or inputs are missing. Retry after it settles. */
+  planAccepted?: false;
   sourceId: number;
   filePath: string;
   state: RemuxState;
@@ -531,7 +539,7 @@ export function syncKey(request: SyncRequest): string {
 /** A remux file name that is not part of the remux. */
 export type RemuxReadError = MediaLoadError | 'remux_not_found';
 
-export const mediaLoad = contract('media-load', '1.6', {
+export const mediaLoad = contract('media-load', '1.7', {
   /**
    * The key that encrypts media and the service's records (the backend's `SOURCE_SECURITY_KEY`).
    * The host sends it on every connection, before the configuration; engine calls wait for it.
@@ -686,7 +694,10 @@ export const mediaLoad = contract('media-load', '1.6', {
    * A file of a target's remux, honouring `Range`: `index.m3u8` (the playlist, segment URIs
    * relative to it), an HLS segment, or a subtitle sidecar.
    */
-  readRemux: bytes<{ sourceId: number; filePath: string; name: string }, RemuxReadError>({
+  readRemux: bytes<
+    { sourceId: number; filePath: string; name: string; grantExpiresAt?: number },
+    RemuxReadError
+  >({
     since: 2,
     status: { remux_not_found: 404, unknown_source: 409 },
   }),

@@ -724,7 +724,11 @@ export class HlsReader {
     };
   }
 
-  /** Sizes every segment of every stream, `concurrency` requests at a time (`vtt`: subtitles). */
+  /**
+   * Sizes every segment of every stream, `concurrency` requests at a time (`vtt`: subtitles). A
+   * subtitle rendition stops being sized once its cumulative length exceeds the cap — in-flight
+   * probes finish, no further segments are probed — and is refused as too large.
+   */
   private async sizeAll(
     streams: PlaylistEntry[][],
     link: HttpLink,
@@ -738,16 +742,14 @@ export class HlsReader {
     const probes = new AbortController();
     const probeSignal = signal ? AbortSignal.any([signal, probes.signal]) : probes.signal;
     let next = 0;
+    let sizedLength = 0;
+    let oversize = false;
     const worker = async () => {
-      while (next < jobs.length) {
+      while (!oversize && next < jobs.length) {
         const [stream, index] = jobs[next++]!;
-        sized[stream!]![index!] = await this.size(
-          streams[stream!]![index!]!,
-          link,
-          probeSignal,
-          false,
-          vtt
-        );
+        const size = await this.size(streams[stream!]![index!]!, link, probeSignal, false, vtt);
+        sized[stream!]![index!] = size;
+        if (vtt && (sizedLength += size.length) > MAX_RENDITION_LENGTH) oversize = true;
       }
     };
     try {
@@ -756,6 +758,7 @@ export class HlsReader {
       probes.abort(error);
       throw error;
     }
+    if (oversize) throw new RenditionRefusedError('The subtitle rendition is too large');
     return sized;
   }
 

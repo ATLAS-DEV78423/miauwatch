@@ -167,6 +167,8 @@ export class HttpTorrent extends EventEmitter implements Download {
   /** The link the HLS layout was read with: its segment URLs and credentials belong together. */
   private hlsLink: HttpLink | null = null;
   private readonly now: () => number;
+  /** Provider-reported video size, kept apart from `length` (the summed total once started). */
+  private readonly providerSize: number;
   private retries = 0;
   private downloadCap = 0;
   private scheduled = false;
@@ -177,6 +179,7 @@ export class HttpTorrent extends EventEmitter implements Download {
     this.name = options.filename;
     this.path = options.path;
     this.length = options.size;
+    this.providerSize = options.size;
     this.priority = options.priority ?? 1;
     this.requestOptions = {
       fetch: options.fetch ?? ((url, init) => fetch(url, init as RequestInit)),
@@ -228,9 +231,11 @@ export class HttpTorrent extends EventEmitter implements Download {
     if (!videoLength)
       throw new ErrorWithStatus('The http source did not report its size', 'add_error');
     // The provider reported the video's size; sidecars appended below are not part of it.
-    if (this.length && videoLength !== this.length)
+    // Compared against providerSize, not `length`: a second start() must not compare the
+    // video length against the summed total the first start() stored in `length`.
+    if (this.providerSize && videoLength !== this.providerSize)
       throw new ErrorWithStatus(
-        `The http source is ${videoLength} bytes, not the ${this.length} reported`,
+        `The http source is ${videoLength} bytes, not the ${this.providerSize} reported`,
         'source_changed'
       );
     // HLS subtitle renditions append after the video in the same piece space.

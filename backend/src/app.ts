@@ -205,14 +205,15 @@ try {
     { tracks: syncedTracksService, sources: db.getContentSourceRepository() }
   );
   const seekThumbnailService = new SeekThumbnailService(mediaLoadClient);
+  const sourceSubtitlesService = new SourceSubtitlesService(mediaLoadClient);
   const tvRemuxService = new TvRemuxService(
     mediaLoadClient,
     audioPlaybackService,
     db.getMediaVariantRepository(),
     db.getMediaProbeRepository(),
-    syncedTracksService
+    syncedTracksService,
+    sourceSubtitlesService
   );
-  const sourceSubtitlesService = new SourceSubtitlesService(mediaLoadClient);
   const sourceWarmupController = new SourceWarmupController(
     mediaLoadClient,
     async (target, playableKey, subtitleLanguage, signal) => {

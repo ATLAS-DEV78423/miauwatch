@@ -21,6 +21,7 @@ export interface RemuxRecord {
   location: string;
   filePath: string;
   plan: RemuxPlan;
+  protectedUntil: number;
   priority: RemuxPriority;
   state: RemuxState;
   readySeconds: number;
@@ -73,6 +74,13 @@ interface FileRow {
   size: number;
 }
 
+// Stored inside the encrypted plan so older workers can still open the database.
+type StoredPlan = RemuxPlan & {
+  allSubtitles?: RemuxPlan['subtitles'];
+  processedExternal?: boolean;
+  protectedUntil?: number;
+};
+
 const SELECT_REMUX = `SELECT r.id, r.storageId, s.sourceId, s.location, r.k, r.plan, r.priority, r.state,
   r.readySeconds, r.bytes, r.error, r.completedAt, r.createdAt
   FROM remux r JOIN storage s ON s.id = r.storageId`;
@@ -88,14 +96,67 @@ export class RemuxRepository {
     return this.encryption.encryptString(path, true);
   }
 
+  // Older workers map every entry in subtitles to an embedded stream. Keep their
+  // view executable on downgrade, preserving the full ordered tracks for 1.7+.
+  private encryptPlan(plan: RemuxPlan): string {
+    const subtitles = plan.subtitles.filter(track => track.source?.kind !== 'file');
+    const stored =
+      subtitles.length === plan.subtitles.length
+        ? plan
+        : { ...plan, subtitles, allSubtitles: plan.subtitles };
+    return this.encryption.encryptString(JSON.stringify(stored));
+  }
+
+  private storedPlan(id: number): StoredPlan {
+    const row = this.db
+      .query<{ plan: string }, [number]>('SELECT plan FROM remux WHERE id = ?')
+      .get(id);
+    if (!row) throw new Error('Remux no longer exists');
+    return JSON.parse(this.encryption.decryptString(row.plan));
+  }
+
+  /** A later grant can extend protection, a shorter one never truncates it. */
+  protect(record: RemuxRecord, until: number): void {
+    if (!Number.isFinite(until) || until <= Math.max(Date.now(), record.protectedUntil)) return;
+    const stored = this.storedPlan(record.id);
+    if ((stored.protectedUntil ?? 0) >= until) return;
+    stored.protectedUntil = until;
+    this.db
+      .query('UPDATE remux SET plan = ? WHERE id = ?')
+      .run(this.encryption.encryptString(JSON.stringify(stored)), record.id);
+  }
+
+  /** Older workers complete only embedded tracks. Mark processing even if every file was dropped. */
+  complete(id: number): void {
+    this.db.transaction(() => {
+      const stored = this.storedPlan(id);
+      if (stored.allSubtitles) {
+        stored.processedExternal = true;
+        this.db
+          .query('UPDATE remux SET plan = ? WHERE id = ?')
+          .run(this.encryption.encryptString(JSON.stringify(stored)), id);
+      }
+      this.setState(id, 'complete');
+    })();
+  }
+
   private toRecord(row: RemuxRow): RemuxRecord {
+    const {
+      allSubtitles,
+      processedExternal,
+      protectedUntil = 0,
+      ...plan
+    }: StoredPlan = JSON.parse(this.encryption.decryptString(row.plan));
+    if (allSubtitles && (row.state !== 'complete' || processedExternal))
+      plan.subtitles = allSubtitles;
     return {
       id: row.id,
       storageId: row.storageId,
       sourceId: row.sourceId,
       location: row.location,
       filePath: this.encryption.decryptString(row.k),
-      plan: JSON.parse(this.encryption.decryptString(row.plan)) as RemuxPlan,
+      plan,
+      protectedUntil,
       priority: PRIORITY_BY_RANK[row.priority] ?? 'background',
       state: row.state,
       readySeconds: row.readySeconds,
@@ -165,13 +226,7 @@ export class RemuxRepository {
            state = CASE WHEN state = 'failed' THEN 'queued' ELSE state END,
            updatedAt = excluded.updatedAt`
       )
-      .run(
-        storageId,
-        this.key(filePath),
-        this.encryption.encryptString(JSON.stringify(plan)),
-        PRIORITY_RANK[priority],
-        now
-      );
+      .run(storageId, this.key(filePath), this.encryptPlan(plan), PRIORITY_RANK[priority], now);
   }
 
   setState(id: number, state: RemuxState, error: string | null = null): void {
@@ -261,14 +316,30 @@ export class RemuxRepository {
   }
 
   /**
+   * Adopt `plan` and forget a remux's files in one transaction, to build it again from the
+   * start with the new plan. The worker cleans the directory when it starts.
+   */
+  requeueWithPlan(id: number, plan: RemuxPlan, priority: RemuxPriority): void {
+    const now = Date.now();
+    this.db.transaction(() => {
+      this.db.query('DELETE FROM remux_file WHERE remuxId = ?').run(id);
+      this.db
+        .query(
+          `UPDATE remux SET plan = ?, priority = MIN(priority, ?), state = 'queued',
+             readySeconds = 0, bytes = 0, error = NULL, completedAt = NULL, updatedAt = ?
+           WHERE id = ?`
+        )
+        .run(this.encryptPlan(plan), PRIORITY_RANK[priority], now, id);
+    })();
+  }
+
+  /**
    * Give a remux a new plan and forget what was built with the old one, in one transaction: a
    * process stopped halfway never leaves the new plan on the old media.
    */
   replan(id: number, plan: RemuxPlan): void {
     this.db.transaction(() => {
-      this.db
-        .query('UPDATE remux SET plan = ? WHERE id = ?')
-        .run(this.encryption.encryptString(JSON.stringify(plan)), id);
+      this.db.query('UPDATE remux SET plan = ? WHERE id = ?').run(this.encryptPlan(plan), id);
       this.reset(id);
     })();
   }
