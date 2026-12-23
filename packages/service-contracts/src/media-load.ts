@@ -424,7 +424,7 @@ export interface RemuxSidecar extends RemuxSubtitleTrack {
 export type RemuxState = 'queued' | 'running' | 'complete' | 'failed';
 
 export interface RemuxStatus {
-  /** False only on a request blocked by a different active plan. Retry after it settles. */
+  /** False only on a request deferred while another plan remains in use or inputs are missing. Retry after it settles. */
   planAccepted?: false;
   sourceId: number;
   filePath: string;
@@ -694,7 +694,10 @@ export const mediaLoad = contract('media-load', '1.7', {
    * A file of a target's remux, honouring `Range`: `index.m3u8` (the playlist, segment URIs
    * relative to it), an HLS segment, or a subtitle sidecar.
    */
-  readRemux: bytes<{ sourceId: number; filePath: string; name: string }, RemuxReadError>({
+  readRemux: bytes<
+    { sourceId: number; filePath: string; name: string; grantExpiresAt?: number },
+    RemuxReadError
+  >({
     since: 2,
     status: { remux_not_found: 404, unknown_source: 409 },
   }),

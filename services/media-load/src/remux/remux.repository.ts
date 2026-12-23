@@ -21,6 +21,7 @@ export interface RemuxRecord {
   location: string;
   filePath: string;
   plan: RemuxPlan;
+  protectedUntil: number;
   priority: RemuxPriority;
   state: RemuxState;
   readySeconds: number;
@@ -73,6 +74,13 @@ interface FileRow {
   size: number;
 }
 
+// Stored inside the encrypted plan so older workers can still open the database.
+type StoredPlan = RemuxPlan & {
+  allSubtitles?: RemuxPlan['subtitles'];
+  processedExternal?: boolean;
+  protectedUntil?: number;
+};
+
 const SELECT_REMUX = `SELECT r.id, r.storageId, s.sourceId, s.location, r.k, r.plan, r.priority, r.state,
   r.readySeconds, r.bytes, r.error, r.completedAt, r.createdAt
   FROM remux r JOIN storage s ON s.id = r.storageId`;
@@ -99,20 +107,56 @@ export class RemuxRepository {
     return this.encryption.encryptString(JSON.stringify(stored));
   }
 
-  private decryptPlan(value: string): RemuxPlan {
-    const { allSubtitles, ...plan }: RemuxPlan & { allSubtitles?: RemuxPlan['subtitles'] } =
-      JSON.parse(this.encryption.decryptString(value));
-    return allSubtitles ? { ...plan, subtitles: allSubtitles } : plan;
+  private storedPlan(id: number): StoredPlan {
+    const row = this.db
+      .query<{ plan: string }, [number]>('SELECT plan FROM remux WHERE id = ?')
+      .get(id);
+    if (!row) throw new Error('Remux no longer exists');
+    return JSON.parse(this.encryption.decryptString(row.plan));
+  }
+
+  /** A later grant can extend protection, a shorter one never truncates it. */
+  protect(record: RemuxRecord, until: number): void {
+    if (!Number.isFinite(until) || until <= Math.max(Date.now(), record.protectedUntil)) return;
+    const stored = this.storedPlan(record.id);
+    if ((stored.protectedUntil ?? 0) >= until) return;
+    stored.protectedUntil = until;
+    this.db
+      .query('UPDATE remux SET plan = ? WHERE id = ?')
+      .run(this.encryption.encryptString(JSON.stringify(stored)), record.id);
+  }
+
+  /** Older workers complete only embedded tracks. Mark processing even if every file was dropped. */
+  complete(id: number): void {
+    this.db.transaction(() => {
+      const stored = this.storedPlan(id);
+      if (stored.allSubtitles) {
+        stored.processedExternal = true;
+        this.db
+          .query('UPDATE remux SET plan = ? WHERE id = ?')
+          .run(this.encryption.encryptString(JSON.stringify(stored)), id);
+      }
+      this.setState(id, 'complete');
+    })();
   }
 
   private toRecord(row: RemuxRow): RemuxRecord {
+    const {
+      allSubtitles,
+      processedExternal,
+      protectedUntil = 0,
+      ...plan
+    }: StoredPlan = JSON.parse(this.encryption.decryptString(row.plan));
+    if (allSubtitles && (row.state !== 'complete' || processedExternal))
+      plan.subtitles = allSubtitles;
     return {
       id: row.id,
       storageId: row.storageId,
       sourceId: row.sourceId,
       location: row.location,
       filePath: this.encryption.decryptString(row.k),
-      plan: this.decryptPlan(row.plan),
+      plan,
+      protectedUntil,
       priority: PRIORITY_BY_RANK[row.priority] ?? 'background',
       state: row.state,
       readySeconds: row.readySeconds,

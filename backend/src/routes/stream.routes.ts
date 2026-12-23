@@ -92,7 +92,8 @@ export const createStreamRoutes = ({
           const response = await mediaLoadClient.readRemux(
             resolved.target,
             name,
-            cutting ? undefined : c.req.header('range')
+            cutting ? undefined : c.req.header('range'),
+            grant.expiresAt.getTime()
           );
           if (name.endsWith('.ts')) return observeMedia(response, delivered);
           if (!cutting || start === undefined) return response;

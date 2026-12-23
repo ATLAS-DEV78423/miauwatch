@@ -653,10 +653,15 @@ export class MediaLoadClientService extends RemoteService<typeof mediaLoad> {
   }
 
   /** A file of a remux (the playlist, a segment or a subtitle sidecar), honouring `Range`. */
-  async readRemux(target: PlaybackTarget, name: string, rangeHeader?: string): Promise<Response> {
+  async readRemux(
+    target: PlaybackTarget,
+    name: string,
+    rangeHeader?: string,
+    grantExpiresAt?: number
+  ): Promise<Response> {
     const response = await this.engine(() =>
       this.client.readRemux.open(
-        { sourceId: target.source.id, filePath: target.filePath, name },
+        { sourceId: target.source.id, filePath: target.filePath, name, grantExpiresAt },
         { headers: rangeHeader ? { range: rangeHeader } : {} }
       )
     );

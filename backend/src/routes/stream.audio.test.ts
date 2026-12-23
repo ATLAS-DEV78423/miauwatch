@@ -248,7 +248,12 @@ describe('TV remux files', () => {
     });
     expect(response.status).toBe(200);
     expect(await response.text()).toBe('#EXTM3U');
-    expect(mediaLoadClient.readRemux).toHaveBeenCalledWith(source, 'index.m3u8', 'bytes=0-');
+    expect(mediaLoadClient.readRemux).toHaveBeenCalledWith(
+      source,
+      'index.m3u8',
+      'bytes=0-',
+      expect.any(Number)
+    );
   });
 
   it('serves a carried sidecar by its allocated name as WebVTT', async () => {
@@ -262,7 +267,12 @@ describe('TV remux files', () => {
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toBe('text/vtt; charset=utf-8');
     expect(await response.text()).toBe(vtt);
-    expect(mediaLoadClient.readRemux).toHaveBeenCalledWith(source, 's4.vtt', undefined);
+    expect(mediaLoadClient.readRemux).toHaveBeenCalledWith(
+      source,
+      's4.vtt',
+      undefined,
+      expect.any(Number)
+    );
   });
 
   it('starts the playlist a playback opens at its start, and serves later reloads whole', async () => {
@@ -321,7 +331,12 @@ describe('TV remux files', () => {
     await app.request(`/${token}/remux/index.m3u8?start=31`, {
       headers: { range: 'bytes=10-20' },
     });
-    expect(mediaLoadClient.readRemux).toHaveBeenCalledWith(source, 'index.m3u8', undefined);
+    expect(mediaLoadClient.readRemux).toHaveBeenCalledWith(
+      source,
+      'index.m3u8',
+      undefined,
+      expect.any(Number)
+    );
   });
 
   it('answers 404 for a file the remux does not have', async () => {

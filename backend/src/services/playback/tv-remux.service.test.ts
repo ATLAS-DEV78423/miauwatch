@@ -355,10 +355,11 @@ describe('TvRemuxService', () => {
     // A fake media-load in miniature: it keeps the plan it was asked for, and once
     // `finishRemux` flips it, reports the sidecars it would have written from that
     // plan (named as media-load's `sidecarFor` names them) and serves their bytes.
-    type CapturedTrack = Record<
-      string,
-      unknown
-    > & { subtitleIndex: number; kind: string; codec: string };
+    type CapturedTrack = Record<string, unknown> & {
+      subtitleIndex: number;
+      kind: string;
+      codec: string;
+    };
     let captured: { durationSeconds: number; subtitles: CapturedTrack[] } | null = null;
     let finished = false;
     const formatOf = (track: CapturedTrack) =>
@@ -770,6 +771,19 @@ describe('TvRemuxService', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it('keeps foreground readiness tied to the active remux when a plan is deferred', async () => {
+    const { service, mediaLoad } = setupTest();
+    mediaLoad.requestRemux.mockResolvedValueOnce({
+      state: 'running',
+      planAccepted: false,
+      readySeconds: 15,
+      subtitles: [],
+    } as never);
+    const active = await service.request(target, 'watching');
+    expect(active?.status.readySeconds).toBe(15);
+    expect(active?.plan.subtitles).toEqual([]);
   });
 
   it.each(['failed', 'busy'])('retries a %s prefetch request', async reason => {

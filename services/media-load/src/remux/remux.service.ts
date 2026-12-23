@@ -276,8 +276,12 @@ export class RemuxService {
       if (
         existing.state === 'running' ||
         (existing.state === 'queued' && this.job?.record.id === existing.id)
-      )
-        return { ...this.status(existing), planAccepted: false };
+      ) {
+        this.deps.repository.upsert(storage.id, filePath, existing.plan, priority);
+        const active = this.deps.repository.findById(existing.id)!;
+        this.promote(active);
+        return { ...this.status(active), planAccepted: false };
+      }
 
       // Keep playable media when the original or a synced source has been evicted.
       if (existing.state === 'complete') {
@@ -290,7 +294,8 @@ export class RemuxService {
           !sameSynced(current.plan, existing.plan)
         )
           return this.request(sourceId, filePath, plan, priority);
-        if (!ready) return this.status(current);
+        if (current.protectedUntil > Date.now() || !ready)
+          return { ...this.status(current), planAccepted: false };
       }
 
       // Invalidate the playlist and file index durably first. run() removes the old
@@ -306,15 +311,19 @@ export class RemuxService {
       record = this.replan(record, plan);
     const job = this.job;
     if (job?.record.id === record.id) {
-      // The stored priority only rises: the running job ranks as it does now, so a queued remux
-      // of a priority it was promoted past does not stop it.
-      job.record.priority = record.priority;
-      if (priority === 'watching' && job.child?.pid) this.renice(job.child.pid, WATCHING_NICE);
+      this.promote(record);
     } else if (job && record.state === 'queued') {
       await this.preempt(job, record);
     }
     this.schedule();
     return this.status(record);
+  }
+
+  private promote(record: RemuxRecord): void {
+    const job = this.job;
+    if (job?.record.id !== record.id) return;
+    job.record.priority = record.priority;
+    if (record.priority === 'watching' && job.child?.pid) this.renice(job.child.pid, WATCHING_NICE);
   }
 
   /**
@@ -327,7 +336,9 @@ export class RemuxService {
     // Given this plan by another request, while this one checked the files
     if (
       current &&
-      (sameSynced(current.plan, plan) || externalSet(current.plan) !== externalSet(record.plan))
+      (current.protectedUntil > Date.now() ||
+        sameSynced(current.plan, plan) ||
+        externalSet(current.plan) !== externalSet(record.plan))
     )
       return current;
     logger.info('Remux', `Remux ${record.id} gets other synced tracks: building it again`);
@@ -347,11 +358,20 @@ export class RemuxService {
   }
 
   /** A file of a remux: the playlist of the segments stored so far, a segment or a sidecar. */
-  async read(sourceId: number, filePath: string, name: string, range?: string): Promise<Response> {
+  async read(
+    sourceId: number,
+    filePath: string,
+    name: string,
+    range?: string,
+    grantExpiresAt?: number
+  ): Promise<Response> {
     const record = this.deps.repository.find(sourceId, filePath);
     if (!record || record.state === 'failed')
       throw new ErrorWithStatus('This file has no remux', 'remux_not_found');
+    // Older backends omit the expiry. Use the default six-hour streaming lifetime.
+    const until = grantExpiresAt ?? Date.now() + 6 * 60 * 60_000;
     if (name === PLAYLIST_NAME) {
+      this.deps.repository.protect(record, until);
       void this.deps.storage.markAsAccessed(sourceId).catch(() => undefined);
       return new Response(this.playlist(record), {
         headers: { 'content-type': contentType(name), 'cache-control': 'no-cache' },
@@ -359,6 +379,7 @@ export class RemuxService {
     }
     const file = this.deps.repository.file(record.id, name);
     if (!file) throw new ErrorWithStatus('The remux has no such file', 'remux_not_found');
+    this.deps.repository.protect(record, until);
     const data = new Uint8Array(
       this.deps.encryption.decryptBuffer(
         await readFile(join(this.dirOf(record), this.diskName(name)))
@@ -729,6 +750,7 @@ export class RemuxService {
         );
         return false;
       }
+      if (job.stopped) return false;
       if (isResetStyleWebVtt(text)) {
         logger.warn(
           'Remux',
@@ -909,7 +931,7 @@ export class RemuxService {
         logger.warn('Remux', `Remux of source ${record.sourceId} failed: ${problem}`);
         await this.discard(record, problem);
       } else {
-        repository.setState(record.id, 'complete');
+        repository.complete(record.id);
         logger.info(
           'Remux',
           `Remuxed source ${record.sourceId} in ${Math.round((Date.now() - started) / 1000)}s`

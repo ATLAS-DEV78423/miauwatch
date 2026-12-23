@@ -1026,6 +1026,68 @@ describe('RemuxService', () => {
     expect(database.getRemuxRepository().find(1, 'Show/E01.mkv')?.plan).toEqual(externalPlan);
   });
 
+  it('rebuilds a legacy completion but remembers a processed plan with no usable files', async () => {
+    const { service, complete, database, settled } = await setup({
+      complete: false,
+      externalBytes: {
+        'Show/Subs/English forced.vtt': 'FAKE_NORM_EXIT',
+        'Show/Subs/Français.srt': 'FAKE_NORM_EXIT',
+      },
+    });
+    const repo = database.getRemuxRepository();
+    const path = 'Show/E01.mkv';
+    await service.request(1, path, externalPlan, 'next');
+    const id = repo.find(1, path)!.id;
+    repo.setState(id, 'complete');
+    expect(repo.findById(id)?.plan.subtitles).toEqual(plan.subtitles);
+    complete.value = true;
+    const done = settled(1);
+    expect((await service.request(1, path, externalPlan, 'next')).state).toBe('queued');
+    expect((await done).subtitles.map(s => s.name)).toEqual(['s0.vtt']);
+    expect((await service.request(1, path, externalPlan, 'next')).state).toBe('complete');
+  });
+
+  it('keeps the whole playlist through the longest viewer grant, then allows a rebuild', async () => {
+    const { service, settled, database } = await setup();
+    const path = 'Show/E01.mkv';
+    const done = settled(1);
+    await service.request(1, path, plan, 'next');
+    await done;
+    const until = Date.now() + 60_000;
+    const playlist = await text(await service.read(1, path, 'index.m3u8', undefined, until));
+    await service.read(1, path, 'seg00000.ts', undefined, until - 1000);
+    expect(database.getRemuxRepository().find(1, path)?.protectedUntil).toBe(until);
+    expect(await service.request(1, path, externalPlan, 'watching')).toMatchObject({
+      state: 'complete',
+      planAccepted: false,
+    });
+    expect(await text(await service.read(1, path, 'index.m3u8', undefined, until))).toBe(playlist);
+    expect((await service.read(1, path, 'seg00001.ts', undefined, until)).ok).toBe(true);
+    const now = jest.spyOn(Date, 'now').mockReturnValue(until + 1);
+    try {
+      expect((await service.request(1, path, externalPlan, 'watching')).state).toBe('queued');
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('does not spawn normalization when stopped during the WebVTT read', async () => {
+    const { service, root, readSource } = await setup();
+    let release!: (response: Response) => void;
+    readSource.mockImplementationOnce(
+      () =>
+        new Promise<Response>(resolve => {
+          release = resolve;
+        })
+    );
+    await service.request(1, 'Show/E01.mkv', externalPlan, 'next');
+    while (!release) await Bun.sleep(5);
+    const closing = service.close();
+    release(new Response('WEBVTT'));
+    await closing;
+    expect(await readdir(root)).not.toContain('ffmpeg-argv');
+  });
+
   it('preserves a completed remux when a subtitle update needs evicted synced audio', async () => {
     const { service, settled, complete } = await setup();
     const done = settled(1);
@@ -1152,9 +1214,9 @@ describe('RemuxService', () => {
       ...externalPlan,
       subtitles: externalPlan.subtitles.slice(0, 2),
     };
-    const during = await service.request(1, 'Show/E01.mkv', withoutFrench, 'next');
+    const during = await service.request(1, 'Show/E01.mkv', withoutFrench, 'watching');
     // A running job is never mutated mid-flight: it keeps the plan it started with.
-    expect(during).toMatchObject({ state: 'running', planAccepted: false });
+    expect(during).toMatchObject({ state: 'running', priority: 'watching', planAccepted: false });
     expect(database.getRemuxRepository().find(1, 'Show/E01.mkv')?.plan).toEqual(externalPlan);
 
     await writeFile(release, '');

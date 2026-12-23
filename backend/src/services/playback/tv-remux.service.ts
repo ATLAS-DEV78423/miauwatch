@@ -542,12 +542,16 @@ export class TvRemuxService {
         }
         const requested = await this.mediaLoad.requestRemux(target, plan, priority);
         // As built: a remux whose original is gone keeps the synced tracks it has
-        const built = { ...plan, synced: requested.synced };
+        const built = {
+          ...plan,
+          synced: requested.synced,
+          ...(requested.planAccepted === false ? { subtitles: requested.subtitles } : {}),
+        };
         await this.record(target.source.id, target.filePath, requested, remuxCodecs(built, probe));
         return { requested, built };
       });
       return !status ||
-        status.requested.planAccepted === false ||
+        (priority !== 'watching' && status.requested.planAccepted === false) ||
         status.requested.state === 'failed'
         ? null
         : { status: status.requested, plan: status.built, probe };
