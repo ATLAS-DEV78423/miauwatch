@@ -123,6 +123,9 @@ export async function guardedRequest(
 const contentRange = (response: Response) =>
   /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(response.headers.get('content-range') ?? '');
 
+export const isWebPage = (response: Response): boolean =>
+  /^\s*(text\/html|application\/xhtml\+xml)\b/i.test(response.headers.get('content-type') ?? '');
+
 export const contentLength = (response: Response): number =>
   Number(response.headers.get('content-length')) || 0;
 

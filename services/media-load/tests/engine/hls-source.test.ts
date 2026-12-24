@@ -328,6 +328,16 @@ describe('parseHlsPlaylist', () => {
     });
   });
 
+  it('tells whether every segment decodes on its own', () => {
+    const tag = '#EXT-X-INDEPENDENT-SEGMENTS\n';
+    const media = '#EXTINF:6,\na.ts\n#EXT-X-ENDLIST\n';
+    const master = '#EXT-X-STREAM-INF:BANDWIDTH=1\na.m3u8\n';
+    for (const playlist of [media, master]) {
+      expect(parseHlsPlaylist(`#EXTM3U\n${playlist}`, base).independent).toBeUndefined();
+      expect(parseHlsPlaylist(`#EXTM3U\n${tag}${playlist}`, base).independent).toBe(true);
+    }
+  });
+
   it("lists the chosen variant's audio renditions, the default first", () => {
     expect(
       parseHlsPlaylist(

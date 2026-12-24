@@ -126,6 +126,13 @@ export interface PlaybackHealth {
    * then, so the stall says nothing about this one. Absent from older engines: protected.
    */
   networkProtected?: boolean;
+  /**
+   * Its download is held back for whoever is watching, so its speed says nothing about it. Since
+   * 1.7.
+   */
+  paused?: boolean;
+  /** Bytes its torrent or direct link has so far, unfinished pieces included. */
+  downloadedBytes?: number;
 }
 
 export interface WarmupResult {
@@ -285,6 +292,50 @@ export type StorageRemovalResult =
       status: 'active_playback' | 'claimed' | 'recently_used' | 'cleanup_failed' | 'not_found';
     }
   | { status: 'removed'; bytes: number };
+
+/**
+ * Owner keys of the warmup claims a better picture is fetched with while its viewer plays another
+ * source start with this. Such a source may download beside a stream that is still incomplete, as
+ * long as that stream has its read-ahead (since 1.7).
+ */
+export const UPGRADE_CLAIM_PREFIX = 'better-video:';
+
+const RACE_CLAIM_PREFIX = 'race:';
+
+/**
+ * The owner key of the warmup claims a race of `size` sources is run with. Each racing source is
+ * held to the same speed, its equal share of the download limit, until the claim is released.
+ */
+export const raceClaimKey = (size: number, id: string): string =>
+  `${RACE_CLAIM_PREFIX}${size}:${id}`;
+
+/** How many sources race with this owner key; null when it is not a race's. */
+export function raceSizeOf(ownerKey: string): number | null {
+  if (!ownerKey.startsWith(RACE_CLAIM_PREFIX)) return null;
+  const size = Number.parseInt(ownerKey.slice(RACE_CLAIM_PREFIX.length), 10);
+  return size >= 1 ? size : null;
+}
+
+/**
+ * Whether playback from `startSeconds` can run to `endSeconds` on verified bytes alone, by the
+ * container's own index (Matroska cues, MP4 sample tables, HLS segments).
+ */
+export interface TimeCoverage {
+  /**
+   * How far verified bytes reach without a hole, in seconds, counted from the keyframe before
+   * `startSeconds`; null when the file has no usable index, or it isn't downloaded yet.
+   */
+  verifiedThroughSeconds: number | null;
+  /** The whole interval, with its keyframe, audio and the container's index, is verified. */
+  covered: boolean;
+  /** The file's length by its container; null when unknown. */
+  durationSeconds: number | null;
+  /**
+   * Bytes of the file (`end` exclusive) the interval needs, to claim them: the index alone while
+   * that is what is missing. Empty when unknown.
+   */
+  ranges: Array<{ start: number; end: number }>;
+}
 
 type SourceInput = { sourceId: number };
 type PieceRangeInput = SourceInput & { filePath: string; firstPiece: number; lastPiece: number };
@@ -597,6 +648,16 @@ export const mediaLoad = contract('media-load', '1.7', {
   promoteSource: call<{ target: TargetRef; ownerKey: string }, boolean, MediaLoadError>(),
   isRangeVerified: call<PieceRangeInput, boolean>(),
   rangeProgress: call<PieceRangeInput, WarmupRangeProgress>(),
+  /** Reads verified bytes only and claims nothing. The interval starts at a time or a fraction. */
+  timeCoverage: call<
+    SourceInput & {
+      filePath: string;
+      start: { seconds: number } | { fraction: number };
+      /** Length of the interval; it ends at the file's end when that comes first. */
+      seconds: number;
+    },
+    TimeCoverage
+  >({ since: 7 }),
 
   /** Sources with an open stream; `playbackChanged` reports every change after this. */
   playbackActivity: call<void, { activeSourceIds: number[] }>(),

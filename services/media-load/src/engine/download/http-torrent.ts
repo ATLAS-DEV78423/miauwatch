@@ -15,11 +15,12 @@ import {
   contentRangeTotal,
   guardedRequest,
   type HttpFetch,
+  isWebPage,
   LinkRefusedError,
   type RequestOptions,
 } from './http-request';
 import { prefixPieces } from './layout';
-import type { Download, DownloadFile } from './types';
+import type { Download, DownloadFile, SegmentTimeline } from './types';
 
 export type { HttpFetch } from './http-request';
 
@@ -37,6 +38,9 @@ export type { HttpFetch } from './http-request';
  * it again once it has sent a fresh link.
  */
 
+/** How far a file's size may be from the one its provider reported, as a share of it. */
+const REPORTED_SIZE_MARGIN = 0.5;
+
 /** Byte length of each piece: small enough for seeks, large enough to keep requests few. */
 export const HTTP_PIECE_LENGTH = 2 * 1024 * 1024;
 /** Pieces asked for in one range request. */
@@ -53,6 +57,17 @@ const MAX_RETRIES = 5;
 const SPEED_WINDOW_MS = 5000;
 /** A request that sends nothing for this long is dropped and asked again. */
 const STALL_MS = 30_000;
+
+/** How far behind its cap a download may fall and still catch up: chunks take time to arrive. */
+const CAP_CATCH_UP_MS = 250;
+
+/**
+ * How long, after a start or a seek, background runs stand aside for the pieces a reader waits
+ * for: many hosts share one speed among a link's connections. Not for longer, since others limit
+ * each connection, and steady playback then needs them all.
+ */
+const YIELD_MS = 8_000;
+const YIELD_POLL_MS = 50;
 
 /** Why a run was aborted when its host stopped sending: retried, unlike a pause or a destroy. */
 class StallError extends Error {}
@@ -152,6 +167,9 @@ export class HttpTorrent extends EventEmitter implements Download {
 
   private readonly selections: Selection[] = [];
   private readonly criticalRanges: Array<[number, number]> = [];
+  /** Until when background runs stand aside for the pieces a reader waits for (see `YIELD_MS`). */
+  private yieldUntil = 0;
+  private yieldTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly inFlight = new Set<number>();
   private readonly requests = new Set<AbortController>();
   /** The runs in flight, and whether each was fetching critical pieces. */
@@ -171,6 +189,8 @@ export class HttpTorrent extends EventEmitter implements Download {
   private readonly providerSize: number;
   private retries = 0;
   private downloadCap = 0;
+  /** When the bytes received so far are due at the cap, all runs together. */
+  private capDueAt = 0;
   private scheduled = false;
 
   constructor(private readonly options: HttpTorrentOptions) {
@@ -212,6 +232,10 @@ export class HttpTorrent extends EventEmitter implements Download {
       } else {
         const response = await this.request(link, 0, 0, probe);
         void response.body?.cancel().catch(() => undefined);
+        // A download page, a login or an error dressed as a 200: stored, it would pass for a
+        // tiny film that is complete at once.
+        if (isWebPage(response))
+          throw new ErrorWithStatus('The http source is a web page, not a video', 'add_error');
         videoLength =
           response.status === 206 ? contentRangeTotal(response) : contentLength(response);
         this.rangeSupport = response.status === 206;
@@ -230,12 +254,23 @@ export class HttpTorrent extends EventEmitter implements Download {
     probe.throwIfAborted();
     if (!videoLength)
       throw new ErrorWithStatus('The http source did not report its size', 'add_error');
-    // The provider reported the video's size; sidecars appended below are not part of it.
-    // Compared against providerSize, not `length`: a second start() must not compare the
-    // video length against the summed total the first start() stored in `length`.
-    if (this.providerSize && videoLength !== this.providerSize)
+    // Sidecars appended below are not part of the video's size. Pieces already stored are of a
+    // file of one exact size, and so is the one an earlier start() found (`length` holds the
+    // summed total since then). A provider's figure is often rounded ("48.1 GB"), so it only
+    // tells another file (a sample, an error) from the video, unless there are pieces of a file
+    // whose size nobody recorded.
+    const known =
+      this.options.storedFiles?.[0]?.length ??
+      this.files[0]?.length ??
+      (this.options.bitfield?.some(Boolean) ? this.providerSize : undefined);
+    if (
+      known
+        ? videoLength !== known
+        : this.providerSize &&
+          Math.abs(videoLength - this.providerSize) > this.providerSize * REPORTED_SIZE_MARGIN
+    )
       throw new ErrorWithStatus(
-        `The http source is ${videoLength} bytes, not the ${this.providerSize} reported`,
+        `The http source is ${videoLength} bytes, not the ${known ?? this.providerSize} expected`,
         'source_changed'
       );
     // HLS subtitle renditions append after the video in the same piece space.
@@ -308,6 +343,20 @@ export class HttpTorrent extends EventEmitter implements Download {
     return this.samples.reduce((total, [, bytes]) => total + bytes, 0) / (SPEED_WINDOW_MS / 1000);
   }
 
+  /** Where each HLS segment starts; null without every segment's length. */
+  get timeline(): SegmentTimeline | null {
+    const segments = this.hls?.segments;
+    if (!segments?.length) return null;
+    const points: Array<{ time: number; offset: number }> = [];
+    let duration = 0;
+    for (const segment of segments) {
+      if (segment.duration === undefined) return null;
+      points.push({ time: duration, offset: segment.offset });
+      duration += segment.duration;
+    }
+    return { points, duration, independent: this.hls!.independent === true };
+  }
+
   get progress(): number {
     return this.pieces.length ? 1 - this.missing() / this.pieces.length : 0;
   }
@@ -358,13 +407,20 @@ export class HttpTorrent extends EventEmitter implements Download {
   critical(from: number, to: number) {
     if (from > to) return;
     this.criticalRanges.push([from, to]);
+    // A start, or a jump: reading on follows a stored piece
+    if (!this.yieldUntil || (from > 0 && this.pieces[from - 1] !== null))
+      this.yieldUntil = this.now() + YIELD_MS;
     // Every connection busy (as soon as one is, for a provider allowing one): a background run
     // gives its connection up rather than make a seek wait for its remaining pieces, unless it is
     // already fetching these. The pieces it stored are kept. Without ranges nothing is gained, nor
     // when every piece asked for is stored or on its way.
     if (this.rangeSupport && this.requests.size >= this.connections() && this.anyWanted(from, to)) {
       for (const [controller, run] of this.runs)
-        if (!run.critical && (run.last < from || run.first > to)) {
+        if (
+          !run.critical &&
+          (run.last < from || run.first > to) &&
+          !this.awaited(run.first, run.last)
+        ) {
           controller.abort(new PreemptedError('preempted'));
           break;
         }
@@ -389,6 +445,7 @@ export class HttpTorrent extends EventEmitter implements Download {
   /** Bytes per second; 0 or less lifts the cap. */
   throttleDownloadSpeed(bytesPerSecond: number) {
     this.downloadCap = bytesPerSecond > 0 ? bytesPerSecond : 0;
+    this.capDueAt = performance.now();
   }
 
   /** Fenced: requests stop and nothing new starts until `resume`. */
@@ -409,6 +466,7 @@ export class HttpTorrent extends EventEmitter implements Download {
       return;
     }
     this.destroyed = true;
+    clearTimeout(this.yieldTimer);
     for (const controller of this.requests) controller.abort(new Error('destroyed'));
     const destroyStore =
       typeof opts === 'object' && opts !== null && 'destroyStore' in opts && opts.destroyStore;
@@ -438,6 +496,23 @@ export class HttpTorrent extends EventEmitter implements Download {
     for (let index = Math.max(0, from); index <= to && index < this.pieces.length; index++)
       if (this.wanted(index)) return true;
     return false;
+  }
+
+  /** Whether a reader waits for the first piece of a critical range among these. */
+  private awaited(from: number, to: number): boolean {
+    return this.criticalRanges.some(
+      ([head]) =>
+        head >= from && head <= to && head < this.pieces.length && this.pieces[head] !== null
+    );
+  }
+
+  /** Whether pieces nobody waits for yet leave the line to one being fetched that is waited for. */
+  private standsAside(from: number, to: number): boolean {
+    return (
+      this.now() < this.yieldUntil &&
+      !this.awaited(from, to) &&
+      [...this.inFlight].some(index => this.awaited(index, index))
+    );
   }
 
   /** The first piece to fetch next: critical ranges first, then selections by priority. */
@@ -485,6 +560,14 @@ export class HttpTorrent extends EventEmitter implements Download {
         )
           last++;
       else last = this.pieces.length - 1;
+      if (this.standsAside(first, last)) {
+        // Asked again as pieces are stored, or once the time is up
+        this.yieldTimer ??= setTimeout(() => {
+          this.yieldTimer = undefined;
+          this.schedule();
+        }, this.yieldUntil - this.now());
+        return;
+      }
       void this.fetchRun(first, last);
     }
   }
@@ -522,20 +605,33 @@ export class HttpTorrent extends EventEmitter implements Download {
       const chunks = this.hls
         ? this.hlsChunks(link, start, end, controller.signal)
         : await this.fileChunks(link, first, start, end, controller.signal);
-      let buffer: Uint8Array = new Uint8Array(0);
+      // Joined once a piece is whole: joining at every chunk copies a piece hundreds of times.
+      let held: Uint8Array[] = [];
+      let heldBytes = 0;
       for await (const value of chunks) {
         // Writing to the store and waiting on the download cap are not the host stalling.
         clearTimeout(stall);
         this.received += value.length;
         this.samples.push([this.now(), value.length]);
-        buffer = concat(buffer, value);
-        while (piece <= last && buffer.length >= this.pieceSize(piece)) {
-          const size = this.pieceSize(piece);
-          await this.storePiece(piece, buffer.subarray(0, size));
-          buffer = buffer.slice(size);
-          piece++;
+        held.push(value);
+        heldBytes += value.length;
+        if (piece <= last && heldBytes >= this.pieceSize(piece)) {
+          let buffer = held.length === 1 ? value : Buffer.concat(held, heldBytes);
+          while (piece <= last && buffer.length >= this.pieceSize(piece)) {
+            const size = this.pieceSize(piece);
+            await this.storePiece(piece, buffer.subarray(0, size));
+            buffer = buffer.subarray(size);
+            piece++;
+            this.schedule();
+          }
+          // Copied: a view would keep the whole piece it is the end of in memory
+          held = buffer.length ? [buffer.slice()] : [];
+          heldBytes = buffer.length;
         }
         if (this.downloadCap) await this.throttle(value.length);
+        // Left unread, its connection stops taking part of the link's speed
+        while (piece <= last && !controller.signal.aborted && this.standsAside(piece, last))
+          await new Promise(resolve => setTimeout(resolve, YIELD_POLL_MS));
         if (piece > last || controller.signal.aborted) break;
         watch();
       }
@@ -616,10 +712,17 @@ export class HttpTorrent extends EventEmitter implements Download {
     }
   }
 
-  /** The cap is the download's: each of the runs in flight gets its share. */
+  /**
+   * Hold the download to its cap: wait until these bytes are due. The runs share one clock, so a
+   * run waiting for its host leaves its part to the others, and the time bytes took to arrive
+   * counts.
+   */
   private async throttle(bytes: number): Promise<void> {
-    const share = this.downloadCap / Math.max(1, this.requests.size);
-    await new Promise(resolve => setTimeout(resolve, (bytes / share) * 1000));
+    const now = performance.now();
+    this.capDueAt =
+      Math.max(this.capDueAt, now - CAP_CATCH_UP_MS) + (bytes / this.downloadCap) * 1000;
+    const wait = this.capDueAt - now;
+    if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
   }
 
   private fail(error: unknown, status?: ErrorWithStatus['status'], link?: HttpLink): void {
@@ -704,14 +807,6 @@ export class HttpTorrent extends EventEmitter implements Download {
     return this.start(signal);
   }
 }
-
-const concat = (a: Uint8Array, b: Uint8Array): Uint8Array => {
-  if (!a.length) return b;
-  const out = new Uint8Array(a.length + b.length);
-  out.set(a);
-  out.set(b, a.length);
-  return out;
-};
 
 const fenced = () => new ErrorWithStatus(VPN_REQUIRED_MESSAGE, 'vpn_required');
 

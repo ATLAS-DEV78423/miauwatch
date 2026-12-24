@@ -34,6 +34,11 @@ Release notes for viewers and self-hosters. See the [detailed changelog](DETAILE
 
 ### Fixes
 
+- Direct links from addons that round a file's size (such as HdHub) now play; they were all refused before.
+- Torrents connect to more of their peers and start sooner, above all behind a VPN: the server now contacts peers at a steady pace instead of all at once, which made the VPN lose most of the attempts. A film also no longer waits up to half a minute when a peer goes silent partway through its first seconds.
+- Direct links from addons such as HdHub are now read with their real name, quality and languages. Many working links were passed over before because they looked like Hindi-only versions or not like videos. Links that only lead to a download page are left out.
+- When a VPN server stops answering, Miauwatch notices within about 20 seconds, says the connection is down and keeps the title's sources for when it returns. Before, it could take minutes, and good sources were given up meanwhile.
+
 - Seeder and leecher counts are more accurate: a source's own trackers are checked too, and a release no tracker knows (common for Italian releases) counts the peers sharing it through the DHT instead of showing 0/0.
 - Searching for more sources in a language now also asks addons that only carry that language (such as IlCorsaroViola for Italian), even for titles searched before the addon was added.
 - Choosing a profile on Who's watching no longer leaves Home stuck behind the pulsing logo, as it could on Samsung TVs after picking an admin profile.

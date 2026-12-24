@@ -52,7 +52,7 @@ afterEach(async () => {
 });
 
 /** One torrent-only Cardigann provider and one mixed Stremio addon, both serving the movie. */
-async function setup() {
+async function setup(answer: () => Promise<void> = async () => {}) {
   const calls: string[] = [];
   const dir = mkdtempSync(join(tmpdir(), 'sources-transport-'));
   dirs.push(dir);
@@ -62,14 +62,16 @@ async function setup() {
     resolveHost: fixtureResolver,
     keyFile: join(dir, '.key'),
     encryptionKey: 'test',
-    fetch: fixtureFetch(url => {
+    fetch: fixtureFetch(async url => {
       calls.push(url.href);
-      if (url.host === 'files.example')
+      if (['files.example', 'slow.example'].includes(url.host)) {
+        if (!url.pathname.endsWith('/manifest.json')) await answer();
         return Response.json(
           url.pathname.endsWith('/manifest.json')
             ? ADDON
             : { streams: [URL_STREAM, TORRENT_STREAM] }
         );
+      }
       if (url.host === 'index')
         return Response.json({
           results: [{ n: 'Example Movie 2020 1080p', h: 'a'.repeat(40), se: 20, i: 'tt0000001' }],
@@ -85,7 +87,7 @@ async function setup() {
   await createClient(management, transport).applyConfig({
     values: {
       SOURCES_DISABLE_VPN_CHECK: 'true',
-      SOURCES_HEDGE_MS: '10',
+      SOURCES_HEDGE_MS: '2000',
       SOURCES_MIN_SEEDERS: '5',
       SOURCES_MOVIE_MIN_HEALTHY: '3',
     },
@@ -108,7 +110,7 @@ async function setup() {
     return { found, summary };
   };
   calls.length = 0;
-  return { calls, search, searchSummary, providerId: view.id, db };
+  return { calls, client, search, searchSummary, providerId: view.id, db };
 }
 
 it('asks no torrent-only provider when the transport is http', async () => {
@@ -117,6 +119,23 @@ it('asks no torrent-only provider when the transport is http', async () => {
   expect(found.length).toBeGreaterThan(0);
   expect(found.every(c => c.transport === 'http')).toBe(true);
   expect(calls.some(url => url.startsWith('https://index/'))).toBe(false);
+  db.close();
+});
+
+it('asks every provider of direct links at once when a viewer waits', async () => {
+  let release: () => void = () => {};
+  const gate = new Promise<void>(resolve => (release = resolve));
+  const { calls, db, search, client } = await setup(() => gate);
+  const second = await client.addStremioProvider({ url: 'https://slow.example/manifest.json' });
+  await client.updateProvider({ id: second.id, enabled: true });
+  calls.length = 0;
+  const found = search({ ...movie, purpose: 'interactive', transport: 'http', acceptHttp: true });
+  const asked = () => new Set(calls.map(url => new URL(url).host));
+  // Neither has answered: the second isn't waiting for the first
+  for (let i = 0; i < 100 && asked().size < 2; i++) await Bun.sleep(5);
+  expect(asked()).toEqual(new Set(['files.example', 'slow.example']));
+  release();
+  expect((await found).length).toBeGreaterThan(0);
   db.close();
 });
 

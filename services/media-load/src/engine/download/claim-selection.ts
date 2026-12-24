@@ -1,4 +1,4 @@
-import type { ClaimRequest } from '@miauwatch/service-contracts';
+import { type ClaimRequest, raceSizeOf } from '@miauwatch/service-contracts';
 
 import { logger } from '../../lib/logger';
 import type { StorageService } from '../../storage/storage.service';
@@ -10,6 +10,7 @@ import {
   TAIL_INDEXED_FILE,
   TAIL_PRIORITY_BOOST,
 } from './constants';
+import { HttpTorrent } from './http-torrent';
 import { getTorrentPieceCount, prefixPieces } from './layout';
 import type { TorrentAttacher } from './torrent-attacher';
 import type { Download } from './types';
@@ -58,6 +59,11 @@ export class ClaimSelection {
     /** Called after every selection pass, applied or failed (torrent priorities follow it). */
     private readonly onSelectionChanged: () => void
   ) {}
+
+  /** Whether a source's selection is held empty. */
+  isPaused(sourceId: number): boolean {
+    return this.pausedSources.has(sourceId);
+  }
 
   /** Stop holding a source's selection empty; the next pass applies its claims again. */
   unpause(sourceId: number): void {
@@ -138,7 +144,10 @@ export class ClaimSelection {
         if (claim.rangeEnd === null) entry.whole = true;
         else entry.ranges.push([rangeStart, claim.rangeEnd]);
         if (claim.kind === 'warmup' && rangeStart > 0) entry.ranges.push([0, RESUME_HEADER_BYTES]);
-        if (TAIL_INDEXED_FILE.test(claim.path)) entry.tail = true;
+        // A race times the opening alone: the end of the file would take part of its capped speed.
+        // The winner's own claim fetches it.
+        if (TAIL_INDEXED_FILE.test(claim.path) && raceSizeOf(claim.ownerKey) === null)
+          entry.tail = true;
         wanted.set(claim.path, entry);
       }
       const pieceCount = getTorrentPieceCount(torrent);
@@ -157,6 +166,9 @@ export class ClaimSelection {
               pieceCount
             );
             torrent.select(firstPiece, lastPiece, want.priority);
+            // An opening is timed to its last block: peers that turn out slow or silent must not
+            // keep theirs. A direct link has one sender, and already fetches in order.
+            if (!(torrent instanceof HttpTorrent)) torrent.critical(firstPiece, lastPiece);
           }
         }
         // The player reads the index at the end before it plays anything, so the tail comes

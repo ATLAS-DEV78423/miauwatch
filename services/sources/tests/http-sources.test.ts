@@ -258,7 +258,7 @@ it('keeps two titles apart when their links share a generic path', () => {
       },
       seal
     )!.hash;
-  expect(stream('First Film 2020').files).toEqual(['First Film 2020']);
+  expect(stream('First Film 2020').files).toEqual(['First Film 2020.mkv']);
   expect(keyFor('First Film 2020', 1)).not.toBe(keyFor('Second Film 2021', 2));
   // The same release asked for under two titles is two sources too.
   expect(keyFor('Same Name', 1)).not.toBe(keyFor('Same Name', 2));
@@ -398,6 +398,115 @@ it('renews an expired http link by asking its provider again, past the cached an
   expect(await notFound(legacy)).toBe(true);
   expect(await notFound('garbage')).toBe(true);
   // Each ask honors the addon's 2 s request spacing.
+}, 20_000);
+
+it('renews a link saved while its file was named by the line below its release', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'sources-http-'));
+  dirs.push(dataDir);
+  let copies = 1;
+  const created = createSourcesService({
+    animeListsUrl: '',
+    dataDir,
+    resolveHost: fixtureResolver,
+    keyFile: join(dataDir, '.key'),
+    encryptionKey: 'test',
+    fetch: fixtureFetch(url =>
+      url.pathname.endsWith('/manifest.json')
+        ? json(ADDON)
+        : json({
+            streams: Array.from({ length: copies }, (_, index) => ({
+              name: 'Example',
+              title: `[Host] [💾 6 GB] Example.Movie.2020.${index ? '720p' : '1080p'}\nHindi`,
+              url: `https://files.example/hls/moved-${index}/master.m3u8`,
+              behaviorHints: { videoSize: 6_000_000_000 },
+            })),
+          })
+    ),
+  });
+  stops.push(created.stop);
+  const transport = localTransport(created.service);
+  const client = createClient(sources, transport);
+  await createClient(management, transport).applyConfig({
+    values: { SOURCES_DISABLE_VPN_CHECK: 'true', SOURCES_HEDGE_MS: '10' },
+  });
+  const view = await client.addStremioProvider({ url: 'https://files.example/manifest.json' });
+  await client.updateProvider({ id: view.id, enabled: true });
+  let candidate: SourceCandidate | undefined;
+  for await (const item of client.search({ ...movie, acceptHttp: true }))
+    if (item.type === 'candidate') candidate = item.candidate;
+  expect(candidate!.filename).toBe('Example.Movie.2020.1080p.ts');
+
+  const { seal, open } = createSeal(join(dataDir, '.key'), 'test');
+  const sealed = JSON.parse(open(candidate!.httpRef!));
+  const saved = (renew: object) =>
+    seal(
+      JSON.stringify({
+        ...sealed,
+        url: 'https://files.example/hls/expired/master.m3u8',
+        renew: { ...sealed.renew, ...renew },
+      })
+    );
+  const renew = (ref: string) =>
+    client.renewHttp({ ref }).then(
+      link => link.url,
+      error => (isContractError(error, 'not_found') ? null : Promise.reject(error))
+    );
+  const former = saved({ file: 'Hindi.ts' });
+  expect(await renew(former)).toBe('https://files.example/hls/moved-0/master.m3u8');
+  // Another size is another file, and two that were named alike can't be told apart
+  expect(await renew(saved({ file: 'Hindi.ts', size: 1 }))).toBeNull();
+  copies = 2;
+  expect(await renew(former)).toBeNull();
+}, 20_000);
+
+it('renews a link saved before its file was given an extension', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'sources-http-'));
+  dirs.push(dataDir);
+  const created = createSourcesService({
+    animeListsUrl: '',
+    dataDir,
+    resolveHost: fixtureResolver,
+    keyFile: join(dataDir, '.key'),
+    encryptionKey: 'test',
+    fetch: fixtureFetch(url =>
+      url.pathname.endsWith('/manifest.json')
+        ? json(ADDON)
+        : json({
+            streams: ['1080p', '720p'].map(quality => ({
+              name: 'Example',
+              title: `Example.Movie.2020.${quality}`,
+              url: `https://files.example/${quality}/stream?token=new`,
+              behaviorHints: { videoSize: 6_000_000_000 },
+            })),
+          })
+    ),
+  });
+  stops.push(created.stop);
+  const transport = localTransport(created.service);
+  const client = createClient(sources, transport);
+  await createClient(management, transport).applyConfig({
+    values: { SOURCES_DISABLE_VPN_CHECK: 'true', SOURCES_HEDGE_MS: '10' },
+  });
+  const view = await client.addStremioProvider({ url: 'https://files.example/manifest.json' });
+  await client.updateProvider({ id: view.id, enabled: true });
+  let candidate: SourceCandidate | undefined;
+  for await (const item of client.search({ ...movie, acceptHttp: true }))
+    if (item.type === 'candidate' && item.candidate.filename?.includes('1080p'))
+      candidate = item.candidate;
+  expect(candidate!.filename).toBe('Example.Movie.2020.1080p.mkv');
+
+  const { seal, open } = createSeal(join(dataDir, '.key'), 'test');
+  const sealed = JSON.parse(open(candidate!.httpRef!));
+  const ref = seal(
+    JSON.stringify({
+      ...sealed,
+      url: 'https://files.example/expired?token=old',
+      renew: { ...sealed.renew, file: 'Example.Movie.2020.1080p' },
+    })
+  );
+  expect((await client.renewHttp({ ref })).url).toBe(
+    'https://files.example/1080p/stream?token=new'
+  );
 }, 20_000);
 
 it('renews in step with the provider: health, an emptied answer, cooldown and shared paths', async () => {
@@ -913,6 +1022,9 @@ it('takes a data: master playlist whose URIs are all absolute', () => {
     expect(inlineHlsLink(base64Url(bad))).toBeNull();
   // Not a master, not a playlist, a foreign media type or bad base64: refused.
   expect(inlineHlsLink(base64Url('#EXTM3U\n#EXTINF:6,\nhttps://cdn.example/0.ts\n'))).toBeNull();
+  // VixSrc ends its first line with a lone carriage return
+  const [firstLine, ...rest] = master.split('\n');
+  expect(inlineHlsLink(base64Url(`${firstLine}\r${rest.join('\n')}`))?.playlist).toBe(master);
   expect(dataPlaylist(`data:text/html;base64,${btoa(master)}`)).toBeNull();
   expect(dataPlaylist('data:application/vnd.apple.mpegurl;base64,%%%')).toBeNull();
   expect(dataPlaylist(`data:,${encodeURIComponent('<html>')}`)).toBeNull();

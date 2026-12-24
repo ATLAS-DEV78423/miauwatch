@@ -95,6 +95,8 @@ export interface HlsLayout {
   length: number;
   /** The interleaved groups, when audio renditions are part of the file. */
   mux?: HlsMux;
+  /** The playlist says every video segment starts on a keyframe. */
+  independent?: true;
   /** Subtitle renditions learned from the master playlist; empty for a direct media playlist. */
   subtitles: HlsSubtitleFile[];
 }
@@ -159,8 +161,10 @@ export type ParsedPlaylist =
        * with its language when it names one and whether it is the default.
        */
       muxed?: { language?: string; isDefault?: boolean };
+      /** `#EXT-X-INDEPENDENT-SEGMENTS`: every segment of every variant decodes on its own. */
+      independent?: true;
     }
-  | { kind: 'media'; segments: PlaylistEntry[] };
+  | { kind: 'media'; segments: PlaylistEntry[]; independent?: true };
 
 /**
  * A refusal baked into a playlist's own content or its segments' reported sizes (live,
@@ -201,6 +205,9 @@ export function parseHlsPlaylist(text: string, base: URL | null): ParsedPlaylist
       );
     return url;
   };
+  const independent = lines.includes('#EXT-X-INDEPENDENT-SEGMENTS')
+    ? { independent: true as const }
+    : {};
   if (lines.some(line => line.startsWith('#EXT-X-STREAM-INF'))) {
     let best: { bandwidth: number; url: URL; audio?: string; subtitles?: string } | null = null;
     for (const [index, line] of lines.entries()) {
@@ -276,6 +283,7 @@ export function parseHlsPlaylist(text: string, base: URL | null): ParsedPlaylist
       subtitles,
       ...(audio.length ? { audio } : {}),
       ...(muxed ? { muxed } : {}),
+      ...independent,
     };
   }
   if (!lines.includes('#EXT-X-ENDLIST')) throw unsupported('is live');
@@ -325,7 +333,7 @@ export function parseHlsPlaylist(text: string, base: URL | null): ParsedPlaylist
     }
   }
   if (!segments.length) throw new RenditionRefusedError('The HLS playlist lists no segment');
-  return { kind: 'media', segments };
+  return { kind: 'media', segments, ...independent };
 }
 
 /** Where the TS data starts: the first byte opening three sync bytes a packet apart. */
@@ -457,6 +465,7 @@ export class HlsReader {
     let audio: HlsAudioRendition[] = [];
     let muxed: { language?: string; isDefault?: boolean } | undefined;
     let renditions: HlsSubtitleRendition[] = [];
+    let { independent } = playlist.parsed;
     if (playlist.parsed.kind === 'master') {
       audio = playlist.parsed.audio ?? [];
       muxed = playlist.parsed.muxed;
@@ -465,13 +474,14 @@ export class HlsReader {
     }
     if (playlist.parsed.kind !== 'media')
       throw new ErrorWithStatus('The HLS variant is a master playlist', 'add_error');
+    independent ??= playlist.parsed.independent;
     const entries = playlist.parsed.segments;
     const video = await (audio.length
       ? this.muxedLayout(entries, audio, muxed, link, signal)
       : this.plainLayout(entries, link, signal));
     const learned = await this.learnRenditions(renditions, link, videoStem, signal);
     if (learned.transientFailure) onTransient();
-    return { ...video, subtitles: learned.files };
+    return { ...video, ...(independent ? { independent } : {}), subtitles: learned.files };
   }
 
   /**
@@ -1003,7 +1013,7 @@ function indexAt(items: ReadonlyArray<{ offset: number }>, offset: number): numb
 }
 
 /** A layout before its subtitle renditions are learned. */
-type VideoLayout = Omit<HlsLayout, 'subtitles'>;
+type VideoLayout = Omit<HlsLayout, 'subtitles' | 'independent'>;
 
 interface SizedSegment {
   skip: number;

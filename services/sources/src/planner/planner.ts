@@ -317,7 +317,11 @@ export class Planner {
       preferred.sort((a, b) => Number(http(b)) - Number(http(a)));
       tiers.sort((a, b) => Number(b.some(http)) - Number(a.some(http)));
     }
-    const groups = [...preferred.map(p => [p]), ...tiers];
+    // Direct links are few and often dead, and someone is waiting: everyone is asked at once.
+    const groups =
+      request.transport === 'http' && request.purpose === 'interactive'
+        ? [[...preferred, ...tiers.flat()]]
+        : [...preferred.map(p => [p]), ...tiers];
     if (request.purpose === 'background') {
       for (const tier of groups) {
         tier.sort((a, b) => {

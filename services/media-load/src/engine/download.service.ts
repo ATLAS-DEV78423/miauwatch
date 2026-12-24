@@ -3,6 +3,7 @@ import type {
   HttpLink,
   PlaybackHealth,
   StorageActivity,
+  TimeCoverage,
   WarmupRangeProgress,
   WarmupResult,
 } from '@miauwatch/service-contracts';
@@ -29,6 +30,7 @@ import { PlaybackBandwidth } from './download/playback-bandwidth';
 import { PlaybackState } from './download/playback-state';
 import { SeedScheduler } from './download/seed-scheduler';
 import { StorageHooks } from './download/storage-hooks';
+import { TimeCoverageReader } from './download/time-coverage';
 import { TorrentAttacher, type TorrentAttacherOptions } from './download/torrent-attacher';
 import type {
   Download,
@@ -60,6 +62,7 @@ export { storageEncryptionVersion, storeEncryptionOptions } from './download/lay
  * - `EngineStartup`: startup checks and the restore of seeding on boot.
  * - `StorageHooks`: the delete and reclaim handlers StorageService calls.
  * - `DownloadStatus`: read-only progress, activity and health.
+ * - `TimeCoverageReader`: how much playback time the verified pieces hold.
  */
 export class DownloadService {
   public readonly client: WebTorrent;
@@ -73,6 +76,7 @@ export class DownloadService {
   private readonly requests: ClaimRequests;
   private readonly streamer: FileStreamer;
   private readonly status: DownloadStatus;
+  private readonly coverage: TimeCoverageReader;
   private readonly startup: EngineStartup;
   private readonly hooks: StorageHooks;
   private readonly claimSweep: NodeJS.Timeout;
@@ -138,7 +142,14 @@ export class DownloadService {
       this.bandwidth,
       startDownload
     );
-    this.status = new DownloadStatus(storageService, this.torrents, this.playback, this.seeding);
+    this.status = new DownloadStatus(
+      storageService,
+      this.torrents,
+      this.playback,
+      this.seeding,
+      sourceId => this.selection.isPaused(sourceId)
+    );
+    this.coverage = new TimeCoverageReader(storageService, config, this.torrents);
     this.startup = new EngineStartup(
       storageService,
       config,
@@ -304,6 +315,16 @@ export class DownloadService {
     lastPiece: number
   ): Promise<WarmupRangeProgress> {
     return this.status.getRangeProgress(sourceId, filePath, firstPiece, lastPiece);
+  }
+
+  /** How much playback time from `start` the verified bytes hold (see `TimeCoverageReader`). */
+  getTimeCoverage(
+    sourceId: number,
+    filePath: string,
+    start: { seconds: number } | { fraction: number },
+    seconds: number
+  ): Promise<TimeCoverage> {
+    return this.coverage.read(sourceId, filePath, start, seconds);
   }
 
   isFileComplete(sourceId: number, filePath: string): Promise<boolean> {

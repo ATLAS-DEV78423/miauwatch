@@ -126,7 +126,8 @@ export interface SourceSearchRequest {
    * Providers to ask first, in this order, each on its own before the next (since 1.6): those
    * that brought the most releases in the viewer's audio language for this title or its kind.
    * The others follow in their usual tiers. Ids of providers that can't serve the search are
-   * ignored.
+   * ignored. An interactive search for `transport: 'http'` alone asks everyone at once instead:
+   * the order then only decides who comes first when requests queue.
    */
   preferProviders?: string[];
   /**

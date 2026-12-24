@@ -64,6 +64,12 @@ const startMediaLoad = async () => {
     attach: ({ securityKey }) => {
       calls.push(`attach:${securityKey}`);
     },
+    timeCoverage: async ({ start }) => ({
+      verifiedThroughSeconds: 'seconds' in start ? start.seconds + 30 : null,
+      covered: false,
+      durationSeconds: 100,
+      ranges: [],
+    }),
     swarmStats: async ({ hash, trackers }, ctx) => {
       if (trackers) calls.push(`trackers:${trackers.join(',')}`);
       if (hash.startsWith('f'))

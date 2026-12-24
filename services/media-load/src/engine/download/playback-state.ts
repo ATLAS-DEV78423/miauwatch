@@ -1,5 +1,15 @@
 import { logger } from '../../lib/logger';
 
+/** One open stream of a file. */
+interface Reader {
+  sourceId: number;
+  path: string;
+  /** Pieces it keeps ahead of itself. */
+  readahead: number;
+  /** Where it reads in the media, as a fraction of the file; unset while in the header or index. */
+  fraction?: number;
+}
+
 /**
  * What viewers are doing right now, in memory only: open streams by source and file, where they
  * read, which reads wait on a piece, and when bytes last reached them. Listeners hear every
@@ -18,6 +28,8 @@ export class PlaybackState {
   private readonly lastDeliveryAt = new Map<number, number>();
   /** Where viewers last read in the media, as a fraction of the file, by source and file path. */
   private readonly readFraction = new Map<number, Map<string, number>>();
+  /** Open streams by id: a player can read one file through several. */
+  private readonly readers = new Map<symbol, Reader>();
   private readonly playbackListeners = new Set<(activeSourceIds: number[]) => void>();
 
   get streamCount(): number {
@@ -122,6 +134,32 @@ export class PlaybackState {
 
   readFractionOf(sourceId: number, path: string): number | undefined {
     return this.readFraction.get(sourceId)?.get(path);
+  }
+
+  /** Follow one stream of a file, which keeps `readahead` pieces ahead of itself. */
+  addReader(id: symbol, sourceId: number, path: string, readahead: number): void {
+    this.readers.set(id, { sourceId, path, readahead });
+  }
+
+  /** A stream reached this fraction of its file. */
+  moveReader(id: symbol, fraction: number): void {
+    const reader = this.readers.get(id);
+    if (!reader) return;
+    reader.fraction = fraction;
+    this.setReadFraction(reader.sourceId, reader.path, fraction);
+  }
+
+  removeReader(id: symbol): void {
+    this.readers.delete(id);
+  }
+
+  /** The streams reading the media of a file: where each is and its read-ahead. */
+  mediaReaders(sourceId: number, path: string): Array<{ fraction: number; readahead: number }> {
+    return [...this.readers.values()].flatMap(({ fraction, readahead, ...of }) =>
+      of.sourceId === sourceId && of.path === path && fraction !== undefined
+        ? [{ fraction, readahead }]
+        : []
+    );
   }
 
   private changeActiveFileCount(sourceId: number, path: string, delta: -1 | 1): void {

@@ -8,10 +8,12 @@ import {
   pmtPacket,
   readProgram,
   rewritePacket,
+  startsOnKeyframe,
   TS_PACKET,
   withLanguage,
 } from '../../src/engine/download/hls-audio';
 import { groupsOf, HlsReader } from '../../src/engine/download/hls-source';
+import { patPacket, pictureSegment, program, stream } from '../helpers/ts';
 
 const pidOf = (packet: Uint8Array) => ((packet[1]! & 0x1f) << 8) | packet[2]!;
 const concat = (...parts: Uint8Array[]): Uint8Array<ArrayBuffer> => {
@@ -27,15 +29,6 @@ const packets = (data: Uint8Array) =>
   Array.from({ length: data.length / TS_PACKET }, (_, index) =>
     data.subarray(index * TS_PACKET, (index + 1) * TS_PACKET)
   );
-
-function patPacket(pmtPid: number): Uint8Array {
-  // A PAT for program 1 at `pmtPid`; its CRC isn't checked by the reader.
-  const packet = new Uint8Array(TS_PACKET).fill(0xff);
-  packet.set([0x47, 0x40, 0x00, 0x10, 0x00]);
-  packet.set([0x00, 0xb0, 13, 0, 1, 0xc1, 0, 0, 0, 1, 0xe0 | (pmtPid >> 8), pmtPid & 0xff], 5);
-  packet.set([0, 0, 0, 0], 17);
-  return packet;
-}
 
 /** A payload packet of `pid`; `pcr` puts a PCR in an adaptation field. */
 function dataPacket(pid: number, seed: number, counter: number, pcr = false): Uint8Array {
@@ -59,20 +52,6 @@ function segment(
   return concat(...out);
 }
 
-const program = (streams: Pmt['streams'], pcrPid: number): Pmt => ({
-  pid: 0x1000,
-  program: 1,
-  version: 0,
-  pcrPid,
-  programInfo: new Uint8Array(0),
-  streams,
-});
-const stream = (type: number, pid: number, descriptors: number[] = []) => ({
-  type,
-  pid,
-  descriptors: Uint8Array.from(descriptors),
-});
-
 describe('TS helpers', () => {
   it('reads back the PMT it writes, with each stream language', () => {
     const pmt = program(
@@ -88,6 +67,18 @@ describe('TS helpers', () => {
     expect(
       [...read!.streams[1]!.descriptors.subarray(2, 5)].map(c => String.fromCharCode(c)).join('')
     ).toBe('ita');
+  });
+
+  it('tells a segment that opens on a keyframe', () => {
+    // H.264: parameter sets, then the slice; HEVC keeps the type in other bits
+    expect(startsOnKeyframe(pictureSegment([0x09, 0x67, 0x68, 0x65]))).toBe(true);
+    expect(startsOnKeyframe(pictureSegment([0x09, 0x67, 0x68, 0x65], { split: true }))).toBe(true);
+    expect(startsOnKeyframe(pictureSegment([0x09, 0x41]))).toBe(false);
+    expect(startsOnKeyframe(pictureSegment([0x40, 0x26], { type: 0x24 }))).toBe(true);
+    expect(startsOnKeyframe(pictureSegment([0x40, 0x02], { type: 0x24 }))).toBe(false);
+    // An open GOP's first picture is no IDR, but its packet says playback can start there
+    expect(startsOnKeyframe(pictureSegment([0x41], { flagged: true }))).toBe(true);
+    expect(startsOnKeyframe(new Uint8Array(TS_PACKET * 4))).toBe(false);
   });
 
   it('writes the MPEG-2 CRC of the section', () => {

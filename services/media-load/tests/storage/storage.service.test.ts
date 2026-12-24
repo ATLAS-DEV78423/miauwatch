@@ -1,3 +1,4 @@
+import { raceClaimKey } from '@miauwatch/service-contracts';
 import fs from 'fs';
 import os from 'os';
 
@@ -618,6 +619,150 @@ describe('StorageService', () => {
           })
         ).rejects.toThrow('Insufficient storage capacity');
         expect(await storageService.getStorageBySource(playing)).not.toBeNull();
+      });
+    });
+
+    it('evicts nothing for a request that would not fit even then', async () => {
+      await withThreshold(async () => {
+        const { storageService } = setupTest();
+        const idle = await fill(storageService, 'idle', []);
+        const playing = await fill(storageService, 'playing-beside', ['playback']);
+        process.env.STORAGE_THRESHOLD = '2MB';
+        await storageService.reload();
+        const movie = await testDataFactory.createTestMovie();
+        const huge = await testDataFactory.createTestContentSource(movie.id);
+
+        await expect(
+          storageService.createStorage({
+            sourceId: huge.id,
+            location: '/tmp/test/evict-huge',
+            size: 1500 * 1024,
+            reservedBytes: 1500 * 1024,
+          })
+        ).rejects.toThrow('Insufficient storage capacity');
+        expect(await storageService.getStorageBySource(idle)).not.toBeNull();
+        expect(await storageService.getStorageBySource(playing)).not.toBeNull();
+      });
+    });
+
+    it('counts what a pack is really left with, its padding included', async () => {
+      const MB = 1024 ** 2;
+      const pieceLength = 16 * 1024;
+      const lengths = [64 * MB, 64 * MB + 1];
+      const totalPieces = Math.ceil((lengths[0]! + lengths[1]!) / pieceLength);
+      // The second file takes 66 MiB on disk once padded
+      const charge = 130 * MB;
+      /** Bytes short that only reclaiming the second file can bring. */
+      const admit = async (short: number) => {
+        const storageService = new StorageService(
+          database,
+          testConfig({ STORAGE_THRESHOLD: BigInt(charge), STORAGE_PAD_FILE_SIZES: true })
+        );
+        const reclaim = jest.fn(async () => undefined);
+        storageService.registerReclaimHandler({ reclaim, reselect: async () => undefined });
+        const pack = await testDataFactory.createTestContentSource(0);
+        const storage = await storageService.createStorage({
+          sourceId: pack.id,
+          location: `/tmp/test/evict-pack-${short}`,
+          size: lengths[0]! + lengths[1]!,
+          pieceLength,
+          totalPieces,
+          downloadedPieces: createBitfield(totalPieces, 100),
+          reservedBytes: lengths[0]! + lengths[1]!,
+        });
+        await storageService.updateEncryptedLayout(pack.id, {
+          storeName: 'pack',
+          filenameSalt: 'salt',
+          pieceLength,
+          files: [
+            { path: 'kept.mkv', length: lengths[0]!, offset: 0 },
+            { path: 'gone.mkv', length: lengths[1]!, offset: lengths[0]! },
+          ],
+        });
+        await claim(storageService, pack.id, 'playback', { path: 'kept.mkv' });
+        await database.getStorageRepository().update(storage.id, { allocatedBytes: charge });
+        const next = await testDataFactory.createTestContentSource(0);
+        const admitted = await storageService
+          .createStorage({
+            sourceId: next.id,
+            location: `/tmp/test/evict-beside-pack-${short}`,
+            size: short,
+            reservedBytes: short,
+          })
+          .then(
+            () => true,
+            () => false
+          );
+        return { admitted, reclaimed: reclaim.mock.calls.length };
+      };
+      // What stays is charged its reservation: 64 MiB and two boundary pieces
+      const freed = charge - (64 * MB + 2 * pieceLength);
+      expect(await admit(freed)).toEqual({ admitted: true, reclaimed: 1 });
+      database.close();
+      database = await testDatabase();
+      testDataFactory = createFactory(database);
+      expect(await admit(freed + 1)).toEqual({ admitted: false, reclaimed: 0 });
+    });
+
+    it('makes room without waiting for a source that is starting', async () => {
+      await withThreshold(async () => {
+        const { storageService } = setupTest();
+        const starting = await fill(storageService, 'starting', []);
+        const idle = await fill(storageService, 'idle-beside', []);
+        process.env.STORAGE_THRESHOLD = '2MB';
+        await storageService.reload();
+        const movie = await testDataFactory.createTestMovie();
+        const viewer = await testDataFactory.createTestContentSource(movie.id);
+
+        // As a torrent attach does: it holds the source's lock and then reserves its room, which
+        // waits for the admission below. That one must not wait for the lock in turn.
+        let admitting!: () => void;
+        const admission = new Promise<void>(resolve => (admitting = resolve));
+        const started = storageService.withSourceLock(starting, async () => {
+          await admission;
+          await storageService.reserveStorage(starting, 710 * 1024);
+        });
+        const created = storageService.createStorage({
+          sourceId: viewer.id,
+          location: '/tmp/test/evict-while-starting',
+          size: 700 * 1024,
+          reservedBytes: 700 * 1024,
+        });
+        admitting();
+        await Promise.race([
+          Promise.all([started, created]),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('deadlock')), 2_000)),
+        ]);
+
+        expect(await storageService.getStorageBySource(starting)).not.toBeNull();
+        expect(await storageService.getStorageBySource(idle)).toBeNull();
+      });
+    });
+
+    it("never lets a race's source evict another one of the race", async () => {
+      await withThreshold(async () => {
+        const { storageService } = setupTest();
+        const racing = await fill(storageService, 'racing', []);
+        await claim(storageService, racing, 'warmup', { ownerKey: raceClaimKey(5, 'a') });
+        process.env.STORAGE_THRESHOLD = '1MB';
+        await storageService.reload();
+        const movie = await testDataFactory.createTestMovie();
+        const next = await testDataFactory.createTestContentSource(movie.id);
+        const storage = {
+          sourceId: next.id,
+          location: '/tmp/test/evict-racer',
+          size: 600 * 1024,
+          reservedBytes: 600 * 1024,
+        };
+
+        await expect(
+          storageService.createStorage({ ...storage, speculative: true })
+        ).rejects.toThrow('Insufficient storage capacity');
+        expect(await storageService.getStorageBySource(racing)).not.toBeNull();
+
+        // A viewer's own playback may still take its place
+        await storageService.createStorage(storage);
+        expect(await storageService.getStorageBySource(racing)).toBeNull();
       });
     });
 

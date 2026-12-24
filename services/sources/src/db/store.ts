@@ -209,9 +209,14 @@ export class Store {
       retry ? (Number.isFinite(parsed) ? this.now() + parsed * 1000 : Date.parse(retry)) : 0,
       maxRetryAt
     );
+    // A slow answer is a busy moment, not a provider that refuses or is gone: ask again soon.
+    const [first, longest] =
+      (error as { name?: string })?.name === 'TimeoutError'
+        ? [60_000, 900_000]
+        : [900_000, 6 * 3600_000];
     const cooldown = Math.max(
       Number.isFinite(retryAt) ? retryAt : 0,
-      failures >= 3 ? this.now() + Math.min(6 * 3600_000, 900_000 * 2 ** (failures - 3)) : 0
+      failures >= 3 ? this.now() + Math.min(longest, first * 2 ** (failures - 3)) : 0
     );
     this.db
       .query('UPDATE providers SET failures=?,cooldown_until=?,last_error=? WHERE id=?')

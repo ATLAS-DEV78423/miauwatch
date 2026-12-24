@@ -438,7 +438,8 @@ export function createSourcesService(options: SourcesServiceOptions): {
         const path = linkPath(sealed.url);
         const withLink = results.filter((r): r is RawResult & { link: HttpLink } => !!r.link);
         const sameFile = (r: RawResult) =>
-          (r.files?.[0] ?? r.title) === file && Math.max(0, Number(r.size) || 0) === size;
+          [r.files?.[0] ?? r.title, r.formerFile].includes(file) &&
+          Math.max(0, Number(r.size) || 0) === size;
         // The same file (name and size): at the same location first, else moved. A generic
         // `/stream?file=…` path names no file on its own. Ambiguous is not found.
         const same = withLink.filter(sameFile);

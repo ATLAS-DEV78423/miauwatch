@@ -122,6 +122,42 @@ export function readProgram(ts: Uint8Array): Pmt | null {
   return null;
 }
 
+/**
+ * Whether a segment, by its head, opens on a picture that decodes on its own: the packet says so
+ * (its random access indicator), or its first slice is one of an H.264 or HEVC keyframe.
+ */
+export function startsOnKeyframe(ts: Uint8Array): boolean {
+  const video = readProgram(ts)?.streams.find(({ type }) => type === 0x1b || type === 0x24);
+  let pid = -1;
+  const picture: number[] = [];
+  for (let offset = 0; offset + TS_PACKET <= ts.length; offset += TS_PACKET) {
+    const packet = ts.subarray(offset, offset + TS_PACKET);
+    if (packet[0] !== 0x47) return false;
+    const start = payloadStart(packet);
+    if (start < 0) continue;
+    if (pid < 0) {
+      if (!startsUnit(packet) || (video && pidOf(packet) !== video.pid)) continue;
+      const [zero, none, one, stream] = packet.subarray(start);
+      if (zero !== 0 || none !== 0 || one !== 1 || (stream! & 0xf0) !== 0xe0) continue;
+      pid = pidOf(packet);
+      if (packet[3]! & 0x20 && packet[4]! > 0 && packet[5]! & 0x40) return true;
+      picture.push(...packet.subarray(start + 9 + (packet[start + 8] ?? 0)));
+    } else if (pidOf(packet) === pid) {
+      if (startsUnit(packet)) break;
+      picture.push(...packet.subarray(start));
+    }
+  }
+  if (!video) return false;
+  for (let at = 0; at + 3 < picture.length; at++) {
+    if (picture[at] !== 0 || picture[at + 1] !== 0 || picture[at + 2] !== 1) continue;
+    const header = picture[at + 3]!;
+    const type = video.type === 0x1b ? header & 0x1f : (header >> 1) & 0x3f;
+    if (video.type === 0x1b ? type >= 1 && type <= 5 : type < 32)
+      return video.type === 0x1b ? type === 5 : type >= 16 && type <= 21;
+  }
+  return false;
+}
+
 /** Descriptor tags that mark private data (stream type 0x06) as audio: AC-3, E-AC-3, DTS. */
 const AUDIO_DESCRIPTORS = new Set([0x6a, 0x7a, 0x7b, 0x81]);
 /** MPEG-1/2 audio, AAC (ADTS, LATM), AC-3, DTS, E-AC-3 (ATSC and HDMV types). */

@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { connect } from 'node:net';
 
 import type { ConfigVariable } from '@miauwatch/contract';
 
@@ -31,6 +32,8 @@ export interface VpnGuardOptions {
   timeoutMs?: number;
   /** Detects gluetun in front of this process. Defaults to `detectGluetun`. */
   gluetun?: (signal?: AbortSignal) => Promise<GluetunState>;
+  /** Whether gluetun's tunnel carries traffic. Defaults to `tunnelCarriesTraffic`. */
+  reachable?: () => Promise<boolean>;
 }
 
 export const NORDVPN_INSIGHTS_URL = 'https://api.nordvpn.com/v1/helpers/ips/insights';
@@ -47,6 +50,14 @@ const GLUETUN_TTL_MS = 5_000;
 const WATCH_INTERVAL_MS = 5_000;
 
 const DEFAULT_TIMEOUT_MS = 10_000;
+
+/** How long a tunnel found to carry traffic is taken to still do. */
+const TUNNEL_TTL_MS = 10_000;
+/** Checks in a row that must get no answer before the tunnel counts as down. */
+const TUNNEL_FAILURES = 2;
+const TUNNEL_TIMEOUT_MS = 3_000;
+/** Public resolvers, by address so no DNS is needed; gluetun checks its own health on them too. */
+const TUNNEL_TARGETS = ['1.1.1.1', '8.8.8.8', '9.9.9.9'];
 
 /**
  * Gluetun's health server, on its loopback address by default (`HEALTH_SERVER_ADDRESS`): only a
@@ -87,6 +98,35 @@ export async function detectGluetun(
   }
 }
 
+/** Whether any of a few always-on hosts accepts a connection: nothing is sent to them. */
+export async function tunnelCarriesTraffic({
+  targets = TUNNEL_TARGETS,
+  port = 443,
+  timeoutMs = TUNNEL_TIMEOUT_MS,
+}: { targets?: readonly string[]; port?: number; timeoutMs?: number } = {}): Promise<boolean> {
+  const sockets = targets.map(host => connect({ host, port }));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      Promise.any(
+        sockets.map(
+          socket =>
+            new Promise<true>((resolve, reject) => {
+              socket.once('connect', () => resolve(true));
+              socket.on('error', reject);
+            })
+        )
+      ).catch(() => false),
+      new Promise<false>(resolve => {
+        timer = setTimeout(() => resolve(false), timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    for (const socket of sockets) socket.destroy();
+  }
+}
+
 /**
  * Plain `fetch`, bounded: a server that accepts the connection but never answers would otherwise
  * hold the check (and every status report waiting on it) until undici's own, much longer timeouts.
@@ -115,7 +155,9 @@ const abortable = <T>(promise: Promise<T>, signal: AbortSignal): Promise<T> => {
  * Whether this process's outbound connection goes through a VPN. Behind gluetun (its network
  * shared, as docker-compose.vpn.yml does) its health decides: gluetun's firewall drops everything
  * outside the tunnel, so a healthy gluetun is protected with any VPN provider, and NordVPN isn't
- * asked. Otherwise NordVPN's IP insights decide. Every service that reaches indexers, trackers or
+ * asked. Gluetun takes minutes to notice a VPN server that stopped answering, so a tunnel that
+ * carried traffic and no longer does counts as unprotected as well: whatever waits for the network
+ * waits, instead of taking every source for a dead one. Otherwise NordVPN's IP insights decide. Every service that reaches indexers, trackers or
  * peers runs its own guard, so the check follows the network the service actually uses, wherever
  * it is deployed.
  *
@@ -128,11 +170,15 @@ export class VpnGuard {
   private readonly fetchJson: NonNullable<VpnGuardOptions['fetchJson']>;
   private readonly now: () => number;
   private readonly gluetun: NonNullable<VpnGuardOptions['gluetun']>;
+  private readonly reachable: NonNullable<VpnGuardOptions['reachable']>;
+  /** The tunnel's checks: `carried` once one passed, so hosts blocked for good never count. */
+  private tunnel = { carried: false, failures: 0, until: 0 };
 
   constructor(private readonly options: VpnGuardOptions) {
     this.fetchJson = options.fetchJson ?? boundedFetchJson(options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
     this.now = options.now ?? Date.now;
     this.gluetun = options.gluetun ?? detectGluetun;
+    this.reachable = options.reachable ?? tunnelCarriesTraffic;
   }
 
   /** The last known state; `unprotected` until the first check completes. */
@@ -147,12 +193,12 @@ export class VpnGuard {
     if (this.cached.until > this.now() && this.cached.knownVpnIps === knownVpnIps)
       return this.cached.value;
     // A check made with draft settings (a configuration test) must not decide the live state.
-    if (settings) return (await this.check(knownVpnIps, signal)).value;
+    if (settings) return (await this.check(knownVpnIps, false, signal)).value;
     // Live checks share one request, so status reports and `watch` never stack them up. It runs
     // without the caller's signal: a caller that gives up stops waiting, the check still finishes
     // and is cached, and a cancellation is never taken for a failed check.
     if (!this.inflight || this.inflight.knownVpnIps !== knownVpnIps) {
-      const run = this.check(knownVpnIps).then(({ value, gluetun }) => {
+      const run = this.check(knownVpnIps, true).then(({ value, gluetun }) => {
         this.cached = {
           value,
           until:
@@ -173,10 +219,11 @@ export class VpnGuard {
 
   /**
    * Asks gluetun, then NordVPN when gluetun isn't there; an error counts as unprotected, the
-   * caller's cancellation rejects.
+   * caller's cancellation rejects. Only a `live` check counts towards the tunnel's state.
    */
   private async check(
     knownVpnIps: string,
+    live: boolean,
     signal?: AbortSignal
   ): Promise<{ value: boolean; gluetun: boolean }> {
     let gluetun: GluetunState = 'absent';
@@ -185,8 +232,23 @@ export class VpnGuard {
     } catch {
       signal?.throwIfAborted();
     }
-    if (gluetun !== 'absent') return { value: gluetun === 'healthy', gluetun: true };
+    if (gluetun !== 'absent')
+      return { value: gluetun === 'healthy' && (await this.tunnelUp(live, signal)), gluetun: true };
     return { value: await this.checkNordVpn(knownVpnIps, signal), gluetun: false };
+  }
+
+  private async tunnelUp(live: boolean, signal?: AbortSignal): Promise<boolean> {
+    if (this.tunnel.until > this.now()) return true;
+    const probe = this.reachable();
+    const reached = await (signal ? abortable(probe, signal) : probe).catch(() => {
+      signal?.throwIfAborted();
+      return false;
+    });
+    const tunnel = reached
+      ? { carried: true, failures: 0, until: this.now() + TUNNEL_TTL_MS }
+      : { ...this.tunnel, failures: this.tunnel.failures + 1 };
+    if (live) this.tunnel = tunnel;
+    return !tunnel.carried || tunnel.failures < TUNNEL_FAILURES;
   }
 
   private async checkNordVpn(knownVpnIps: string, signal?: AbortSignal): Promise<boolean> {

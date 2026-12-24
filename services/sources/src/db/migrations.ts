@@ -58,4 +58,7 @@ export const migrations = [
      DELETE FROM query_cache WHERE provider_id=OLD.id;
      DELETE FROM search_memory WHERE provider_id=OLD.id;
    END;`,
+  // Addons' direct links were stored under the wrong names and languages: ask those addons again.
+  `DELETE FROM query_cache WHERE provider_id IN (SELECT id FROM providers WHERE kind='stremio' AND id<>'${TORRENTIO_ID}');
+   DELETE FROM search_memory WHERE provider_id IN (SELECT id FROM providers WHERE kind='stremio' AND id<>'${TORRENTIO_ID}');`,
 ];

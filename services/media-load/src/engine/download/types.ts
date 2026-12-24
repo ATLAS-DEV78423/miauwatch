@@ -46,6 +46,14 @@ export interface DownloadFile {
   deselect(): void;
 }
 
+/** Where each segment of an HLS source starts, in seconds and bytes. */
+export interface SegmentTimeline {
+  points: Array<{ time: number; offset: number }>;
+  duration: number;
+  /** The playlist says every segment starts on a keyframe. */
+  independent: boolean;
+}
+
 /** The data and operations used by claims, playback, storage and transfer accounting. */
 export interface Download extends Pick<EventEmitter, 'on' | 'once' | 'removeListener'> {
   /** Stable storage key for both torrents and HTTP sources. */
@@ -71,6 +79,8 @@ export interface Download extends Pick<EventEmitter, 'on' | 'once' | 'removeList
   readonly uploaded: number;
   readonly downloadSpeed: number;
   readonly numPeers: number;
+  /** Segment starts of an HLS source (see `HttpTorrent.timeline`). */
+  readonly timeline?: SegmentTimeline | null;
   readonly priority?: number;
   setPriority?(priority: number): void;
   throttleDownloadSpeed?(rate: number): void;

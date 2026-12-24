@@ -117,17 +117,16 @@ describe('measureAudio', () => {
   // Through a dub alone, a cut's place is only roughly known: what is left to match there
   // (music, effects) can be too sparse for a few seconds of A. The pieces either side are right;
   // video (shot changes) is what places the cut.
-  it('finds the pieces either side of a cut through a dub', () => {
-    for (const [truth, duration] of [
-      [lacking, LENGTH - 30],
-      [adding, LENGTH + 40],
-    ] as const) {
+  for (const [scene, truth, duration] of [
+    ['B lacks', lacking, LENGTH - 30],
+    ['B adds', adding, LENGTH + 40],
+  ] as const)
+    it(`finds the pieces either side of a scene ${scene} through a dub`, () => {
       const result = measure(dub, truth, duration);
       expect(result.rejected).toBeNull();
       expect(result.pieces).toHaveLength(2);
       expectMatches(result.pieces, truth, 20);
-    }
-  });
+    });
 
   it('rejects another film', () => {
     const result = measureAudio(envelopeA, onsetEnvelope(other.subarray(0, LENGTH * 8000)));

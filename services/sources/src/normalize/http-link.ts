@@ -126,7 +126,7 @@ export function inlineHlsLink(
   return httpLink(variant, headers, { ...extras, format: 'hls', playlist: text });
 }
 
-/** The text of a `data:` URL holding an M3U playlist, or null. */
+/** The text of a `data:` URL holding an M3U playlist, its lines ended by `\n`, or null. */
 export function dataPlaylist(dataUrl: string): string | null {
   if (dataUrl.length > MAX_DATA_URL) return null;
   const match = /^data:([^,]*),(.*)$/is.exec(dataUrl);
@@ -144,6 +144,8 @@ export function dataPlaylist(dataUrl: string): string | null {
   } catch {
     return null;
   }
+  // Some scrapers end lines with a lone carriage return, which players take for a line end too
+  text = text.replace(/\r\n?/g, '\n');
   return text.replace(/^\uFEFF/, '').startsWith('#EXTM3U') ? text : null;
 }
 
@@ -303,10 +305,31 @@ function cleanSkip(value: unknown): HttpLink['skip'] {
   return { ...(intro ? { intro } : {}), ...(credits ? { credits } : {}) };
 }
 
-/** The file an http source is stored as: an HLS stream's segments make one MPEG-TS file. */
+const VIDEO_EXTENSION = /\.(?:mp4|mkv|avi|mov|wmv|flv|webm|m4v|ts|m2ts)$/i;
+/** Files that are no video, whatever offered them as one: their name is left to say so. */
+const OTHER_EXTENSION =
+  /\.(?:zip|rar|7z|tar|gz|iso|exe|msi|apk|scr|bat|html?|php|aspx?|jsp|json|txt|nfo|pdf|srt|vtt|ass|jpe?g|png|mp3|aac|flac|torrent)$/i;
+/** What is left of an extension when an addon cuts a long name short: ".mk", ".m", ".". */
+const CUT_EXTENSION = /\.(?:m|mk|mp)?$/i;
+
+const safeFilename = (name: string) => name.replace(/[\\/\0]+/g, ' ').trim() || 'video';
+
+/** The name `httpFilename` gave before it added a video's extension: links saved then have it. */
+export const formerHttpFilename = (name: string, link: HttpLink): string =>
+  link.format === 'hls' ? httpFilename(name, link) : safeFilename(name);
+
+/**
+ * The file an http source is stored as: an HLS stream's segments make one MPEG-TS file. Any other
+ * is named as the video it is offered as, since a file without a video's extension is taken for a
+ * fake: many addons give a release's name without one, or cut it short.
+ */
 export function httpFilename(name: string, link: HttpLink): string {
-  const clean = name.replace(/[\\/\0]+/g, ' ').trim() || 'video';
-  if (link.format !== 'hls' || /\.ts$/i.test(clean)) return clean;
+  const clean = safeFilename(name);
+  if (link.format !== 'hls')
+    return VIDEO_EXTENSION.test(clean) || OTHER_EXTENSION.test(clean)
+      ? clean
+      : `${clean.replace(CUT_EXTENSION, '').trim().slice(0, 500)}.mkv`;
+  if (/\.ts$/i.test(clean)) return clean;
   return `${clean.replace(/\.(?:m3u8|mp4|mkv)$/i, '')}.ts`;
 }
 

@@ -50,15 +50,20 @@ function host(
       if (options.refuse?.()) return new Response('expired', { status: 403 });
       if (options.slowProbe && request.headers.get('range') === 'bytes=0-0')
         await new Promise(resolve => setTimeout(resolve, options.slowProbe));
-      if (options.stall?.() && request.headers.get('range') !== 'bytes=0-0')
+      const asked = /^bytes=(\d+)-(\d+)$/.exec(request.headers.get('range') ?? '');
+      // The probe never stalls, nor counts as asked
+      if (asked && asked[0] !== 'bytes=0-0' && options.stall?.()) {
+        const from = Number(asked[1]);
+        const to = Math.min(Number(asked[2]), FILE.length - 1);
         return new Response(
           new ReadableStream({
             start(controller) {
-              controller.enqueue(new Uint8Array(16));
+              controller.enqueue(FILE.slice(from, from + 16));
             },
           }),
-          { status: 206, headers: { 'content-range': `bytes 0-15/${FILE.length}` } }
+          { status: 206, headers: { 'content-range': `bytes ${from}-${to}/${FILE.length}` } }
         );
+      }
       if (options.wholeFileOf && request.headers.get('range') !== 'bytes=0-0') {
         const whole = FILE.slice(0, options.wholeFileOf);
         return new Response(whole, { headers: { 'content-length': String(whole.length) } });
@@ -167,6 +172,32 @@ describe('HttpTorrent', () => {
     expect(server.seen[0]!.range).toBe('bytes=0-0');
   });
 
+  it('gives its whole speed limit to the runs that receive something', async () => {
+    let asked = 0;
+    // The first run gets a few bytes, then nothing.
+    const server = host({ stall: () => asked++ === 0 });
+    stops.push(server.stop);
+    const { download } = torrent({ url: `${server.url}/file`, headers: {} });
+    await download.attach();
+    download.throttleDownloadSpeed(8 * 1024 * 1024);
+    const verified: number[] = [];
+    const opening = new Promise<void>(resolve =>
+      download.on('verified', index => verified.push(index as number) === 2 && resolve())
+    );
+    const startedAt = performance.now();
+    download._select(2, 2, 2, undefined, true);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    download.select(0, 1, 1);
+    await opening;
+    const took = performance.now() - startedAt;
+    expect(verified.sort()).toEqual([0, 1]);
+    expect(download.bitfield.get(2)).toBe(false);
+    // 4 MB at 8 MB/s is 500 ms, less what it may catch up; half the limit would take a second.
+    expect(took).toBeGreaterThan(200);
+    expect(took).toBeLessThan(900);
+    await new Promise<void>(resolve => download.destroy(() => resolve()));
+  });
+
   it('fetches critical pieces first and only what is selected', async () => {
     const server = host();
     stops.push(server.stop);
@@ -271,6 +302,64 @@ describe('HttpTorrent', () => {
     expect(server.ranges).toHaveLength(3);
   });
 
+  it('leaves the line to the pieces a reader waits for, without dropping them', async () => {
+    const pieces = 24;
+    const size = pieces * HTTP_PIECE_LENGTH;
+    /** Bodies held back until let go, by their first piece. */
+    const bodies = new Map<number, { ended: boolean; send: () => void }>();
+    const server = Bun.serve({
+      port: 0,
+      fetch(request) {
+        const [, start, end] = /^bytes=(\d+)-(\d+)$/
+          .exec(request.headers.get('range')!)!
+          .map(Number) as number[];
+        const headers = { 'content-range': `bytes ${start}-${end}/${size}` };
+        if (end === 0) return new Response(new Uint8Array(1), { status: 206, headers });
+        const body = { ended: false, send: () => undefined as void };
+        bodies.set(start! / HTTP_PIECE_LENGTH, body);
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              body.send = () => controller.enqueue(new Uint8Array(HTTP_PIECE_LENGTH));
+            },
+            cancel: () => void (body.ended = true),
+          }),
+          { status: 206, headers }
+        );
+      },
+    });
+    stops.push(() => server.stop(true));
+    const { download } = torrent(
+      { url: `http://127.0.0.1:${server.port}/file`, headers: {} },
+      { size }
+    );
+    await download.attach();
+    const settle = () => new Promise(resolve => setTimeout(resolve, 100));
+    download.select(0, pieces - 2);
+    await settle();
+    expect([...bodies.keys()]).toEqual([0, 8, 16]);
+
+    // Every connection is taken: the end replaces a background run, not the one read from
+    download.critical(0, 1);
+    download.critical(pieces - 1, pieces - 1);
+    await settle();
+    expect([...bodies.keys()]).toEqual([0, 8, 16, pieces - 1]);
+    expect([bodies.get(0)!.ended, bodies.get(8)!.ended]).toEqual([false, true]);
+
+    // One of the two arrives: its connection stays free for the other
+    bodies.get(pieces - 1)!.send();
+    await settle();
+    expect(download.bitfield.get(pieces - 1)).toBe(true);
+    expect(bodies.size).toBe(4);
+    expect(bodies.get(8)!.ended).toBe(true);
+    bodies.get(0)!.send();
+    await settle();
+    expect(download.bitfield.get(0)).toBe(true);
+    // Nobody waits anymore: the background goes on
+    expect(bodies.get(8)!.ended).toBe(false);
+    await new Promise<void>(resolve => download.destroy(() => resolve()));
+  });
+
   it('skips pieces the store already holds', async () => {
     const server = host();
     stops.push(server.stop);
@@ -336,12 +425,59 @@ describe('HttpTorrent', () => {
     expect(download.destroyed).toBe(true);
   });
 
-  it('refuses a file of another size than the provider reported', async () => {
+  it('takes a rounded size from the provider, but not another file', async () => {
+    const link = (url: string) => ({ url: `${url}/file`, headers: {} });
+    const rounded = host({ size: FILE.length - 1000 });
+    stops.push(rounded.stop);
+    const { download } = torrent(link(rounded.url));
+    await download.attach();
+    expect(download.length).toBe(FILE.length - 1000);
+
+    const sample = host({ size: Math.floor(FILE.length / 3) });
+    stops.push(sample.stop);
+    const error = await torrent(link(sample.url))
+      .download.attach()
+      .catch(error => error);
+    expect(error.status).toBe('source_changed');
+  });
+
+  it('refuses a file of another size than the one it has pieces of', async () => {
     const server = host({ size: FILE.length - 1 });
     stops.push(server.stop);
-    const { download } = torrent({ url: `${server.url}/file`, headers: {} });
+    const { download } = torrent(
+      { url: `${server.url}/file`, headers: {} },
+      { storedFiles: [{ path: 'Movie.mkv', length: FILE.length, offset: 0 }] }
+    );
     const error = await download.attach().catch(error => error);
     expect(error.status).toBe('source_changed');
+  });
+
+  it('goes by the provider’s size when it has pieces of a file whose size is not known', async () => {
+    const server = host({ size: FILE.length - 1 });
+    stops.push(server.stop);
+    const attach = (bitfield: Uint8Array) =>
+      torrent({ url: `${server.url}/file`, headers: {} }, { bitfield }).download.attach();
+    const error = await attach(Uint8Array.of(0x80)).catch(error => error);
+    expect(error.status).toBe('source_changed');
+    // No piece yet: the figure may be rounded
+    await attach(new Uint8Array(1));
+  });
+
+  it('refuses a web page served in place of the video', async () => {
+    const server = Bun.serve({
+      port: 0,
+      fetch: () =>
+        new Response('<!doctype html>', {
+          headers: { 'content-type': 'text/html; charset=UTF-8' },
+        }),
+    });
+    stops.push(() => server.stop(true));
+    const { download } = torrent(
+      { url: `http://127.0.0.1:${server.port}/file`, headers: {} },
+      { size: 0 }
+    );
+    const error = await download.attach().catch(error => error);
+    expect(error.message).toContain('web page');
   });
 
   it('refuses links to private addresses unless allowed', async () => {
@@ -694,8 +830,8 @@ describe('HttpTorrent HLS multi-file layout', () => {
       { name: 'Episode 01.en.vtt', length: P },
       { name: 'Episode 01.es.vtt', length: 50 },
     ];
-    // Provider size covering the summed length (video + sidecars) is not the video's size.
-    const wrong = hlsDownload({ videoLength: video, subtitles, size: video + P + 50 });
+    // Near enough to the summed length (video + sidecars), but not to the video's.
+    const wrong = hlsDownload({ videoLength: video, subtitles, size: 5 * P });
     const error = await wrong.download.attach().catch(error => error);
     expect(error.status).toBe('source_changed');
     // Provider size == video length attaches despite the summed length differing (test above

@@ -278,6 +278,8 @@ export function createMediaLoadService(options: MediaLoadServiceOptions = {}): {
       engine().downloads.isRangeVerified(sourceId, filePath, firstPiece, lastPiece),
     rangeProgress: ({ sourceId, filePath, firstPiece, lastPiece }) =>
       engine().downloads.getRangeProgress(sourceId, filePath, firstPiece, lastPiece),
+    timeCoverage: ({ sourceId, filePath, start, seconds }) =>
+      engine().downloads.getTimeCoverage(sourceId, filePath, start, seconds),
 
     playbackActivity: () => ({ activeSourceIds: engine().downloads.activePlaybackSourceIds() }),
     playbackChanged: emit =>

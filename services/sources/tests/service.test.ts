@@ -155,6 +155,24 @@ it('opens the breaker after three failures and persists cooldown', async () => {
   });
   db.close();
 });
+it('asks a provider that was only slow again within minutes', async () => {
+  const { client, admin, db } = setup(url => {
+    if (url.host === 'api.nordvpn.com') return Response.json({ protected: false });
+    throw new DOMException('The operation timed out.', 'TimeoutError');
+  });
+  useProviders(db, [{ id: 'tvapi', yaml: tvApi('tvapi', 'tv'), priority: 10 }]);
+  await ready(admin);
+  for (let i = 0; i < 3; i++) await collect(client.search(request));
+  const row = db
+    .query<
+      { cooldown_until: number },
+      []
+    >("SELECT cooldown_until FROM providers WHERE id='test-tvapi'")
+    .get()!;
+  expect(row.cooldown_until).toBeGreaterThan(Date.now());
+  expect(row.cooldown_until).toBeLessThanOrEqual(Date.now() + 60_000);
+  db.close();
+});
 it('keeps provider outcomes independent of failed history writes', async () => {
   let offline = false;
   const { client, admin, db } = setup(url => {

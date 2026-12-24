@@ -161,6 +161,8 @@ type StreamedFile = EncryptedStorageLayout['files'][number] & { name: string };
 
 /** Everything one response body reads from. */
 interface StreamContext {
+  /** Tells it from the other streams of its file (see `PlaybackState.addReader`). */
+  id: symbol;
   target: PlaybackTarget;
   sourceId: number;
   file: StreamedFile;
@@ -260,7 +262,8 @@ export class FileStreamer {
       // longer has go through the missing-piece wait.
       storage = await this.admitPlayback(sourceId, target.filePath);
     }
-    const release = this.playbackRelease(sourceId, target.filePath, speculative);
+    const id = Symbol('stream');
+    const release = this.playbackRelease(id, sourceId, target.filePath, speculative);
     try {
       if (!speculative) {
         if (storage.encryptedLayout)
@@ -303,7 +306,14 @@ export class FileStreamer {
     );
 
     const { status, headers } = streamHeaders(file, range);
+    const readaheadPieces = readaheadPieceCount(
+      file.length,
+      this.durationOf(target),
+      layout.pieceLength
+    );
+    if (!speculative) this.playback.addReader(id, sourceId, file.path, readaheadPieces);
     const stream: StreamContext = {
+      id,
       target,
       sourceId,
       file,
@@ -317,9 +327,7 @@ export class FileStreamer {
       // Viewers keep the next READAHEAD_SECONDS selected; inspection reads only want headers.
       readahead: new ReadaheadWindow(
         () => this.readyTorrent(stream.storage),
-        speculative
-          ? 0
-          : readaheadPieceCount(file.length, this.durationOf(target), layout.pieceLength),
+        speculative ? 0 : readaheadPieces,
         Math.floor((file.offset + file.length - 1) / layout.pieceLength),
         () => this.torrents.isNetworkAllowed
       ),
@@ -528,7 +536,12 @@ export class FileStreamer {
     });
   }
 
-  private playbackRelease(sourceId: number, path: string, speculative: boolean): PlaybackRelease {
+  private playbackRelease(
+    id: symbol,
+    sourceId: number,
+    path: string,
+    speculative: boolean
+  ): PlaybackRelease {
     let releasePromise: Promise<void> | undefined;
     return {
       get released() {
@@ -537,6 +550,7 @@ export class FileStreamer {
       release: () => {
         if (speculative) return Promise.resolve();
         if (releasePromise) return releasePromise;
+        this.playback.removeReader(id);
         this.playback.closeStream(sourceId, path);
         this.bandwidth.refreshTorrentPriorities();
         this.playback.notifyPlaybackChange();
@@ -598,7 +612,7 @@ export class FileStreamer {
         cursor >= RESUME_HEADER_BYTES &&
         cursor < file.length - MATROSKA_TAIL_BYTES
       ) {
-        this.playback.setReadFraction(sourceId, file.path, cursor / file.length);
+        this.playback.moveReader(stream.id, cursor / file.length);
       }
       const torrentOffset = file.offset + cursor;
       const pieceIndex = Math.floor(torrentOffset / layout.pieceLength);
@@ -656,7 +670,11 @@ export class FileStreamer {
     const waitStart = Date.now();
     // A viewer waiting on bytes is what source health judges (see getPlaybackHealth).
     const blocked = Symbol('blocked read');
-    if (playback) this.playback.blockedReads(sourceId).set(blocked, waitStart);
+    if (playback) {
+      this.playback.blockedReads(sourceId).set(blocked, waitStart);
+      // A stalled viewer gets the line back at once
+      this.bandwidth.balanceUpgrades();
+    }
     const stopLog = playback
       ? this.logPieceWait(
           () => this.torrents.torrentAt(stream.storage.location),
@@ -697,7 +715,11 @@ export class FileStreamer {
       }
     } finally {
       stopLog?.();
-      if (playback) this.playback.blockedReads(sourceId).delete(blocked);
+      if (playback) {
+        this.playback.blockedReads(sourceId).delete(blocked);
+        // It may spare the line again
+        this.bandwidth.balanceUpgrades();
+      }
     }
     throw new Error('Playback cancelled');
   }

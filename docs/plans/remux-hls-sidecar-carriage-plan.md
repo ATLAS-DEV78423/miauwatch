@@ -99,7 +99,7 @@ this checkpoint** unless outcome (a) trivially proves current shapes safe.
       generated or existing remux fixtures) + external continuing-style VTT (CP3.1 fixture
       style) + reset-style VTT (segment-relative cues + `X-TIMESTAMP-MAP`).
 - [ ] Run the exact proposed multi-input argv shape (`-i video -i sub.vtt … -map 1:s:0
-    -c:s webvtt -f webvtt`) with the local ffmpeg; measure output cue timestamps vs video
+  -c:s webvtt -f webvtt`) with the local ffmpeg; measure output cue timestamps vs video
       timeline for both styles.
 - [ ] Also measure: per-file normalization spawn (standalone `ffmpeg -i sub.vtt -c:s webvtt`)
       output timestamps for both styles (does standalone extraction retime correctly?).

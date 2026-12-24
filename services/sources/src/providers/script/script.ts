@@ -7,6 +7,7 @@ import type { ProviderRow, Store } from '../../db/store';
 import type { HttpClient } from '../../http/http-client';
 import {
   dataPlaylist,
+  formerHttpFilename,
   httpFilename,
   httpLink,
   inlineHlsLink,
@@ -144,11 +145,14 @@ function normalize(
     .trim()
     .slice(0, 512);
   if (!title) return [];
-  const filename = httpFilename((s.filename || hints?.filename || title).slice(0, 512), link);
+  const name = (s.filename || hints?.filename || title).slice(0, 512);
+  const filename = httpFilename(name, link);
+  const formerFile = formerHttpFilename(name, link);
   return [
     {
       title,
       files: [filename],
+      ...(formerFile !== filename ? { formerFile } : {}),
       link,
       size: hints?.videoSize ?? (typeof s.size === 'number' ? s.size : undefined),
       season: query.season,

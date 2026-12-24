@@ -35,4 +35,16 @@ describe('torrent priority', () => {
     );
     expect(torrentDownloadCap({ streams: 0, streamBuffering: true, downloadLimit: 2 })).toBe(1);
   });
+
+  it('holds every racing source to the same share of the limit', () => {
+    const race = { streams: 0, streamBuffering: false, downloadLimit: 1_000_000, raceSize: 5 };
+    expect(torrentDownloadCap(race)).toBe(200_000);
+    expect(torrentDownloadCap({ ...race, streamBuffering: true })).toBe(100_000);
+    expect(torrentDownloadCap({ ...race, streams: 1 })).toBe(-1);
+    // The downloads beside a race leave it the line; a stream keeps its own.
+    const beside = { streams: 0, streamBuffering: false, downloadLimit: 1_000_000, racing: true };
+    expect(torrentDownloadCap(beside)).toBe(250_000);
+    expect(torrentDownloadCap({ ...beside, streams: 1 })).toBe(-1);
+    expect(torrentDownloadCap({ ...race, downloadLimit: 0 })).toBe(-1);
+  });
 });

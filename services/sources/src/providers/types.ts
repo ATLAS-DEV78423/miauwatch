@@ -68,6 +68,11 @@ export interface RawResult {
   date?: Date | string;
   imdbid?: string;
   files?: string[];
+  /**
+   * The name `files[0]` had before direct links were named by their release, with a video's
+   * extension: links saved then are renewed by it.
+   */
+  formerFile?: string;
   /** The torrent file (by index) holding the episode the provider was asked for. */
   streamFile?: { season: number; episode: number; index: number };
   trailerCode?: string;

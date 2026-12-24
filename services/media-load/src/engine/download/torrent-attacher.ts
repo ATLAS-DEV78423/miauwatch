@@ -11,6 +11,8 @@ import EncryptedChunkStore, {
 import { ErrorWithStatus } from '../../lib/errors';
 import { logger } from '../../lib/logger';
 import { type ContentSource, isHttpSource, type Storage } from '../../storage/types';
+import { BlockRescuer } from '../block-rescuer';
+import { DialPacer } from '../dial-pacer';
 import { getIpSet, getTrackers, normalizeMagnetLink } from '../download.utils';
 import type { EngineConfig } from '../engine-config';
 import { fenceTorrent, unfenceTorrent } from '../network-fence';
@@ -20,6 +22,10 @@ import { HlsReader } from './hls-source';
 import { HttpTorrent, type HttpTorrentOptions } from './http-torrent';
 import { storeEncryptionOptions } from './layout';
 import type { Download } from './types';
+
+/** Peers kept from a metadata lookup for the start that follows it. */
+const REMEMBERED_PEERS = 50;
+const REMEMBERED_LOOKUPS = 100;
 
 export interface TorrentAttacherOptions {
   /** DHT bootstrap nodes (`ip:port`); see `resolveDhtBootstrap`. Default: the DHT's own. */
@@ -65,6 +71,8 @@ export class TorrentAttacher {
    * an add for the same hash waits for the lookup instead of adopting that torrent.
    */
   private readonly metadataLookups = new Map<string, Promise<Buffer>>();
+  /** Peers a metadata lookup reached, by lower-case info hash: the torrent's start tries them first. */
+  private readonly metadataPeers = new Map<string, string[]>();
   private bestTrackers: string[] = [];
   private readonly staticTrackers: string[];
   private readonly bestTrackersDownloadUrl: string;
@@ -113,6 +121,12 @@ export class TorrentAttacher {
     // uTP stays off under Bun; TCP and WebRTC peers remain. See plan/utp-dgram.
     if ('Bun' in globalThis) options.utp = false;
     this.client = new WebTorrent(options);
+    const pacer = new DialPacer();
+    const rescuer = new BlockRescuer();
+    this.client.on('add', torrent => {
+      pacer.pace(torrent);
+      rescuer.watch(torrent);
+    });
     new TorrentDiagnostics(this.client, () => ({
       ...streamStats(),
       pendingTorrentStarts: this.torrentStartPromises.size,
@@ -354,6 +368,7 @@ export class TorrentAttacher {
           stopWaitingOnExisting();
           // WebTorrent gives a Uint8Array: as one, `toString('base64')` would list its bytes.
           const file = Buffer.from(sourceMetadata.torrentFile);
+          if (temporaryTorrent) this.rememberPeers(hash.toLowerCase(), temporaryTorrent);
           void remove().finally(() => resolve(file));
         };
         const existingSourceFile = this.client.torrents.find(t => t.infoHash === hash);
@@ -406,6 +421,41 @@ export class TorrentAttacher {
         reject(new ErrorWithStatus(`Error adding file to client`, 'add_error'));
       }
     });
+  }
+
+  /**
+   * Keep the peers a lookup's torrent has, connected ones first. It is removed once it has the
+   * metadata, and the torrent added in its place would have to find them all over again.
+   */
+  private rememberPeers(key: string, torrent: Torrent): void {
+    const { _peers } = torrent as unknown as {
+      _peers?: Map<string, { addr?: string; connected?: boolean; type?: string }>;
+    };
+    if (!_peers?.size) return;
+    // A peer that connected to us did so from a port that doesn't take connections
+    const peers = [..._peers.values()].filter(peer => peer.addr && peer.type === 'tcpOutgoing');
+    peers.sort((left, right) => Number(!!right.connected) - Number(!!left.connected));
+    this.metadataPeers.delete(key);
+    this.metadataPeers.set(
+      key,
+      peers.slice(0, REMEMBERED_PEERS).map(peer => peer.addr!)
+    );
+    // Lookups that are never followed by a start
+    if (this.metadataPeers.size > REMEMBERED_LOOKUPS)
+      this.metadataPeers.delete(this.metadataPeers.keys().next().value!);
+  }
+
+  private reconnectPeers(key: string, torrent: Torrent): void {
+    const peers = this.metadataPeers.get(key);
+    if (!peers) return;
+    this.metadataPeers.delete(key);
+    const connect = () => {
+      if (torrent.destroyed || !this.networkAllowed || !this.torrentsAllowed) return;
+      for (const peer of peers) torrent.addPeer(peer);
+    };
+    // A torrent takes peers once its file is parsed
+    if (torrent.infoHash) connect();
+    else torrent.once('infoHash', connect);
   }
 
   /**
@@ -539,6 +589,7 @@ export class TorrentAttacher {
             }
           );
           temporaryTorrent.on('error', onError);
+          this.reconnectPeers(hash.toLowerCase(), temporaryTorrent);
         } catch (error) {
           settle();
           // The only case I could find where it throws here is when the client is destroyed
