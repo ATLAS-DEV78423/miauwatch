@@ -5,7 +5,7 @@ import {
   type RunningServer,
   serve,
 } from '@miauwatch/contract';
-import { mediaLoad, type SourceDescriptor } from '@miauwatch/service-contracts';
+import { mediaLoad, type SourceDescriptor, syncKey } from '@miauwatch/service-contracts';
 
 import type { ContentSource } from '@entities/content-source.entity';
 import { ErrorWithStatus } from '@errors/error-with-status.error';
@@ -64,10 +64,21 @@ const startMediaLoad = async () => {
     attach: ({ securityKey }) => {
       calls.push(`attach:${securityKey}`);
     },
-    swarmStats: async ({ hash }, ctx) =>
-      hash.startsWith('f')
-        ? ctx.fail('scrape_timeout', `Scrape request timed out for ${hash}`)
-        : { complete: 9, incomplete: 3 },
+    timeCoverage: async ({ start }) => ({
+      verifiedThroughSeconds: 'seconds' in start ? start.seconds + 30 : null,
+      covered: false,
+      durationSeconds: 100,
+      ranges: [],
+    }),
+    swarmStats: async ({ hash, trackers }, ctx) => {
+      if (trackers) calls.push(`trackers:${trackers.join(',')}`);
+      if (hash.startsWith('f'))
+        return ctx.fail('scrape_timeout', `Scrape request timed out for ${hash}`);
+      // No tracker knows a "d" swarm; the DHT found 6 peers
+      return hash.startsWith('d')
+        ? { complete: 0, incomplete: 0, dhtPeers: 6 }
+        : { complete: 9, incomplete: 3 };
+    },
     putSource: ({ source }) => {
       calls.push(`put:${source.id}:${source.file ? 'file' : 'nofile'}`);
       sources.set(source.id, source);
@@ -141,6 +152,7 @@ const startMediaLoad = async () => {
     },
     requestRemux: ({ target, plan, priority }, ctx) => {
       known(target.sourceId, ctx.fail);
+      calls.push(`remuxSubtitles:${plan.subtitles.length}`);
       calls.push(`requestRemux:${target.sourceId}:${priority}:${plan.audio.length}`);
       return {
         sourceId: target.sourceId,
@@ -155,6 +167,14 @@ const startMediaLoad = async () => {
     },
     remuxStatus: () => null,
     remuxChanged: () => () => undefined,
+    requestSync: ({ request, priority }) => ({
+      key: syncKey(request),
+      request,
+      state: 'queued' as const,
+      priority,
+    }),
+    syncStatus: () => null,
+    syncChanged: () => () => undefined,
     readRemux: ({ name }, ctx) =>
       name === 'index.m3u8'
         ? new Response(`remux range=${ctx.headers.get('range') ?? 'none'}`)
@@ -240,6 +260,16 @@ describe('MediaLoadClientService', () => {
       broadcasters: 9,
       watchers: 3,
     });
+  });
+
+  it("sends the source's own trackers and counts DHT peers as seeders when no tracker knows any", async () => {
+    const { client, calls } = await setupTest();
+    const tracker = 'udp://own.example:6969/announce';
+    await expect(client.swarmStats('d'.repeat(40), [tracker])).resolves.toEqual({
+      broadcasters: 6,
+      watchers: 0,
+    });
+    expect(calls).toContain(`trackers:${tracker}`);
   });
 
   it('turns engine errors into ErrorWithStatus with the contract code', async () => {
@@ -359,6 +389,35 @@ describe('MediaLoadClientService', () => {
     ]);
   });
 
+  it('hands an http source its stored link before its first call, and again after a reconnection', async () => {
+    const renewals: boolean[] = [];
+    const { client, calls } = await setupTest(undefined, async (_, renew) => {
+      renewals.push(renew);
+      return { url: `https://cdn.invalid/${renewals.length}.mp4`, headers: {} };
+    });
+    const http = source({
+      id: 10,
+      magnetLink: '',
+      transport: 'http',
+      filename: 'a.mp4',
+      url: 'sealed',
+    });
+    const claim = { kind: 'watched', ownerKey: 'user:1' } as const;
+    await client.predownload(target('a.mp4', http), claim);
+    // media-load restarted: its links are gone, though its calls may not fail for it (a stream
+    // of stored bytes), while the download it starts would
+    await (client as unknown as { afterConfigure(): Promise<void> }).afterConfigure();
+    await client.predownload(target('a.mp4', http), claim);
+
+    expect(calls.filter(call => /^(link|predownload)/.test(call))).toEqual([
+      'link:10:https://cdn.invalid/1.mp4',
+      'predownload:10',
+      'link:10:https://cdn.invalid/2.mp4',
+      'predownload:10',
+    ]);
+    expect(renewals).toEqual([false, false]);
+  });
+
   it('reports an http source whose link cannot be resolved', async () => {
     const { client } = await setupTest(undefined, async () => {
       throw new ErrorWithStatus('Provider is gone', 'source_link_expired');
@@ -377,6 +436,37 @@ describe('MediaLoadClientService', () => {
     // Routes return it after CORS headers were set: Hono must be able to copy them on.
     expect(() => response.headers.set('access-control-allow-origin', '*')).not.toThrow();
     await expect(response.text()).resolves.toBe('range=bytes=10-');
+  });
+
+  it.each([6, 7])('sends file tracks only to capable workers (1.%i)', async minor => {
+    const { client, calls } = await setupTest();
+    jest
+      .spyOn(client as unknown as { peerMinor: () => number }, 'peerMinor')
+      .mockReturnValue(minor);
+    const track = {
+      subtitleIndex: 0,
+      kind: 'text' as const,
+      codec: 'webvtt',
+      language: null,
+      title: null,
+      isDefault: false,
+      forced: false,
+      hearingImpaired: false,
+    };
+    await client.requestRemux(
+      target(),
+      {
+        videoCodec: 'hevc',
+        durationSeconds: 60,
+        audio: [],
+        subtitles: [
+          track,
+          { ...track, subtitleIndex: 1, source: { kind: 'file', path: 'en.vtt' } },
+        ],
+      },
+      'next'
+    );
+    expect(calls).toContain(`remuxSubtitles:${minor === 6 ? 1 : 2}`);
   });
 
   it('requests remuxes for described sources and reads their files with the Range', async () => {

@@ -26,8 +26,11 @@ interface AudioDeliveryOptions {
   resume: ResumePoint;
   setStatus: (status: PlaybackStatus) => void;
   failPlayback: (message: string) => void;
-  /** `keepPicture` holds the current picture on screen until the new session plays. */
-  restartSession: (keepPicture?: boolean) => void;
+  /**
+   * `keepPicture` holds the current picture on screen until the new session plays; `sourceFailed`
+   * says the current source stopped delivering data, so the new session avoids it.
+   */
+  restartSession: (keepPicture?: boolean, options?: { sourceFailed?: boolean }) => void;
   /** The picture is held for a new session: stopping converted audio must not blank it. */
   pictureHeld: boolean;
   settlePendingFailure: (mode: PlaybackDelivery['mode']) => void;
@@ -113,15 +116,29 @@ export function useAudioDelivery({
     [audioDelivery, seekConvertedAudio, videoRef]
   );
 
-  /** A new session starts from the beginning, on its default track. */
-  const resetForSession = useCallback((created: CreatePlaybackSessionResponse) => {
-    setAudioSeek({ position: 0, autoplay: true, revision: 0 });
-    setPendingPosition(undefined);
-    setAudioRemux(false);
-    setAvplayReturn(null);
-    setAudioTrackIndex(created.delivery?.defaultAudioTrackIndex);
-    audioPreparing.current = created.delivery?.mode === 'audio-transcode';
-  }, []);
+  /**
+   * A new session starts from the beginning, on its default track, or on `chosenTrack` (another
+   * release's synced track the source was chosen for): converted, when the file's own playback
+   * can't play it.
+   */
+  const resetForSession = useCallback(
+    (created: CreatePlaybackSessionResponse, chosenTrack?: number) => {
+      const delivery = created.delivery;
+      const chosen = delivery?.audioTracks?.find(track => track.index === chosenTrack);
+      const converts =
+        !!chosen &&
+        delivery?.mode !== 'audio-transcode' &&
+        chosen.canPlayDirect === false &&
+        !!chosen.mimeType;
+      setAudioSeek({ position: 0, autoplay: true, revision: 0 });
+      setPendingPosition(undefined);
+      setAudioRemux(converts);
+      setAvplayReturn(null);
+      setAudioTrackIndex(chosen ? chosen.index : delivery?.defaultAudioTrackIndex);
+      audioPreparing.current = delivery?.mode === 'audio-transcode' || converts;
+    },
+    []
+  );
 
   useEffect(() => {
     const video = videoRef.current as
@@ -245,7 +262,9 @@ export function useAudioDelivery({
     if (!deliveryUpdate) return;
     if (deliveryUpdate.type === 'recreate') {
       // On a TV, converted audio plays on, picture and all, until AVPlay takes over.
-      restartSession(avplay && !!audioDeliveryRef.current);
+      restartSession(avplay && !!audioDeliveryRef.current, {
+        sourceFailed: deliveryUpdate.sourceFailed === true,
+      });
       return;
     }
     if (deliveryUpdate.type === 'unprobed') {

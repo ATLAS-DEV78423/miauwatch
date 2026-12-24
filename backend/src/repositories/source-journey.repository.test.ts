@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 
 import { randomBytes, randomUUID } from 'crypto';
-import { DataSource } from 'typeorm';
+import { DataSource, type EntityManager } from 'typeorm';
 
 import type { Database } from '@database/database';
 import { ENTITIES } from '@database/entities';
@@ -21,10 +21,20 @@ const setupTest = async () => {
     entities: ENTITIES,
     synchronize: true,
   }).initialize();
+  // Database's write lane: one SQLite transaction at a time on TypeORM's single connection
+  let lane: Promise<unknown> = Promise.resolve();
+  const write = <T>(operation: () => Promise<T>): Promise<T> => {
+    const result = lane.then(operation);
+    lane = result.catch(() => undefined);
+    return result;
+  };
   const db = {
     getRepository: (entity: never) => dataSource.getRepository(entity),
+    write,
+    transaction: <T>(operation: (manager: EntityManager) => Promise<T>) =>
+      write(() => dataSource.transaction(operation)),
   } as unknown as Database;
-  return { dataSource, journeys: new SourceJourneyRepository(db) };
+  return { dataSource, db, journeys: new SourceJourneyRepository(db) };
 };
 
 const journey = (startedAt: Date, overrides: Partial<SourceJourney> = {}): SourceJourney => ({
@@ -69,6 +79,30 @@ const event = (
 });
 
 describe('SourceJourneyRepository', () => {
+  it('writes in the database write lane, so another transaction rolling back loses none of it', async () => {
+    const { dataSource, db, journeys } = await setupTest();
+    const rows = [0, 1, 2].map(index => journey(new Date(Date.now() - index * 1_000)));
+    // Another write that fails part-way, as the journeys are saved and cleaned up
+    const failing = db
+      .transaction(async manager => {
+        await manager.query('SELECT 1');
+        await new Promise(resolve => setTimeout(resolve, 5));
+        throw new Error('rolled back');
+      })
+      .catch(() => undefined);
+    await Promise.all([
+      failing,
+      ...rows.map(row => journeys.save([row], [event(row, 1)])),
+      journeys.deleteStartedBefore(new Date(0)),
+    ]);
+
+    expect(await journeys.list({}, 10)).toHaveLength(3);
+    // No transaction was left open on the shared connection: a new one starts
+    await dataSource.query('BEGIN');
+    await dataSource.query('ROLLBACK');
+    await dataSource.destroy();
+  });
+
   it('stores journeys and their steps, and updates them when saved again', async () => {
     const { dataSource, journeys } = await setupTest();
     const row = journey(new Date(), { status: 'running', provenAt: null });

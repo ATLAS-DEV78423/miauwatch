@@ -17,6 +17,8 @@ import {
 mockEngineModules();
 
 const { DownloadService } = await import('../../src/engine/download.service');
+const { EngineStartup } = await import('../../src/engine/download/engine-startup');
+const { TorrentAttacher } = await import('../../src/engine/download/torrent-attacher');
 const { EncryptedFileReader } = await import('../../src/engine/encrypted-file-reader');
 const { StorageService } = await import('../../src/storage/storage.service');
 type StorageService = StorageServiceType;
@@ -42,10 +44,16 @@ describe('reclaiming files of a pack', () => {
       STORAGE_THRESHOLD: thresholdBytes,
     });
     const storageService = new StorageService(database, config);
+    // init() drops stale playback claims once it has downloaded the tracker lists: let it finish,
+    // without the network, before the test creates its own claims.
+    const loadTrackers = jest
+      .spyOn(TorrentAttacher.prototype, 'loadTrackers')
+      .mockResolvedValue(undefined);
+    const init = jest.spyOn(EngineStartup.prototype, 'init');
     const service = new DownloadService(storageService, config);
-    // init() drops stale playback claims; let it finish before the test creates its own.
-    for (let tick = 0; tick < 50 && service.getStatus().status !== 'ready'; tick += 1)
-      await new Promise(resolve => setImmediate(resolve));
+    await init.mock.results[0]!.value;
+    init.mockRestore();
+    loadTrackers.mockRestore();
     const addTorrent = jest.spyOn(
       units(service).torrents as unknown as {
         addTorrent: (...args: unknown[]) => Promise<unknown>;

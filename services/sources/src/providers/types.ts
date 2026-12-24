@@ -68,6 +68,11 @@ export interface RawResult {
   date?: Date | string;
   imdbid?: string;
   files?: string[];
+  /**
+   * The name `files[0]` had before direct links were named by their release, with a video's
+   * extension: links saved then are renewed by it.
+   */
+  formerFile?: string;
   /** The torrent file (by index) holding the episode the provider was asked for. */
   streamFile?: { season: number; episode: number; index: number };
   trailerCode?: string;
@@ -85,7 +90,7 @@ export interface Provider {
   readonly targetLanguages?: readonly string[];
   readonly id: string;
   readonly name: string;
-  readonly kind: 'cardigann' | 'torznab' | 'stremio' | 'http';
+  readonly kind: 'cardigann' | 'torznab' | 'stremio' | 'http' | 'script';
   readonly caps: ProviderCaps;
   /** The transports this provider can serve; a transport search asks only those that can. */
   readonly transports: SourceTransport[];
@@ -96,6 +101,8 @@ export interface Provider {
   readonly maxPages: number; // default 1; paged definitions up to 3
   /** Hosts this provider talks to; its own download links may point at them even if internal. */
   readonly hosts?: string[];
+  /** Parallel range requests the admin allows on its http links; absent: media-load's default. */
+  readonly connections?: number;
   /** Settings the admin can edit; absent means the registry's defaults. */
   readonly settingsSchema?: import('@miauwatch/service-contracts').ProviderSetting[];
   search(
@@ -105,5 +112,7 @@ export interface Provider {
   test(ctx: {
     signal: AbortSignal;
     http: HttpClient;
+    /** Whether the connection is protected, asked right before a script's live sample. */
+    isProtected?: (signal: AbortSignal) => Promise<boolean>;
   }): Promise<{ success: boolean; message: string }>;
 }

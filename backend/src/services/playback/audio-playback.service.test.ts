@@ -3,6 +3,7 @@ import {
   AudioPlaybackError,
   AudioPlaybackService,
   avcCodecBytes,
+  conversionSeekSeconds,
   deliveryFromProbe,
   explicitCredits,
   explicitIntro,
@@ -91,6 +92,28 @@ describe('audio playback delivery', () => {
     expect(browser.mode).not.toBe('direct');
     expect(browser.mimeType).toBe('video/mp4; codecs="avc1.640028, mp4a.40.2"');
     expect(deliveryFromProbe(probe, { nativeMpegTs: true }).mode).toBe('direct');
+  });
+
+  it('starts converting MPEG-TS early, as its seek can land on the keyframe after the time', () => {
+    const probe = {
+      format: { duration: '1440', format_name: 'mpegts' },
+      streams: [
+        {
+          codec_type: 'video',
+          codec_name: 'h264',
+          extradata: '\n00000000: 0000 0001 6764 0028 acd9 4078',
+        },
+        { codec_type: 'audio', codec_name: 'aac' },
+      ],
+    };
+    expect(deliveryFromProbe(probe).mpegTs).toBe(true);
+    expect(
+      deliveryFromProbe({ ...probe, format: { duration: '1440', format_name: 'matroska,webm' } })
+        .mpegTs
+    ).toBeUndefined();
+    expect(conversionSeekSeconds(33.5, true)).toBe(25.5);
+    expect(conversionSeekSeconds(3, true)).toBe(0);
+    expect(conversionSeekSeconds(33.5)).toBe(33.5);
   });
 
   it('evens out repeated PPS only in copied H.264, which Blu-ray streams vary', () => {
@@ -395,6 +418,25 @@ describe('audio playback delivery', () => {
     expect(mseFallback.mimeType).toContain('mp4a.40.2');
     expect(audioConversionArgs('http://localhost/input', 0, 1, true)).toContain('copy');
     expect(audioConversionArgs('http://localhost/input', 0, 1, true)).not.toContain('aac');
+  });
+
+  it('turns copied ADTS AAC into the form a fragmented MP4 takes', () => {
+    const at = (args: string[], flag: string) => args[args.indexOf(flag) + 1];
+    const copied = audioConversionArgs(
+      'http://localhost/input',
+      0,
+      0,
+      true,
+      'copy',
+      undefined,
+      'aac'
+    );
+    expect(at(copied, '-bsf:a')).toBe('aac_adtstoasc');
+    for (const args of [
+      audioConversionArgs('http://localhost/input', 0, 0, true, 'copy', undefined, 'ac3'),
+      audioConversionArgs('http://localhost/input', 0, 0, false, 'copy', undefined, 'aac'),
+    ])
+      expect(args).not.toContain('-bsf:a');
   });
 
   it('builds a seekable, video-copy command with original timestamps', () => {

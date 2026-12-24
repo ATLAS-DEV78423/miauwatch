@@ -19,8 +19,11 @@ export const TORRENT_PRIORITY = {
   idle: 1,
 } as const;
 
-/** Share of the download limit left to torrents nobody is watching while a stream buffers. */
+/** Share of the download limit left to a torrent nobody is watching while a playback starts. */
 export const BACKGROUND_DOWNLOAD_SHARE = 0.25;
+
+/** Share of the download limit a race's sources split while someone's stream buffers. */
+const RACE_BUFFERING_SHARE = 0.5;
 
 /** The connection priority a torrent starts with, before it has viewers. */
 export const claimStartPriority = (kind: ClaimKind): number => {
@@ -53,21 +56,34 @@ export const torrentPriority = ({
 
 /**
  * A torrent's own download limit in bytes per second, or -1 for none (the client's global limit
- * still applies). While a stream is still buffering, torrents without a viewer share a quarter of
- * the global limit, so the stream gets the rest. With no (or no finite) global limit there is no share
- * to give.
+ * still applies, except to http downloads). While a stream is still buffering, or sources race to
+ * start one, a torrent without a viewer gets at most a quarter of the global limit, which leaves
+ * the line to the playback. With no (or no finite) global limit there is no share to give.
+ *
+ * A source racing others to start a playback is held to its equal share of the limit, so the race
+ * shows which one fills its own file fastest and not which one takes the line first. The race gets
+ * half the limit while somebody's stream is buffering.
  */
 export const torrentDownloadCap = ({
   streams,
   streamBuffering,
   downloadLimit,
+  raceSize,
+  racing = false,
 }: {
   streams: number;
   streamBuffering: boolean;
   downloadLimit: number;
+  /** How many sources it races, itself included. */
+  raceSize?: number;
+  /** Whether any source is racing to start a playback. */
+  racing?: boolean;
 }): number => {
-  if (streams > 0 || !streamBuffering) return -1;
+  if (streams > 0 || (!streamBuffering && !racing && !raceSize)) return -1;
   // A huge configured limit can parse to Infinity, which the fork's throttle rejects.
   if (!Number.isFinite(downloadLimit) || downloadLimit <= 0) return -1;
-  return Math.max(1, Math.round(downloadLimit * BACKGROUND_DOWNLOAD_SHARE));
+  const share = raceSize
+    ? (streamBuffering ? RACE_BUFFERING_SHARE : 1) / raceSize
+    : BACKGROUND_DOWNLOAD_SHARE;
+  return Math.max(1, Math.round(downloadLimit * share));
 };

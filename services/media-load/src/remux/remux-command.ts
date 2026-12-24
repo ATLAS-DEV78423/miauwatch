@@ -3,7 +3,9 @@ import type {
   RemuxPlan,
   RemuxSidecar,
   RemuxSubtitleTrack,
+  TargetRef,
 } from '@miauwatch/service-contracts';
+import { syncedFilter } from '@miauwatch/service-contracts';
 
 /** HLS segment length the muxer aims for; segments still cut on video keyframes. */
 export const SEGMENT_SECONDS = 6;
@@ -56,13 +58,85 @@ const trackMetadata = (
   ...(track.title ? [`-metadata:s:${type}:${output}`, `title=${track.title}`] : []),
 ];
 
+/** The other files a plan's synced tracks come from, each once, in order: inputs 1, 2, … */
+export function syncedSources(plan: RemuxPlan): TargetRef[] {
+  const sources: TargetRef[] = [];
+  for (const track of plan.synced ?? []) {
+    if (
+      !sources.some(
+        source =>
+          source.sourceId === track.source.sourceId && source.filePath === track.source.filePath
+      )
+    )
+      sources.push(track.source);
+  }
+  return sources;
+}
+
+/** Whether two plans carry the same synced tracks (same files, tracks and maps). */
+export function sameSynced(one: RemuxPlan, two: RemuxPlan): boolean {
+  const key = (plan: RemuxPlan) =>
+    JSON.stringify(
+      (plan.synced ?? []).map(track => [
+        track.source.sourceId,
+        track.source.filePath,
+        track.audioIndex,
+        track.pieces,
+      ])
+    );
+  return key(one) === key(two);
+}
+
 /**
  * FFmpeg arguments for a remux: the video copied, the plan's audio tracks copied or converted
  * to AC-3, as MPEG-TS HLS (AVPlay on Tizen 5.5 never finishes preparing fMP4 HLS) uploaded with `PUT` under `outputBase`; and each subtitle track as its
  * own sidecar upload. Runs on one thread.
+ *
+ * `externalInputs` holds one URL per plan subtitle track with `source.kind === 'file'`, in plan
+ * order (the i-th file track is input i+1): each maps its only subtitle stream (`<i+1>:s:0`) to
+ * the webvtt sidecar named by its plan-allocated `subtitleIndex`. Embedded tracks keep mapping
+ * the main input (`0:s:<subtitleIndex>`), so an embedded-only plan's argv is unchanged.
  */
-export function remuxArgs(input: string, outputBase: string, plan: RemuxPlan): string[] {
+export function remuxArgs(
+  input: string,
+  outputBase: string,
+  plan: RemuxPlan,
+  externalInputs: readonly string[] = [],
+  syncedInputs: readonly string[] = []
+): string[] {
+  const externalPositions = new Map(
+    plan.subtitles
+      .filter(track => track.source?.kind === 'file')
+      .map((track, position) => [track, position] as const)
+  );
+  if (externalInputs.length !== externalPositions.size)
+    throw new Error(
+      `Expected ${externalPositions.size} external inputs, got ${externalInputs.length}`
+    );
   const hasDefault = plan.audio.some(track => track.isDefault);
+  const sources = syncedSources(plan);
+  if (syncedInputs.length !== sources.length)
+    throw new Error(`The plan reads ${sources.length} other files, ${syncedInputs.length} given`);
+  const graphs = (plan.synced ?? []).map((track, index) => {
+    const from =
+      1 +
+      sources.findIndex(
+        source =>
+          source.sourceId === track.source.sourceId && source.filePath === track.source.filePath
+      );
+    return syncedFilter(track, from, plan.durationSeconds, `s${index}`);
+  });
+  const synced = (plan.synced ?? []).flatMap((track, index) => {
+    const output = plan.audio.length + index;
+    return [
+      '-map',
+      `[s${index}]`,
+      ...ac3Args({ ...track, audioIndex: -1, copy: false, isDefault: false }, output),
+      ...trackMetadata('a', output, track),
+      `-disposition:a:${output}`,
+      '0',
+    ];
+  });
   const audio = plan.audio.flatMap((track, output) => [
     '-map',
     `0:a:${track.audioIndex}`,
@@ -77,6 +151,7 @@ export function remuxArgs(input: string, outputBase: string, plan: RemuxPlan): s
     '-c:v',
     'copy',
     ...audio,
+    ...synced,
     '-map_metadata',
     '-1',
     '-map_chapters',
@@ -103,7 +178,13 @@ export function remuxArgs(input: string, outputBase: string, plan: RemuxPlan): s
   ];
   const sidecars = plan.subtitles.flatMap(track => {
     const sidecar = sidecarFor(track);
-    const map = ['-map', `0:s:${track.subtitleIndex}`];
+    const external = externalPositions.get(track);
+    const map = [
+      '-map',
+      external === undefined
+        ? `0:s:${track.subtitleIndex}`
+        : `${external + syncedInputs.length + 1}:s:0`,
+    ];
     const target = ['-method', 'PUT', `${outputBase}/${sidecar.name}`];
     if (sidecar.format === 'vtt') return [...map, '-c:s', 'webvtt', '-f', 'webvtt', ...target];
     if (sidecar.format === 'sup') return [...map, '-c:s', 'copy', '-f', 'sup', ...target];
@@ -120,6 +201,9 @@ export function remuxArgs(input: string, outputBase: string, plan: RemuxPlan): s
     '1',
     '-i',
     input,
+    ...syncedInputs.flatMap(other => ['-i', other]),
+    ...externalInputs.flatMap(url => ['-i', url]),
+    ...(graphs.length ? ['-filter_complex_threads', '1', '-filter_complex', graphs.join(';')] : []),
     ...hls,
     ...sidecars,
   ];

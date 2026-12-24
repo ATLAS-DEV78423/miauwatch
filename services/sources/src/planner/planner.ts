@@ -11,6 +11,7 @@ import type { SourcesConfigService } from '../config/config.service';
 import { BudgetExceeded, ProviderCoolingDown, type Store } from '../db/store';
 import { HttpClient, RateLimitError } from '../http/http-client';
 import { mergeCandidate, toCandidate } from '../normalize/candidate';
+import { providerHttp } from '../providers/budget';
 import type { Registry } from '../providers/registry';
 import type { Provider, ProviderQuery, RawResult } from '../providers/types';
 import { SingleFlight } from '../util/single-flight';
@@ -46,19 +47,7 @@ export class Planner {
       `${provider.id}:renew:${key}`,
       signal,
       async sharedSignal => {
-        const beforeRequest = () => {
-          sharedSignal.throwIfAborted();
-          this.store.reserve(provider.id, provider.rate.dailyBudget, 'interactive');
-        };
-        const scoped = Object.create(this.http) as HttpClient;
-        scoped.request = (url, options = {}) =>
-          this.http.request(url, {
-            ...options,
-            ...provider.rate,
-            signal: sharedSignal,
-            beforeRequest,
-            maxRateWaitMs: 1000,
-          });
+        const scoped = providerHttp(this.http, this.store, provider, sharedSignal, 'interactive');
         const page = await provider.search(query, { signal: sharedSignal, http: scoped });
         // The provider answered: its failures are cleared, as after a search.
         this.store.success(provider.id);
@@ -97,6 +86,10 @@ export class Planner {
     // So is a search for one transport: searching torrents doesn't stand for having asked for
     // http, whose only capable provider may be the one the torrent search just asked.
     const memoryKey = `${request.media.kind === 'movie' ? 'movie' : 'tv'}:${request.media.tmdbId}${kind === 'tv' ? `:s${request.season}:e${request.episode}` : ''}${request.language ? `:lang:${request.language}` : ''}${request.transport ? `:transport:${request.transport}` : ''}`;
+    const audioScope =
+      request.audioLanguage && !request.language ? ':audio:' + request.audioLanguage : '';
+    const preferHttp = request.preferHttp && request.acceptHttp && request.transport !== 'torrent';
+    const coverageKey = memoryKey + audioScope + (preferHttp ? ':prefer-http' : '');
     const ttl =
       kind === 'movie'
         ? 12 * 3600_000
@@ -130,11 +123,11 @@ export class Planner {
     };
     const run = async (provider: Provider) => {
       const row = this.store.providers().find(r => r.id === provider.id)!;
-      const memory = this.store.memory(memoryKey, provider.id);
+      const memory = this.store.memory(coverageKey, provider.id);
       if (
         (row.cooldown_until ?? 0) > this.now() ||
         (provider.requiresFlareSolverr && !this.config.value('FLARESOLVERR_URL')) ||
-        (request.skipProviders?.includes(provider.id) &&
+        ((request.supplemental || request.skipProviders?.includes(provider.id)) &&
           memory &&
           memory.searched_at + ttl > this.now())
       ) {
@@ -195,19 +188,13 @@ export class Planner {
                 `${provider.id}:${request.purpose}:${key}`,
                 signal,
                 async sharedSignal => {
-                  const beforeRequest = () => {
-                    sharedSignal.throwIfAborted();
-                    this.store.reserve(provider.id, provider.rate.dailyBudget, request.purpose);
-                  };
-                  const scoped = Object.create(this.http) as HttpClient;
-                  scoped.request = (url, options = {}) =>
-                    this.http.request(url, {
-                      ...options,
-                      ...provider.rate,
-                      signal: sharedSignal,
-                      beforeRequest,
-                      maxRateWaitMs: request.purpose === 'interactive' ? 1000 : 0,
-                    });
+                  const scoped = providerHttp(
+                    this.http,
+                    this.store,
+                    provider,
+                    sharedSignal,
+                    request.purpose
+                  );
                   const result = await provider.search(query, {
                     signal: sharedSignal,
                     http: scoped,
@@ -245,7 +232,7 @@ export class Planner {
         }
         searched.add(provider.id);
         finish('searched');
-        this.store.remember(memoryKey, provider.id, count);
+        this.store.remember(coverageKey, provider.id, count);
         this.store.success(provider.id);
       } catch (error) {
         if (signal.aborted) {
@@ -325,7 +312,16 @@ export class Planner {
           Number(b.caps[kind].some(p => ['imdbid', 'tmdbid', 'tvdbid'].includes(p))) -
             Number(a.caps[kind].some(p => ['imdbid', 'tmdbid', 'tvdbid'].includes(p)))
       );
-    const groups = [...preferred.map(p => [p]), ...tiers];
+    if (preferHttp) {
+      const http = (p: Provider) => !!p.transports?.includes('http');
+      preferred.sort((a, b) => Number(http(b)) - Number(http(a)));
+      tiers.sort((a, b) => Number(b.some(http)) - Number(a.some(http)));
+    }
+    // Direct links are few and often dead, and someone is waiting: everyone is asked at once.
+    const groups =
+      request.transport === 'http' && request.purpose === 'interactive'
+        ? [[...preferred, ...tiers.flat()]]
+        : [...preferred.map(p => [p]), ...tiers];
     if (request.purpose === 'background') {
       for (const tier of groups) {
         tier.sort((a, b) => {
@@ -349,8 +345,8 @@ export class Planner {
       let index = 0;
       const running = new Set<Promise<void>>();
       let next = this.now();
-      // A preferred provider is waited for, not hedged: the next starts once it has answered.
-      const hedging = () => index > preferred.length;
+      // A slow language provider must not block fallback discovery during startup.
+      const hedging = () => !!request.audioLanguage || index > preferred.length;
       try {
         while (!signal.aborted && (index < groups.length || running.size)) {
           if (
@@ -394,7 +390,7 @@ export class Planner {
     const complete = providers.every(
       p =>
         searched.has(p.id) ||
-        (this.store.memory(memoryKey, p.id)?.searched_at ?? 0) + ttl > this.now()
+        (this.store.memory(coverageKey, p.id)?.searched_at ?? 0) + ttl > this.now()
     );
     let retryAfter: string | null = null;
     if (request.purpose === 'background') {

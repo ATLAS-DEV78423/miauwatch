@@ -78,6 +78,14 @@ export const sourceConfigurationDefinition = serviceConfiguration({
       example: '48',
       transform: transforms.number({ min: 1 }),
     }),
+    SOURCE_PREFER_HTTP: variable({
+      label: 'Prefer HTTP sources',
+      description:
+        'Prefer direct streams over torrents for compatible releases in the requested language. Keep torrents available as a fallback. Allowed transports still apply.',
+      defaultValue: 'false',
+      required: false,
+      transform: transforms.boolean(),
+    }),
     SOURCE_ALLOWED_TRANSPORTS: variable({
       label: 'Allowed transports',
       description:

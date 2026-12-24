@@ -6,6 +6,8 @@ import type { HttpClient } from '../http/http-client';
 import { languageCode, languageCodes } from '../util/language';
 import type { DefinitionStore } from './cardigann/definition-store';
 import { CardigannProvider, settingsOf } from './cardigann/engine';
+import { installScript, type ScriptDefinition, ScriptProvider } from './script/script';
+import { options, scriptSettings } from './script/session';
 import { normalizeManifestUrl, StremioProvider, stremioSettings } from './stremio/stremio';
 import { TorznabProvider, torznabSettings } from './torznab/torznab';
 import type { Provider } from './types';
@@ -13,6 +15,7 @@ import type { Provider } from './types';
 export interface ProviderDefinition {
   targetLanguages?: string[];
   cardigann?: string;
+  script?: ScriptDefinition;
   /** Key of the definition source the Cardigann definition came from; legacy rows have none. */
   source?: string;
   baseUrl?: string;
@@ -23,6 +26,15 @@ export const MASK = '••••';
 const budgetSettings: ProviderSetting[] = [
   { name: 'dailyBudget', type: 'text', label: 'Daily request budget (blank for default)' },
   { name: 'perMinute', type: 'text', label: 'Requests per minute (blank for default)' },
+];
+/** For providers whose results can be direct http links. */
+const httpSettings: ProviderSetting[] = [
+  {
+    name: 'connections',
+    type: 'select',
+    label: 'Parallel connections per http download (1 for hosts that revoke parallel reads)',
+    options: { '1': '1', '2': '2', '3': '3' },
+  },
 ];
 export class Registry {
   private built = new Map<string, { key: string; provider: Provider }>();
@@ -59,6 +71,8 @@ export class Registry {
       label: 'Target languages (ISO codes, comma-separated, * for any)',
       default: automatic.join(',') || '*',
     });
+    if (row.kind === 'script') schema.push(...scriptSettings);
+    if (row.kind === 'script' || row.kind === 'stremio') schema.push(...httpSettings);
     if (row.kind === 'torznab') schema.push(...torznabSettings);
     if (row.kind === 'stremio') schema.push(...stremioSettings);
     if (row.kind === 'cardigann') {
@@ -113,9 +127,13 @@ export class Registry {
   }
   private base(row: ProviderRow, settings: Record<string, string | boolean>): Provider | null {
     const definition = this.definition(row);
-    // Ranking overrides do not change provider credentials, capabilities or cached manifests.
+    // Ranking overrides and download limits do not change provider credentials, capabilities or
+    // cached manifests.
     settings = { ...settings };
     delete settings.targetLanguages;
+    delete settings.connections;
+    if (row.kind === 'script' && definition.script)
+      return new ScriptProvider(row.id, row.name, this.store, definition.script, options(settings));
     const key = JSON.stringify([row.version, definition, settings]);
     const hit = this.built.get(row.id);
     if (row.kind === 'cardigann') {
@@ -185,7 +203,9 @@ export class Registry {
           ? []
           : languageCodes(override.split(','))
         : this.automaticLanguages(definition, base);
+    const connections = Number(settings.connections);
     return Object.assign(Object.create(base) as Provider, {
+      ...(connections >= 1 && connections <= 3 ? { connections } : {}),
       targetLanguages: hintOnly ? [] : targetLanguages,
       languageHint: hintOnly ? targetLanguages[0] : undefined,
       id: row.id,
@@ -214,6 +234,8 @@ export class Registry {
     const settings = this.settings(row);
     if (settings === null) return 'Provider settings are unreadable';
     const definition = this.definition(row);
+    if (row.kind === 'script' && definition.script)
+      return installScript(this.store, this.http, row, definition.script, signal);
     if (row.kind === 'cardigann' && definition.cardigann) {
       const result = await this.definitions.ensure(
         this.definitions.sourceKey(definition.cardigann, definition.source),

@@ -3,12 +3,16 @@ import { configureFakerSeed } from '@__test-utils__/utils';
 import { Quality, VideoCodec } from '@miauwatch/source-metadata-extractor';
 
 import {
+  applyLimits,
   estimatedBitrateKbps,
   filterHevcSources,
   filterSources,
   filterStreamableSources,
   filterVideoCodecSources,
+  fitsQuality,
   preferWithinBitrate,
+  preferWithinQuality,
+  withinLimits,
 } from './source-filters';
 
 describe('source-filters', () => {
@@ -257,6 +261,50 @@ describe('source-filters', () => {
         1, 2,
       ]);
       expect(preferWithinBitrate([pack, single], 8_000, HOUR, () => null)).toEqual([pack, single]);
+    });
+  });
+
+  describe('playback limits', () => {
+    const HOUR = 3600;
+    const GB = 2 ** 30;
+    const of = (quality: Quality | null, sizeGb = 2) =>
+      createMockContentSource({ quality, size: sizeGb * GB });
+
+    it('keeps a source within the class, or of unknown class', () => {
+      expect(fitsQuality(of(Quality.FHD), 'FHD')).toBe(true);
+      expect(fitsQuality(of(Quality.HD), 'FHD')).toBe(true);
+      expect(fitsQuality(of(null), 'FHD')).toBe(true);
+      expect(fitsQuality(of(Quality['2K']), 'FHD')).toBe(false);
+      expect(fitsQuality(of(Quality['4K']), '2K')).toBe(false);
+    });
+
+    it('ranks sources above the class last, lowest first', () => {
+      const uhd = of(Quality['4K']);
+      const qhd = of(Quality['2K']);
+      const fhd = of(Quality.FHD);
+      expect(preferWithinQuality([uhd, qhd, fhd], 'FHD')).toEqual([fhd, qhd, uhd]);
+    });
+
+    it('holds a source to both limits, the bitrate only when the runtime is known', () => {
+      // 2 GB over an hour is about 4.8 Mbit/s
+      const fhd = of(Quality.FHD);
+      expect(withinLimits(fhd, { maxVideoQuality: 'FHD', maxBitrateKbps: 5_000 }, HOUR)).toBe(true);
+      expect(withinLimits(fhd, { maxBitrateKbps: 4_000 }, HOUR)).toBe(false);
+      expect(withinLimits(fhd, { maxBitrateKbps: 4_000 }, undefined)).toBe(true);
+      expect(withinLimits(fhd, { maxVideoQuality: 'HD' }, HOUR)).toBe(false);
+    });
+
+    it("replaces the device's limits with the viewer's, keeping the ones they did not set", () => {
+      const device = { allowHevc: true, maxBitrateKbps: 8_000 };
+      expect(applyLimits(device, { maxBitrateKbps: 11_000 })).toEqual({
+        allowHevc: true,
+        maxBitrateKbps: 11_000,
+      });
+      expect(applyLimits(device, { maxVideoQuality: 'FHD' })).toEqual({
+        allowHevc: true,
+        maxBitrateKbps: 8_000,
+        maxVideoQuality: 'FHD',
+      });
     });
   });
 });

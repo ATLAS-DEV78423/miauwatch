@@ -2,7 +2,12 @@ import type { ProviderSetting } from '@miauwatch/service-contracts';
 import { z } from 'zod';
 
 import type { HttpClient } from '../../http/http-client';
-import { httpFilename, httpLink, isUsableSubtitle } from '../../normalize/http-link';
+import {
+  formerHttpFilename,
+  httpFilename,
+  httpLink,
+  isUsableSubtitle,
+} from '../../normalize/http-link';
 import { magnetFromParams, normalizeHash } from '../../normalize/magnet';
 import { parseSize } from '../cardigann/filters';
 import type {
@@ -199,9 +204,140 @@ export function parseManifest(body: unknown): StremioManifest {
 const FACTS = /👤|💾|⚙️|🔗|🌐|📹|🔊|🔍|🔎|⬇️|⬆️|🧲/u;
 const LEADING_SYMBOLS = /^[^\p{L}\p{N}[(]+/u;
 
-/** The release a stream comes from: its first line of plain text, else its file name. */
-function releaseName(text: string, filename?: string, name?: string): string {
+/**
+ * The release-name word for the language each country's flag stands for: addons mark a stream's
+ * audio with flags (`🗣️ 🇮🇹`, `🇬🇧 / 🇮🇹`), which the language estimate reads only as words.
+ */
+const FLAG_LANGUAGES: Record<string, string> = {
+  GB: 'ENG',
+  US: 'ENG',
+  IT: 'ITA',
+  FR: 'FRENCH',
+  DE: 'GERMAN',
+  AT: 'GERMAN',
+  ES: 'SPANISH',
+  MX: 'LATINO',
+  AR: 'LATINO',
+  PT: 'PORTUGUESE',
+  BR: 'PORTUGUESE',
+  JP: 'JAPANESE',
+  KR: 'KOREAN',
+  CN: 'CHINESE',
+  TW: 'CHINESE',
+  RU: 'RUSSIAN',
+  UA: 'UKRAINIAN',
+  PL: 'POLISH',
+  NL: 'DUTCH',
+  SE: 'SWEDISH',
+  DK: 'DANISH',
+  NO: 'NORWEGIAN',
+  FI: 'FINNISH',
+  CZ: 'CZECH',
+  SK: 'SLOVAK',
+  HU: 'HUNGARIAN',
+  RO: 'ROMANIAN',
+  TR: 'TURKISH',
+  GR: 'GREEK',
+  IL: 'HEBREW',
+  SA: 'ARABIC',
+  TH: 'THAI',
+  VN: 'VIETNAMESE',
+  IN: 'HINDI',
+  LT: 'LITHUANIAN',
+};
+const FLAG = /([\u{1F1E6}-\u{1F1FF}])([\u{1F1E6}-\u{1F1FF}])/gu;
+// A subtitle label ("Subs:", "Subtitles", "Sub ITA", "Sottotitoli"), not a title that merely
+// contains the letters ("The Substance").
+const SUBTITLES_LINE = /\b(?:subs?|subtitles?|subbed|sottotitoli|vostfr)\b/i;
+
+/** The languages a stream's flags name, as release-name words; a subtitle line's flags aren't. */
+export function flaggedLanguages(text: string): string[] {
+  const words: string[] = [];
   for (const line of text.split('\n')) {
+    if (SUBTITLES_LINE.test(line)) continue;
+    for (const [, first, second] of line.matchAll(FLAG)) {
+      const country = [first!, second!]
+        .map(letter => String.fromCharCode(letter.codePointAt(0)! - 0x1f1e6 + 65))
+        .join('');
+      const word = FLAG_LANGUAGES[country];
+      if (word && !words.includes(word)) words.push(word);
+    }
+  }
+  return words;
+}
+
+/** The release name with the languages its stream's flags name and it doesn't. */
+function withLanguages(title: string, words: string[]): string {
+  const missing = words.filter(word => !new RegExp(`\\b${word}\\b`, 'i').test(title));
+  return missing.length ? `${title} ${missing.join(' ')}` : title;
+}
+
+/** Words for a language as addons write them on a stream, by the release-name word for it. */
+const LANGUAGE_WORDS: ReadonlyArray<[word: string, written: RegExp]> = [
+  ['ENG', /\beng(?:lish)?\b/i],
+  ['HINDI', /\bhin(?:di)?\b/i],
+  ['ITA', /\bita(?:lian)?\b/i],
+  ['FRENCH', /\b(?:fre|fra|french)\b/i],
+  ['GERMAN', /\b(?:ger|deu|german)\b/i],
+  ['SPANISH', /\b(?:spa|spanish)\b/i],
+  ['PORTUGUESE', /\b(?:por|portuguese)\b/i],
+  ['JAPANESE', /\b(?:jpn|japanese)\b/i],
+  ['KOREAN', /\b(?:kor|korean)\b/i],
+  ['CHINESE', /\b(?:chi|chinese|mandarin)\b/i],
+  ['RUSSIAN', /\b(?:rus|russian)\b/i],
+  ['TAMIL', /\b(?:tam|tamil)\b/i],
+  ['TELUGU', /\b(?:tel|telugu)\b/i],
+];
+
+const LABEL_FACTS = /👤|💾|⚙️|🔗|🌐/u;
+
+/**
+ * A line without the bracketed facts before its release name: "[PixelDrain] [💾 2.7GB]
+ * The.Departed…". Brackets after the last fact are the name's own. Each group is matched whole
+ * before it is looked into: one pattern for all of it takes quadratic time on an unclosed one.
+ */
+function withoutLabels(line: string): string {
+  const group = /\s*\[([^\]]*)\]/uy;
+  let end = 0;
+  for (let match = group.exec(line); match; match = group.exec(line))
+    if (LABEL_FACTS.test(match[1]!)) end = group.lastIndex;
+  return end ? line.slice(end).trimStart() : line;
+}
+
+/**
+ * The languages a direct link's other lines name: those below a labelled release name (which
+ * the addon cuts short, often in the middle of its languages) and those after a 🔊.
+ */
+function writtenLanguages(text: string): string[] {
+  const lines = text.split('\n');
+  const labelled = lines.findIndex(line => withoutLabels(line) !== line);
+  const said = lines
+    .map((line, index) =>
+      SUBTITLES_LINE.test(line)
+        ? ''
+        : labelled >= 0 && index > labelled
+          ? line
+          : (line.split('🔊')[1] ?? '')
+    )
+    .join('\n');
+  return LANGUAGE_WORDS.filter(([, written]) => written.test(said)).map(([word]) => word);
+}
+
+/** The release name with the languages written beside it that it doesn't name in any spelling. */
+function withWritten(title: string, text: string): string {
+  const missing = writtenLanguages(text).filter(
+    word => !LANGUAGE_WORDS.find(([known]) => known === word)![1].test(title)
+  );
+  return missing.length ? `${title} ${missing.join(' ')}` : title;
+}
+
+/**
+ * The release a stream comes from: its first line of plain text, else its file name. `labelled` also
+ * takes what follows the facts bracketed before a name.
+ */
+function releaseName(text: string, labelled: boolean, filename?: string, name?: string): string {
+  for (const whole of text.split('\n')) {
+    const line = labelled ? withoutLabels(whole) : whole;
     const clean = line.replace(LEADING_SYMBOLS, '').trim();
     if (clean && !FACTS.test(line)) return clean;
   }
@@ -232,15 +368,30 @@ export function streamToResult(
   const hash = normalizeHash(stream.infoHash ?? '');
   const text = stream.description ?? stream.title ?? '';
   const filename = stream.behaviorHints?.filename;
-  const title = releaseName(text, filename, stream.name);
-  if (!title) return null;
+  // Only direct links are read past their labels: torrents keep the names they always had
+  const named = releaseName(text, !hash, filename, stream.name);
+  if (!named) return null;
+  const title = withLanguages(named, flaggedLanguages(`${stream.name ?? ''}\n${text}`));
   const seeders = /👤\s*(\d+)/u.exec(text)?.[1];
   const size = /💾\s*([\d.,]+\s*[KMGTP]i?B)/iu.exec(text)?.[1];
-  if (!hash) return stream.url ? urlStreamToResult(stream, title, imdbid, kind, asked) : null;
+  if (!hash)
+    return stream.url
+      ? urlStreamToResult(
+          stream,
+          withWritten(title, text),
+          named,
+          releaseName(text, false, filename, stream.name),
+          imdbid,
+          kind,
+          asked
+        )
+      : null;
   const trackers = (stream.sources ?? [])
     .filter(source => source.startsWith('tracker:'))
     .map(source => source.slice('tracker:'.length));
-  const files = filename && filename !== title ? [filename] : undefined;
+  // Against the name before the flags' languages were added: a stream named by its own file is no
+  // pack because its title gained "ITA".
+  const files = filename && filename !== named ? [filename] : undefined;
   const params = new URLSearchParams();
   for (const tracker of trackers) params.append('tr', tracker);
   return {
@@ -329,12 +480,23 @@ function mergeSubtitles(standard: unknown, extension: unknown): unknown[] {
 }
 
 /**
+ * File hosts' pages with a download button, which some addons list among their links for a
+ * browser to open: never a video.
+ */
+const DOWNLOAD_PAGE =
+  /^https?:\/\/(?:[\w-]+\.)*hub(?:cloud|drive)\.[a-z]+\/(?:drive|video|file)\//i;
+
+/**
  * A stream served over http (a debrid link, a file host): its file is the one the addon names, of
  * the size it states, fetched with the headers it asks the player to send.
  */
 function urlStreamToResult(
   stream: z.infer<typeof streamSchema>,
   title: string,
+  /** The release name without the flags' languages: the file is named, and so keyed, by it. */
+  named: string,
+  /** What `named` was while a line with bracketed facts was passed over. */
+  formerly: string,
   imdbid: string,
   kind: 'movie' | 'tv',
   asked?: StreamEpisode
@@ -355,12 +517,14 @@ function urlStreamToResult(
     ...ext,
     subtitles: mergeSubtitles(stream.subtitles, ext.subtitles),
   });
-  if (!link) return null;
+  if (!link || DOWNLOAD_PAGE.test(link.url)) return null;
   // A playlist's own name (`index.m3u8`) says nothing: an HLS file is named for its release.
   // The URL's last segment only when it names a file: `/resolve/<token>` or `/stream` don't.
   const segment = link.format === 'hls' ? '' : lastSegment(link.url);
-  const name = hints.filename?.trim() || (/\.[a-z0-9]{2,4}$/i.test(segment) ? segment : title);
-  const files = [httpFilename(name, link)];
+  const nameOr = (release: string) =>
+    hints.filename?.trim() || (/\.[a-z0-9]{2,4}$/i.test(segment) ? segment : release);
+  const files = [httpFilename(nameOr(named), link)];
+  const formerFile = formerHttpFilename(nameOr(formerly), link);
   return {
     title,
     link,
@@ -368,6 +532,7 @@ function urlStreamToResult(
     imdbid,
     category: kind === 'movie' ? 'Movies' : 'TV',
     files,
+    ...(formerFile !== files[0] ? { formerFile } : {}),
     // One file, the episode asked for, unless its name says otherwise.
     ...(kind === 'tv' && asked ? numbering(title, undefined, asked, hints.filename) : {}),
   };

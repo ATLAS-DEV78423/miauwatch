@@ -13,6 +13,7 @@ import type {
   PreloadIntentRequest,
   ReachableIntent,
 } from '@mytypes/playable.types';
+import { preloadPreferencesSchema } from '@mytypes/playable.types';
 import type { PreloadPreparationSnapshot } from '@mytypes/preload.types';
 import type { ProgressRequest } from '@mytypes/progress.types';
 import type { AuthService } from '@services/auth/auth.service';
@@ -31,7 +32,9 @@ import type {
   PlaybackSourceAttempt,
   PlaybackStreamStage,
 } from '@services/playback/playback-session.service';
+import { applyLimits } from '@services/playback/source-filters';
 import type { PreloadIntentService } from '@services/preload/preload-intent.service';
+import type { ProfileService } from '@services/profile/profile.service';
 import type { ProgressService } from '@services/progress/progress.service';
 import type {
   SourceAvailabilityChange,
@@ -78,6 +81,7 @@ type Coordinate = [number, number];
 
 type FocusMessage = {
   type: 'focus';
+  preferences?: unknown;
   subtitleLanguage?: string;
   clientSequence: number;
   navigationRevision: number;
@@ -132,6 +136,7 @@ interface ClientState {
   sessionId: string;
   clientId: string;
   focused: MediaIntentRef | null;
+  preferences?: PreloadIntentRequest['preferences'];
   subtitleLanguage?: string;
   view: PreloadIntentRequest['view'];
   map: MapMessage | null;
@@ -169,6 +174,8 @@ export interface RealtimeGatewayOptions {
   search: RealtimeSearchChannel;
   availability: Pick<SourceAvailabilityService, 'onChange'>;
   pieces?: Pick<PlaybackPiecesService, 'latestFor' | 'onRanges'> | null;
+  /** Each viewer's playback limits, held to by what focus prepares. */
+  limits?: Pick<ProfileService, 'knownPlaybackLimits' | 'playbackLimits'> | null;
   /** The media engine's status: its `vpn` says whether it can reach peers right now. */
   network?: Pick<ConfigurableService, 'getStatus'> & {
     subscribeStatus(listener: (status: ServiceInstanceStatus) => void): () => void;
@@ -201,6 +208,7 @@ export class RealtimeGateway {
   private readonly catalog: CatalogClientService;
   private readonly search: RealtimeSearchChannel;
   private readonly pieces: Pick<PlaybackPiecesService, 'latestFor' | 'onRanges'> | null;
+  private readonly limits: RealtimeGatewayOptions['limits'];
 
   constructor({
     authService,
@@ -214,7 +222,9 @@ export class RealtimeGateway {
     availability,
     pieces = null,
     network,
+    limits = null,
   }: RealtimeGatewayOptions) {
+    this.limits = limits;
     this.authService = authService;
     this.config = config;
     this.preload = preload;
@@ -414,6 +424,8 @@ export class RealtimeGateway {
         if (!this.isFocus(message)) return this.invalid(state, 'Invalid focus');
         if (message.clientSequence <= state.sequence) return;
         state.focused = message.media;
+        // Preferences this server can't read (a client newer than it) drop, not the focus
+        state.preferences = preloadPreferencesSchema.safeParse(message.preferences).data;
         state.subtitleLanguage = message.subtitleLanguage;
         state.view = message.view;
         state.sequence = Math.max(state.sequence, message.clientSequence);
@@ -534,6 +546,8 @@ export class RealtimeGateway {
     try {
       // The token must belong to this session, and the session must still exist
       const session = await this.authService.authenticateAccessToken(token, message.session);
+      // Read now, so each focus applies them without waiting
+      if (this.limits) await this.limits.playbackLimits(session.userId).catch(() => undefined);
       state.userId = session.userId;
       state.isAdmin = session.role === UserRole.ADMIN;
       state.sessionId = message.session;
@@ -548,11 +562,25 @@ export class RealtimeGateway {
     }
   }
 
+  /**
+   * The device's preferences held to the viewer's saved limits. A device that sent none is taken
+   * as one without H.265 when there are limits to apply, and left to the service's defaults else.
+   */
+  private intentPreferences(state: ClientState) {
+    const limits = this.limits?.knownPlaybackLimits(state.userId) ?? {};
+    if (state.preferences) return applyLimits(state.preferences, limits);
+    return limits.maxVideoQuality || limits.maxBitrateKbps
+      ? applyLimits<NonNullable<ClientState['preferences']>>({ allowHevc: false }, limits)
+      : undefined;
+  }
+
   private updateIntent(state: ClientState, sequence: number) {
+    const preferences = this.intentPreferences(state);
     return this.preload.update(state.userId, state.sessionId, state.clientId, {
       sequence,
       view: state.view,
       focused: state.focused,
+      ...(preferences ? { preferences } : {}),
       ...(state.subtitleLanguage ? { subtitleLanguage: state.subtitleLanguage } : {}),
       reachable: this.reachable(state.map),
     });

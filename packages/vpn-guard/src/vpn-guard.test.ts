@@ -7,6 +7,7 @@ import {
   detectGluetun,
   type GluetunState,
   publicAddress,
+  tunnelCarriesTraffic,
   vpnConfigVariables,
   VpnGuard,
   type VpnGuardSettings,
@@ -16,7 +17,8 @@ import {
 const setup = (
   answer: () => unknown,
   initial: Partial<VpnGuardSettings> = {},
-  gluetun: () => Promise<GluetunState> = async () => 'absent'
+  gluetun: () => Promise<GluetunState> = async () => 'absent',
+  reachable: () => Promise<boolean> = async () => true
 ) => {
   let now = 0;
   let calls = 0;
@@ -30,6 +32,7 @@ const setup = (
     },
     now: () => now,
     gluetun,
+    reachable,
   });
   return {
     guard,
@@ -183,6 +186,84 @@ test('behind an unhealthy gluetun is unprotected without asking NordVPN', async 
   );
   assert.equal(await guard.isProtected(), false);
   assert.equal(calls(), 0);
+});
+
+test('a tunnel that stops carrying traffic is unprotected while gluetun still calls it healthy', async () => {
+  let carries = true;
+  const { guard, advance } = setup(
+    () => ({ protected: false }),
+    {},
+    async () => 'healthy',
+    async () => carries
+  );
+  assert.equal(await guard.isProtected(), true);
+  carries = false;
+  // The last answer holds for ten seconds, and one failed check may be a hiccup.
+  advance(10_000);
+  assert.equal(await guard.isProtected(), true);
+  advance(5_000);
+  assert.equal(await guard.isProtected(), false);
+  carries = true;
+  advance(5_000);
+  assert.equal(await guard.isProtected(), true);
+});
+
+test('a failed check of draft settings does not count against the live tunnel', async () => {
+  let carries = true;
+  const { guard, advance } = setup(
+    () => ({ protected: false }),
+    {},
+    async () => 'healthy',
+    async () => carries
+  );
+  assert.equal(await guard.isProtected(), true);
+  carries = false;
+  advance(10_000);
+  const draft = { disabled: false, knownVpnIps: '1.2.3.4' };
+  // Together they fail twice, but the live check only once.
+  assert.deepEqual(await Promise.all([guard.isProtected(undefined, draft), guard.isProtected()]), [
+    true,
+    true,
+  ]);
+  assert.equal(guard.state, 'protected');
+  carries = true;
+  advance(5_000);
+  assert.equal(await guard.isProtected(), true);
+});
+
+test('a cancelled check of draft settings rejects while the tunnel is being tried', async () => {
+  const { guard } = setup(
+    () => ({ protected: false }),
+    {},
+    async () => 'healthy',
+    () => new Promise(() => undefined)
+  );
+  const controller = new AbortController();
+  const check = guard.isProtected(controller.signal, { disabled: false, knownVpnIps: '' });
+  setTimeout(() => controller.abort(new Error('cancelled')), 5);
+  await assert.rejects(check, /cancelled/);
+});
+
+test('hosts that never answered do not turn a healthy gluetun down', async () => {
+  const { guard, advance } = setup(
+    () => ({ protected: false }),
+    {},
+    async () => 'healthy',
+    async () => false
+  );
+  for (let check = 0; check < 4; check++) {
+    assert.equal(await guard.isProtected(), true);
+    advance(10_000);
+  }
+});
+
+test('tunnelCarriesTraffic is true when any host accepts a connection', async () => {
+  const server = createServer();
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  assert.equal(await tunnelCarriesTraffic({ targets: ['127.0.0.2', '127.0.0.1'], port }), true);
+  await new Promise(resolve => server.close(resolve));
+  assert.equal(await tunnelCarriesTraffic({ targets: ['127.0.0.1'], port }), false);
 });
 
 test('isProtected notices a short gluetun outage within five seconds', async () => {

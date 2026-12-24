@@ -13,6 +13,8 @@ mockEngineModules();
 
 class FakeClient extends EventEmitter {
   static instances: FakeClient[] = [];
+  /** What every tracker answers. */
+  static counts = { complete: 4, incomplete: 2 };
   constructor(readonly opts: { announce: string[] }) {
     super();
     FakeClient.instances.push(this);
@@ -25,8 +27,7 @@ class FakeClient extends EventEmitter {
           this.emit('scrape', {
             announce,
             infoHash: typeof hash === 'string' ? hash : hash.toString('hex'),
-            complete: 4,
-            incomplete: 2,
+            ...FakeClient.counts,
             downloaded: 0,
           });
     });
@@ -36,6 +37,7 @@ class FakeClient extends EventEmitter {
 mock.module('bittorrent-tracker', () => ({ Client: FakeClient }));
 
 const { createMediaLoadService } = await import('../src/service');
+type PeerDht = import('../src/scrape/dht-peers').PeerDht;
 const { MediaLoadConfigService } = await import('../src/config/config.service');
 const { StorageImporter } = await import('../src/storage/storage-import');
 
@@ -52,6 +54,7 @@ beforeEach(() => {
 afterEach(async () => {
   for (const stop of stops.splice(0)) await stop();
   FakeClient.instances.length = 0;
+  FakeClient.counts = { complete: 4, incomplete: 2 };
 });
 
 /** What the backend pushes: every schema key, defaults filled in (its snapshot does the same). */
@@ -70,6 +73,7 @@ const setup = async ({
   legacyDownloadPath,
   vpnProtected = false,
   vpnRecordMs,
+  dht,
 }: {
   attach?: boolean;
   dataDir?: string;
@@ -78,14 +82,18 @@ const setup = async ({
   /** What the (fake) NordVPN check answers; tests never ask the real one. */
   vpnProtected?: boolean;
   vpnRecordMs?: number;
+  dht?: () => PeerDht | null;
 } = {}) => {
   const { service, runtime, stop } = createMediaLoadService({
     dataDir,
     defaultDownloadPath,
     legacyDownloadPath,
-    scrape: { windowMs: 1 },
+    // A source's own tracker hosts resolve to a public address; tests never ask real DNS.
+    scrape: { windowMs: 1, resolve: async () => [{ address: '93.184.216.34', family: 4 }] },
     vpnFetchJson: async () => ({ protected: vpnProtected }),
     vpnRecordMs,
+    dht,
+    dhtPeers: { timeoutMs: 50 },
   });
   stops.push(stop);
   const transport = localTransport(service);
@@ -215,6 +223,60 @@ describe('media-load service', () => {
       incomplete: 2,
     });
     expect(FakeClient.instances.map(instance => instance.opts.announce)).toEqual([[tracker]]);
+  });
+
+  it("also scrapes the source's own trackers", async () => {
+    const { client, apply } = await setup();
+    const tracker = 'udp://tracker.example:1337/announce';
+    const own = 'udp://own.example:6969/announce';
+    await apply({ SCRAPE_TRACKERS: tracker });
+    await client.swarmStats({ hash: 'c'.repeat(40), trackers: [own, tracker] });
+    expect(FakeClient.instances.map(instance => instance.opts.announce)).toEqual([
+      [tracker],
+      ['udp://93.184.216.34:6969/announce'],
+    ]);
+  });
+
+  it('counts DHT peers when no tracker reports anyone', async () => {
+    const hash = 'd'.repeat(40);
+    const dht = Object.assign(new EventEmitter(), {
+      lookup: jest.fn((infoHash: string, done: () => void) => {
+        queueMicrotask(() => {
+          const asked = Buffer.from(infoHash, 'hex');
+          dht.emit('peer', { host: '10.0.0.1', port: 6881 }, asked);
+          dht.emit('peer', { host: '10.0.0.1', port: 6881 }, asked); // twice: one peer
+          dht.emit('peer', { host: '10.0.0.2', port: 51413 }, asked);
+          dht.emit('peer', { host: '10.0.0.3', port: 6881 }, Buffer.from('e'.repeat(40), 'hex'));
+          done();
+        });
+      }),
+    });
+    const { client, apply } = await setup({ dht: () => dht });
+    await apply({});
+    FakeClient.counts = { complete: 0, incomplete: 0 };
+
+    await expect(client.swarmStats({ hash })).resolves.toEqual({
+      complete: 0,
+      incomplete: 0,
+      dhtPeers: 2,
+    });
+    // Trackers that know the swarm: no DHT lookup
+    FakeClient.counts = { complete: 3, incomplete: 1 };
+    await expect(client.swarmStats({ hash: 'f'.repeat(40) })).resolves.toEqual({
+      complete: 3,
+      incomplete: 1,
+    });
+    expect(dht.lookup).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports 0/0 when no tracker knows the swarm and there is no DHT', async () => {
+    const { client, apply } = await setup({ dht: () => null });
+    await apply({});
+    FakeClient.counts = { complete: 0, incomplete: 0 };
+    await expect(client.swarmStats({ hash: 'd'.repeat(40) })).resolves.toEqual({
+      complete: 0,
+      incomplete: 0,
+    });
   });
 
   it('refuses peer work and reports unprotected without a VPN', async () => {

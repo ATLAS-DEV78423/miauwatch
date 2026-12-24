@@ -25,8 +25,10 @@ import { PeerCounts } from './SourceStats';
 import ChevronRightIcon from '~icons/mdi/chevron-right';
 import HeadphonesIcon from '~icons/mdi/headphones';
 import InstantIcon from '~icons/mdi/lightning-bolt';
+import DirectIcon from '~icons/mdi/link-variant';
 import SearchIcon from '~icons/mdi/magnify';
 import PlayIcon from '~icons/mdi/play';
+import SyncedIcon from '~icons/mdi/sync';
 
 export type AudioTrack = NonNullable<
   NonNullable<CreatePlaybackSessionResponse['delivery']>['audioTracks']
@@ -44,6 +46,7 @@ const NAV = {
   allLanguages: 'audio-all-languages',
   tracks: 'audio-tracks',
   search: 'audio-search',
+  outOfSync: 'audio-out-of-sync',
   source: (id: number) => `audio-source-${id}`,
 } as const;
 
@@ -160,6 +163,11 @@ export interface AudioMenuProps {
   onSearch: (language: string) => Promise<boolean> | void;
   /** Plays another source, with its audio in `language`. */
   onPlaySource: (sourceId: number, language: string) => void;
+  /**
+   * The playing synced track (laid in from another release) is out of sync: reported, and its
+   * own release plays instead.
+   */
+  onReportOutOfSync?: (track: AudioTrack) => void;
 }
 
 /**
@@ -189,6 +197,7 @@ export function AudioMenu({
   searchFailed = false,
   onSearch,
   onPlaySource,
+  onReportOutOfSync,
 }: AudioMenuProps) {
   const t = useT();
   const navigation = useOptionalNavigation();
@@ -421,7 +430,11 @@ export function AudioMenu({
       originalLanguage
     ),
     description: track.title ?? undefined,
-    metadata: track.switchesInPlace ? (
+    metadata: track.synced ? (
+      <Badge icon={<SyncedIcon />} accessibleLabel={t('audio.synced')}>
+        {t('audio.syncedBadge')}
+      </Badge>
+    ) : track.switchesInPlace ? (
       <Badge icon={<InstantIcon />} accessibleLabel={t('audio.inPlace')}>
         {t('audio.inPlaceBadge')}
       </Badge>
@@ -449,6 +462,11 @@ export function AudioMenu({
         metadata={
           switching?.to === source.id ? (
             t('audio.switching')
+          ) : source.transport === 'http' ? (
+            // A direct link has no swarm: its stored 0/0 would read as a dead torrent
+            <Badge icon={<DirectIcon />} accessibleLabel={t('audio.direct')}>
+              {t('audio.directBadge')}
+            </Badge>
           ) : (
             <PeerCounts seeders={source.broadcasters} leechers={source.watchers} />
           )
@@ -477,6 +495,23 @@ export function AudioMenu({
               }
               onChange={value => onSelectTrack?.(Number(value))}
             />
+            {selectedTrack?.synced &&
+              selectedTrack.syncedFrom &&
+              inFile.includes(selectedTrack) &&
+              onReportOutOfSync && (
+                <div className={styles.online}>
+                  <Text tone="secondary">{t('audio.outOfSyncNote')}</Text>
+                  <Button
+                    navId={NAV.outOfSync}
+                    onClick={() => {
+                      onReportOutOfSync(selectedTrack);
+                      setOpen(false);
+                    }}
+                  >
+                    {t('audio.reportOutOfSync')}
+                  </Button>
+                </div>
+              )}
           </div>
         )}
         <section className={styles.part} aria-label={t('audio.otherSources')}>

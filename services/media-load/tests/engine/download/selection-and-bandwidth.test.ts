@@ -1,13 +1,15 @@
+import { raceClaimKey } from '@miauwatch/service-contracts';
 import type { Torrent } from 'webtorrent';
 // @ts-expect-error The fork's piece selections, untyped: used to check what a pass leaves selected
 import { Selections } from 'webtorrent/lib/selections.js';
 
 import { ClaimSelection } from '../../../src/engine/download/claim-selection';
+import { HttpTorrent } from '../../../src/engine/download/http-torrent';
 import { PlaybackBandwidth } from '../../../src/engine/download/playback-bandwidth';
 import { PlaybackState } from '../../../src/engine/download/playback-state';
 import type { TorrentAttacher } from '../../../src/engine/download/torrent-attacher';
 import type { StorageService } from '../../../src/storage/storage.service';
-import { type AnyMock, testConfig } from '../../helpers/engine';
+import { advanceTimersByTimeAsync, type AnyMock, testConfig } from '../../helpers/engine';
 
 const deferred = () => {
   let resolve!: () => void;
@@ -16,7 +18,7 @@ const deferred = () => {
 };
 
 const flush = async () => {
-  for (let i = 0; i < 20; i++) await Promise.resolve();
+  for (let i = 0; i < 60; i++) await Promise.resolve();
 };
 
 const fakeTorrent = () =>
@@ -30,6 +32,7 @@ const fakeTorrent = () =>
     deselect: jest.fn(),
     _select: jest.fn(),
     _deselect: jest.fn(),
+    critical: jest.fn(),
     bitfield: { get: () => false },
     setPriority: jest.fn(),
     throttleDownloadSpeed: jest.fn(),
@@ -142,7 +145,7 @@ describe('ClaimSelection', () => {
   it('holds a paused source empty until it is resumed', async () => {
     const { selection, storageService, torrent } = setup();
     storageService.getLiveClaims.mockResolvedValue([
-      { path: 'a.mkv', kind: 'watched', rangeStart: 0, rangeEnd: null },
+      { path: 'a.mkv', kind: 'watched', ownerKey: 'm:1', rangeStart: 0, rangeEnd: null },
     ]);
 
     await expect(selection.pauseDownload(1)).resolves.toBe(true);
@@ -156,7 +159,7 @@ describe('ClaimSelection', () => {
   it('fetches a whole-file claim’s tail ahead of its body', async () => {
     const { selection, storageService, torrent } = setup();
     storageService.getLiveClaims.mockResolvedValue([
-      { path: 'a.mkv', kind: 'prefetch', rangeStart: 0, rangeEnd: null },
+      { path: 'a.mkv', kind: 'prefetch', ownerKey: 'm:1', rangeStart: 0, rangeEnd: null },
     ]);
 
     await selection.reconcileSelection(1);
@@ -165,10 +168,30 @@ describe('ClaimSelection', () => {
     expect(torrent._select).toHaveBeenCalledWith(0, 3, 2, expect.any(Function), true);
   });
 
+  it('fetches only the opening while racing, and the tail once it has won', async () => {
+    const { selection, storageService, torrent } = setup();
+    const racing = {
+      path: 'a.mkv',
+      kind: 'warmup',
+      ownerKey: raceClaimKey(4, 'a'),
+      rangeStart: 0,
+      rangeEnd: 4,
+    };
+    storageService.getLiveClaims.mockResolvedValue([racing]);
+    await selection.reconcileSelection(1);
+    expect(torrent.select).toHaveBeenCalledWith(0, 0, 1);
+    expect(torrent.critical).toHaveBeenCalledWith(0, 0);
+    expect(torrent._select).not.toHaveBeenCalled();
+
+    storageService.getLiveClaims.mockResolvedValue([racing, { ...racing, ownerKey: 'm:1' }]);
+    await selection.reconcileSelection(1);
+    expect(torrent._select).toHaveBeenCalledWith(0, 3, 2, expect.any(Function), true);
+  });
+
   it('keeps the file at its claim’s priority beside its tail, until the claim goes', async () => {
     const { torrent, state } = selectingTorrent();
     const claims = jest.fn(async () => [
-      { path: 'a.mkv', kind: 'prefetch', rangeStart: 0, rangeEnd: null },
+      { path: 'a.mkv', kind: 'prefetch', ownerKey: 'm:1', rangeStart: 0, rangeEnd: null },
     ]);
     const selection = new ClaimSelection(
       {
@@ -195,7 +218,7 @@ describe('ClaimSelection', () => {
   it('leaves a reader’s selection alone once the tail it matches is downloaded', async () => {
     const { torrent, state, downloaded, select } = selectingTorrent();
     const claims = jest.fn(async () => [
-      { path: 'a.mkv', kind: 'prefetch', rangeStart: 0, rangeEnd: null },
+      { path: 'a.mkv', kind: 'prefetch', ownerKey: 'm:1', rangeStart: 0, rangeEnd: null },
     ]);
     const selection = new ClaimSelection(
       {
@@ -222,7 +245,7 @@ describe('ClaimSelection', () => {
     const { selection, storageService, torrent } = setup();
     (torrent.files[0] as { path: string }).path = 'a.avi';
     storageService.getLiveClaims.mockResolvedValue([
-      { path: 'a.avi', kind: 'prefetch', rangeStart: 0, rangeEnd: null },
+      { path: 'a.avi', kind: 'prefetch', ownerKey: 'm:1', rangeStart: 0, rangeEnd: null },
     ]);
 
     await selection.reconcileSelection(1);
@@ -245,6 +268,7 @@ describe('PlaybackBandwidth', () => {
     const selection = {
       pauseDownload: jest.fn(),
       resumeDownload: jest.fn(async (_sourceId: number) => true),
+      isPaused: jest.fn((_sourceId: number) => false),
     };
     const bandwidth = new PlaybackBandwidth(
       storageService as unknown as StorageService,
@@ -299,6 +323,52 @@ describe('PlaybackBandwidth', () => {
     expect(torrent.setPriority).toHaveBeenCalledTimes(1);
   });
 
+  it('limits a racing source to its share, and lifts the limit once the race is over', async () => {
+    const { bandwidth, torrent, storageService } = setup();
+    storageService.getLiveClaims.mockResolvedValue([
+      { kind: 'warmup', ownerKey: raceClaimKey(4, 'a') },
+    ]);
+    bandwidth.refreshTorrentPriorities();
+    await flush();
+    const limit = Number(testConfig().getOrThrow('CONTENT_DOWNLOAD_LIMIT'));
+    expect(torrent.throttleDownloadSpeed).toHaveBeenLastCalledWith(Math.round(limit / 4));
+
+    storageService.getLiveClaims.mockResolvedValue([{ kind: 'warmup', ownerKey: 'm:1' }]);
+    bandwidth.refreshTorrentPriorities();
+    await flush();
+    expect(torrent.throttleDownloadSpeed).toHaveBeenLastCalledWith(-1);
+  });
+
+  it('slows the other downloads while sources race, until the race is over', async () => {
+    const [racer, other] = [fakeTorrent(), fakeTorrent()];
+    let racing = true;
+    const bandwidth = new PlaybackBandwidth(
+      {
+        getLiveClaims: async (id: number) =>
+          id === 1
+            ? [{ kind: 'warmup', ownerKey: racing ? raceClaimKey(5, 'a') : 'm:1' }]
+            : [{ kind: 'watched', ownerKey: 'user:x' }],
+      } as unknown as StorageService,
+      testConfig(),
+      // The download comes before the racer: the order must not matter
+      { all: () => [other, racer] } as unknown as TorrentAttacher,
+      new PlaybackState(),
+      {} as unknown as ClaimSelection,
+      torrent => new Set([(torrent as unknown) === racer ? 1 : 2])
+    );
+    const limit = Number(testConfig().getOrThrow('CONTENT_DOWNLOAD_LIMIT'));
+    bandwidth.refreshTorrentPriorities();
+    await flush();
+    expect(other.throttleDownloadSpeed).toHaveBeenLastCalledWith(Math.round(limit / 4));
+    expect(racer.throttleDownloadSpeed).toHaveBeenLastCalledWith(Math.round(limit / 5));
+
+    racing = false;
+    bandwidth.refreshTorrentPriorities();
+    await flush();
+    expect(other.throttleDownloadSpeed).toHaveBeenLastCalledWith(-1);
+    expect(racer.throttleDownloadSpeed).toHaveBeenLastCalledWith(-1);
+  });
+
   it('resumes only the sources it paused for playback', async () => {
     const { bandwidth, storageService, playback, selection } = setup();
     playback.openStream(9, 'movie.mkv');
@@ -312,6 +382,149 @@ describe('PlaybackBandwidth', () => {
 
     await bandwidth.resumeSpeculativeDownloads();
     expect(selection.resumeDownload.mock.calls).toEqual([[2]]);
+  });
+
+  it('leaves a race running when a stream opens', async () => {
+    const { bandwidth, storageService, playback, selection } = setup();
+    playback.openStream(9, 'movie.mkv');
+    storageService.getStorageBySource.mockResolvedValue({ location: '/other' });
+    storageService.getSpeculativeSourceIds.mockResolvedValue([2, 3]);
+    storageService.getLiveClaims.mockImplementation((async (id: number) => [
+      { kind: 'warmup', ownerKey: id === 2 ? raceClaimKey(3, 'a') : 'details:x' },
+    ]) as never);
+    selection.pauseDownload.mockResolvedValue(true);
+
+    await bandwidth.pauseSpeculativeDownloads(9);
+    await bandwidth.yieldToBufferingPlayback(2);
+    expect(selection.pauseDownload.mock.calls).toEqual([[3]]);
+  });
+
+  describe('a better picture for whoever is watching', () => {
+    const upgrading = () => {
+      const context = setup();
+      const { playback, storageService, selection, torrent } = context;
+      let paused = false;
+      selection.pauseDownload.mockImplementation(async () => (paused = true));
+      selection.resumeDownload.mockImplementation(async () => !(paused = false));
+      selection.isPaused.mockImplementation(() => paused);
+      const pieces = new Uint8Array(13);
+      const verify = (first: number, last: number) => {
+        for (let piece = first; piece <= last; piece++) pieces[piece >> 3]! |= 0x80 >> piece % 8;
+      };
+      Object.assign(torrent, { bitfield: { buffer: pieces, get: () => false } });
+      storageService.getStorageBySource.mockResolvedValue({
+        location: '/downloads/a',
+        encryptedLayout: { pieceLength: 1, files: [{ path: 'b.mkv', offset: 0, length: 100 }] },
+      });
+      storageService.getSpeculativeSourceIds.mockResolvedValue([2, 3]);
+      storageService.getLiveClaims.mockImplementation((async (id: number) => [
+        { kind: 'warmup', ownerKey: id === 2 ? 'better-video:x' : 'details:x' },
+      ]) as never);
+      playback.openStream(9, 'b.mkv');
+      const reader = Symbol('reader');
+      playback.addReader(reader, 9, 'b.mkv', 10);
+      playback.moveReader(reader, 0.2);
+      return { ...context, verify, reader, isPaused: () => paused };
+    };
+
+    it('downloads beside an unfinished stream only while that has its read-ahead', async () => {
+      const { bandwidth, verify, playback, reader, isPaused, selection } = upgrading();
+      verify(0, 28);
+      await bandwidth.yieldToBufferingPlayback(2);
+      expect(isPaused()).toBe(true);
+
+      verify(29, 29);
+      bandwidth.balanceUpgrades();
+      await flush();
+      expect(isPaused()).toBe(false);
+
+      // The reader moved past what is stored ahead of it
+      playback.moveReader(reader, 0.25);
+      bandwidth.balanceUpgrades();
+      await flush();
+      expect(isPaused()).toBe(true);
+      // Never another speculative download
+      expect(selection.resumeDownload.mock.calls.flat()).not.toContain(3);
+    });
+
+    it('downloads on beside a direct link, unless that keeps its reader waiting long', async () => {
+      const { bandwidth, playback, isPaused, torrent } = upgrading();
+      Object.setPrototypeOf(torrent, HttpTorrent.prototype);
+      // Nothing of the read-ahead is stored, and a read waits for its next piece
+      const read = Symbol('read');
+      playback.blockedReads(9).set(read, Date.now() - 5_000);
+      await bandwidth.yieldToBufferingPlayback(2);
+      expect(isPaused()).toBe(false);
+
+      playback.blockedReads(9).set(read, Date.now() - 20_000);
+      bandwidth.balanceUpgrades();
+      await flush();
+      expect(isPaused()).toBe(true);
+
+      playback.blockedReads(9).delete(read);
+      bandwidth.balanceUpgrades();
+      await flush();
+      expect(isPaused()).toBe(false);
+    });
+
+    it('asks for the read-ahead of every stream of a file', async () => {
+      const { bandwidth, verify, playback, isPaused } = upgrading();
+      verify(0, 60);
+      // Opened, but still in the header: it says nothing about where anyone is
+      playback.openStream(9, 'b.mkv');
+      const other = Symbol('other');
+      playback.addReader(other, 9, 'b.mkv', 10);
+      await bandwidth.yieldToBufferingPlayback(2);
+      expect(isPaused()).toBe(false);
+
+      playback.moveReader(other, 0.7);
+      bandwidth.balanceUpgrades();
+      await flush();
+      expect(isPaused()).toBe(true);
+
+      playback.removeReader(other);
+      playback.closeStream(9, 'b.mkv');
+      bandwidth.balanceUpgrades();
+      await flush();
+      expect(isPaused()).toBe(false);
+    });
+
+    it('stops once a read of a direct link has waited too long, with nothing else happening', async () => {
+      jest.useFakeTimers();
+      try {
+        const { bandwidth, playback, isPaused, torrent } = upgrading();
+        Object.setPrototypeOf(torrent, HttpTorrent.prototype);
+        playback.blockedReads(9).set(Symbol('read'), Date.now());
+        bandwidth.balanceUpgrades();
+        await flush();
+        await advanceTimersByTimeAsync(14_900);
+        await flush();
+        expect(isPaused()).toBe(false);
+        await advanceTimersByTimeAsync(200);
+        await flush();
+        expect(isPaused()).toBe(true);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('stops as soon as a read of the stream waits', async () => {
+      const { bandwidth, verify, playback, isPaused } = upgrading();
+      verify(0, 60);
+      await bandwidth.yieldToBufferingPlayback(2);
+      expect(isPaused()).toBe(false);
+      playback.blockedReads(9).set(Symbol('read'), 1);
+      bandwidth.balanceUpgrades();
+      await flush();
+      expect(isPaused()).toBe(true);
+    });
+
+    it('leaves other speculative downloads waiting for the whole file', async () => {
+      const { bandwidth, verify, selection } = upgrading();
+      verify(0, 60);
+      await bandwidth.yieldToBufferingPlayback(3);
+      expect(selection.pauseDownload).toHaveBeenCalledWith(3);
+    });
   });
 
   it('resumes a source when its stream ends while the pause is pending', async () => {

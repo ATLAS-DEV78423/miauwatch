@@ -32,6 +32,7 @@ export const api = {
   'api.failedToLoadAudioSources': "Couldn't load the title's sources",
   'api.failedToSearchAudioSources': "Couldn't search for sources in that language",
   'api.failedToSearchSubtitles': "Couldn't search for subtitles",
+  'api.failedToReportOutOfSync': 'Could not report the audio',
   'api.failedToStartPlayback': 'Failed to start playback',
   'api.failedToUpdatePlaybackPreparationIntent': 'Could not update the request to prepare playback',
   'api.failedToClearPlaybackPreparationIntent': 'Could not cancel the request to prepare playback',

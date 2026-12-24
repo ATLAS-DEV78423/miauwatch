@@ -55,9 +55,23 @@ export interface HttpLink {
   expiresAt?: string;
   /**
    * What `url` names: one file (the default), or an HLS playlist (master or media) whose
-   * MPEG-TS segments are stored, concatenated, as one `.ts` file.
+   * MPEG-TS segments are stored, concatenated, as one `.ts` file (audio renditions served apart
+   * are interleaved into it as extra audio tracks).
    */
   format?: 'file' | 'hls';
+  /**
+   * HLS (since sources 1.10, media-load 1.6): the master playlist itself, given inline (a
+   * provider's `data:` master joining a video variant with audio served apart). It is read
+   * instead of fetching `url`, which is then one of its variants; every URI in it is absolute.
+   * An older media-load ignores it and plays the `url` variant without the separate audio.
+   */
+  playlist?: string;
+  /**
+   * Range requests media-load may run at once on this link (since sources 1.10, media-load 1.6):
+   * the provider's setting, for hosts that revoke a link read over parallel connections. Absent:
+   * media-load's default. An older media-load ignores it.
+   */
+  connections?: number;
   /**
    * HLS: other origins serving the same segment paths, tried in order when a segment fails on
    * its own host. Origins only (`https://host`); like any host but the link's own, they get the
@@ -112,7 +126,8 @@ export interface SourceSearchRequest {
    * Providers to ask first, in this order, each on its own before the next (since 1.6): those
    * that brought the most releases in the viewer's audio language for this title or its kind.
    * The others follow in their usual tiers. Ids of providers that can't serve the search are
-   * ignored.
+   * ignored. An interactive search for `transport: 'http'` alone asks everyone at once instead:
+   * the order then only decides who comes first when requests queue.
    */
   preferProviders?: string[];
   /**
@@ -126,7 +141,11 @@ export interface SourceSearchRequest {
    * searches collect both for the shared pool).
    */
   transport?: SourceTransport;
-  /** Audio preference for ranking only. Unlike language it does not change the queries. */
+  /** Prefer HTTP-capable providers without excluding torrent fallbacks. */
+  preferHttp?: boolean;
+  /** A cached title is refreshing missing coverage. Skip recently completed providers. */
+  supplemental?: boolean;
+  /** Audio preference for provider ranking and early stopping. */
   audioLanguage?: string;
   /** Leading preferred providers with evidence from this show, ahead of language defaults. */
   showPreferenceCount?: number;
@@ -159,7 +178,7 @@ export interface SourceCandidate {
    * the same release found by several is merged into one candidate.
    */
   providers?: string[];
-  providerKind: 'cardigann' | 'torznab' | 'stremio' | 'http';
+  providerKind: 'cardigann' | 'torznab' | 'stremio' | 'http' | 'script';
   matchedBy: MatchedBy;
   accuracy: Accuracy;
   quality: Quality | null;
@@ -468,7 +487,7 @@ export interface ProviderSearchHour {
 
 export const sources = contract('sources', '1.11', {
   search: stream<SourceSearchRequest, SourceSearchItem, 'vpn_required'>(),
-  /** Bytes of the .torrent (base64), or null. Tries fileRef → itorrents → torrage. */
+  /** Bytes of the .torrent (base64), or null. Tries fileRef → torrage. */
   torrentFile: call<{ hash: string; fileRef?: string }, string | null, 'vpn_required'>(),
   providers: call<void, ProviderView[]>({ since: 1 }),
   updateProvider: call<

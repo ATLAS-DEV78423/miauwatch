@@ -40,10 +40,9 @@ export class TorrentFileService {
         } catch {
           /* Legacy URL or invalid opaque reference: ignore. */
         }
-      urls.push(
-        `https://itorrents.org/torrent/${valid.toUpperCase()}.torrent`,
-        `https://torrage.info/torrent.php?h=${valid}&ttl=${Math.floor(Date.now() / 1000)}`
-      );
+      // itorrents.org is gone: it redirects to another site's home page, slowly enough to use the
+      // whole request timeout, so every miss cost a viewer 15 s.
+      urls.push(`https://torrage.info/torrent.php?h=${valid}&ttl=${Math.floor(Date.now() / 1000)}`);
       for (let url of urls) {
         signal.throwIfAborted();
         try {

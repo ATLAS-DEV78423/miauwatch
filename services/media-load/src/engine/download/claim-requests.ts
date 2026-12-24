@@ -1,4 +1,8 @@
-import type { ClaimRequest, WarmupResult } from '@miauwatch/service-contracts';
+import {
+  type ClaimRequest,
+  UPGRADE_CLAIM_PREFIX,
+  type WarmupResult,
+} from '@miauwatch/service-contracts';
 
 import type { StorageService } from '../../storage/storage.service';
 import { type PlaybackTarget, withFile } from '../../storage/types';
@@ -94,6 +98,11 @@ export class ClaimRequests {
       );
       await this.selection.reconcileSelection(source.id);
     }
+    // Its viewer is watching something else, which keeps the line while it is buffering
+    if (download.torrent && leaseKey.startsWith(UPGRADE_CLAIM_PREFIX))
+      await this.storageService.withSourceLock(source.id, () =>
+        this.bandwidth.yieldToBufferingPlayback(source.id)
+      );
     const pieceLength = download.layout.pieceLength;
     const pieceCount = download.torrent
       ? getTorrentPieceCount(download.torrent)

@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import type { ContentSource } from '@entities/content-source.entity';
 import type { IntentLeaseKey, MediaIntentRef, PreloadIntentRequest } from '@mytypes/playable.types';
 import { playableKey } from '@mytypes/playable.types';
@@ -30,7 +32,11 @@ interface PreparationDetails {
   warmup: PreloadWarmupSnapshot;
 }
 
-type PreparationEntry =
+type PreparationEntry = {
+  preferences?: PreloadIntentRequest['preferences'];
+  /** Whose profile chose the audio language; null when the preferences name it. */
+  viewer: string | null;
+} & (
   | {
       state: 'complete';
       level: PreparationLevel;
@@ -45,7 +51,14 @@ type PreparationEntry =
       timer: ReturnType<typeof setTimeout>;
       playable: Exclude<MediaIntentRef, { kind: 'show' }>;
       details: PreparationDetails;
-    };
+    }
+);
+
+/** Whose profile a preparation takes the audio language from; null when the client named it. */
+const profileViewer = (
+  userId: string,
+  preferences: PreloadIntentRequest['preferences']
+): string | null => (preferences?.audioLanguage ? null : userId);
 
 export interface PreloadLease {
   key: IntentLeaseKey;
@@ -53,6 +66,7 @@ export interface PreloadLease {
   sessionId: string;
   clientId: string;
   sequence: number;
+  preferences?: PreloadIntentRequest['preferences'];
   subtitleLanguage?: string;
   view: PreloadIntentRequest['view'];
   focused: MediaIntentRef | null;
@@ -75,6 +89,9 @@ export interface PreloadIntentResult {
  * losing it is safe because catalog/source metadata is durable and payload
  * warming is required to stop when the lease expires.
  */
+/** How long a replacement preparation waits for the aborted one to settle. */
+const ABORTED_PREPARATION_WAIT_MS = 10_000;
+
 export class PreloadIntentService {
   private readonly changeListeners = new Set<
     (event: {
@@ -86,6 +103,12 @@ export class PreloadIntentService {
   >();
   private readonly leases = new Map<IntentLeaseKey, PreloadLease>();
   private readonly preparations = new Map<string, PreparationEntry>();
+  /**
+   * The preparation running for each key, until it settles. A replacement waits for an aborted
+   * one: both warm the same slot, and the aborted one's cleanup would otherwise pause the slot
+   * the replacement reused.
+   */
+  private readonly running = new Map<string, Promise<void>>();
   private readonly sourceMetadataCache = new Map<string, PreloadPreparationSource>();
   private readonly cleanupTimer: ReturnType<typeof setInterval>;
   private dwellTimer: ReturnType<typeof setTimeout> | undefined;
@@ -108,7 +131,8 @@ export class PreloadIntentService {
     private readonly warmup?: SourceWarmupController,
     private readonly progress?: Pick<ProgressRepository, 'findByKey'>,
     /** Records warm preparations as `preload` journeys, for a later Watch to link to. */
-    private readonly journeys?: Pick<SourceJourneyRecorder, 'begin'>
+    private readonly journeys?: Pick<SourceJourneyRecorder, 'begin'>,
+    private readonly canConvertHevc = () => false
   ) {
     this.cleanupTimer = setInterval(() => this.expire(), 1_000);
     if (typeof this.cleanupTimer === 'object' && 'unref' in this.cleanupTimer) {
@@ -172,6 +196,7 @@ export class PreloadIntentService {
       sessionId,
       clientId,
       sequence: intent.sequence,
+      preferences: intent.preferences,
       subtitleLanguage: intent.subtitleLanguage,
       view: intent.view,
       focused: intent.focused,
@@ -197,6 +222,8 @@ export class PreloadIntentService {
     const previousOutcome =
       previousPreparation?.state === 'complete' &&
       samePlayable &&
+      isDeepStrictEqual(previousPreparation.preferences, intent.preferences) &&
+      previousPreparation.viewer === profileViewer(userId, intent.preferences) &&
       this.levelRank(previousPreparation.level) >= this.levelRank(requestedLevel) &&
       (previousPreparation.outcome === 'no_source' ||
         previousPreparation.outcome === 'unavailable' ||
@@ -282,6 +309,7 @@ export class PreloadIntentService {
         playable: Exclude<MediaIntentRef, { kind: 'show' }>;
         view: PreloadIntentRequest['view'];
         level: PreparationLevel;
+        preferences?: PreloadIntentRequest['preferences'];
         subtitleLanguage?: string;
         userId: string;
       }
@@ -296,6 +324,7 @@ export class PreloadIntentService {
           playable: lease.focused,
           view: lease.view,
           level,
+          preferences: lease.preferences,
           subtitleLanguage: lease.subtitleLanguage,
           userId: lease.userId,
         });
@@ -325,7 +354,20 @@ export class PreloadIntentService {
     if (!this.preparation) return;
     for (const [key, target] of wanted) {
       const level = target.level;
-      const existing = this.preparations.get(key);
+      const viewer = profileViewer(target.userId, target.preferences);
+      let existing = this.preparations.get(key);
+      if (
+        existing &&
+        (existing.viewer !== viewer || !isDeepStrictEqual(existing.preferences, target.preferences))
+      ) {
+        if (existing.state === 'pending') {
+          clearTimeout(existing.timer);
+          existing.controller.abort();
+        }
+        // Keep the live slot until the replacement has a playable target.
+        this.preparations.delete(key);
+        existing = undefined;
+      }
       // Keep details warmup during handoff. A direct episode transition already starts an
       // interactive session, so it must not also start a competing speculative download.
       if (!existing && target.view === 'player' && target.playable.kind === 'episode') continue;
@@ -386,17 +428,29 @@ export class PreloadIntentService {
             reason: target.view,
             data: { view: target.view, level },
           });
-          void this.lookUpResume(level, target.userId, target.playable)
+          // Bounded: a preparation that ignores its abort must not hold the title's warmup.
+          const previous = Promise.race([
+            this.running.get(key) ?? Promise.resolve(),
+            new Promise<void>(resolve => setTimeout(resolve, ABORTED_PREPARATION_WAIT_MS)),
+          ]);
+          const run = previous
+            .then(() => {
+              controller.signal.throwIfAborted();
+              return this.lookUpResume(level, target.userId, target.playable);
+            })
             .then(resumeFraction =>
               withJourney(journey, () =>
                 this.preparation?.prepare(target.playable, {
                   through: level,
+                  userId: target.userId,
                   ...(resumeFraction ? { resumeFraction } : {}),
-                  // Keep speculative preparation compatible with the default player
-                  // policy so Watch can promote the same selected source.
                   preferences: {
                     quality: 'auto',
-                    allowHevc: false,
+                    ...target.preferences,
+                    allowHevc: target.preferences
+                      ? target.preferences.allowHevc || this.canConvertHevc()
+                      : false,
+                    decodesHevc: target.preferences?.allowHevc,
                     ...(target.subtitleLanguage
                       ? { subtitleLanguage: target.subtitleLanguage }
                       : {}),
@@ -433,6 +487,8 @@ export class PreloadIntentService {
                 else this.sourceMetadataCache.delete(key);
                 this.preparations.set(key, {
                   state: 'complete',
+                  preferences: target.preferences,
+                  viewer,
                   level,
                   playable: target.playable,
                   outcome: result?.source
@@ -454,6 +510,8 @@ export class PreloadIntentService {
               if (current?.state === 'pending' && current.controller === controller) {
                 this.preparations.set(key, {
                   state: 'complete',
+                  preferences: target.preferences,
+                  viewer,
                   level,
                   playable: target.playable,
                   outcome: 'error',
@@ -465,11 +523,17 @@ export class PreloadIntentService {
                 this.emitPreparationChangeForKey(key);
               }
             });
+          this.running.set(key, run);
+          void run.finally(() => {
+            if (this.running.get(key) === run) this.running.delete(key);
+          });
         },
         target.view === 'browse' ? 350 : 0
       );
       this.preparations.set(key, {
         state: 'pending',
+        preferences: target.preferences,
+        viewer,
         level,
         controller,
         timer,

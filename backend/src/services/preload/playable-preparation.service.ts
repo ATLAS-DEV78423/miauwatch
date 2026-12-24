@@ -5,8 +5,10 @@ import parseTorrent from 'parse-torrent';
 import type { ContentSource } from '@entities/content-source.entity';
 import type { EpisodeSource } from '@entities/episode-source.entity';
 import { ErrorWithStatus } from '@errors/error-with-status.error';
+import { ORIGINAL_AUDIO_LANGUAGE } from '@mytypes/language-preferences.types';
 import type { PlayableRef } from '@mytypes/playable.types';
 import type { PreloadWarmupSnapshot, PreloadWarmupState } from '@mytypes/preload.types';
+import type { UserRepository } from '@repositories/user.repository';
 import { currentJourney } from '@services/diagnostics/source-journey.recorder';
 import type { MediaService } from '@services/media/media.service';
 import type { MediaLoadClientService } from '@services/media-load/media-load-client.service';
@@ -16,14 +18,19 @@ import type { PlaybackTargetService } from '@services/playback/playback-target.s
 import {
   filterSources,
   filterVideoCodecSources,
-  fitsBitrate,
+  type MaxVideoQuality,
   type PlayedSize,
   preferWithinBitrate,
+  preferWithinQuality,
+  type SourceLimits,
+  withinLimits,
 } from '@services/playback/source-filters';
 import type { SourceService } from '@services/source/source.service';
 import { isUsableSource } from '@services/source/source-availability.service';
 import type { SourceHealthService } from '@services/source/source-health.service';
+import { isHttpSource, knowsFiles } from '@services/source/source-transport';
 import { containsPlayableVideo, isVideoFile, mainVideoPath } from '@services/source/video-files';
+import { isAnimeDetail } from '@utils/media-language.util';
 import {
   likelyHasAudio,
   madeForOtherLanguage,
@@ -56,6 +63,8 @@ export interface PlaybackPreferences {
   supportedVideoCodecs?: string[];
   /** The highest average bitrate the client's connection sustains; leaner sources win. */
   maxBitrateKbps?: number;
+  /** The highest picture class the viewer wants; sources within it win. */
+  maxVideoQuality?: MaxVideoQuality;
 }
 
 /** What a bitrate cap needs to estimate a candidate's bitrate. */
@@ -93,6 +102,8 @@ export interface SourceAttempt {
 }
 
 export interface PreparationOptions {
+  userId?: string;
+  onProfileAudio?: (language: string) => void;
   through: 'catalog' | 'local' | 'metadata' | 'sources' | 'warm';
   preferences: PlaybackPreferences;
   workClass: 'background' | 'interactive';
@@ -153,6 +164,7 @@ function recordNoRoom(sourceIds: ReadonlySet<number>): void {
 const MAX_SOURCE_ATTEMPTS = 8;
 
 export interface PlayablePreparationServiceOptions {
+  users?: Pick<UserRepository, 'findAudioPreference'>;
   mediaService: MediaService;
   sourceService: SourceService;
   warmup?: SourceWarmupController;
@@ -172,6 +184,7 @@ type PreparationStorage = Partial<
 
 /** Shared inline preparation seam for focus, details, and Watch. */
 export class PlayablePreparationService {
+  private readonly users?: PlayablePreparationServiceOptions['users'];
   private readonly mediaService: MediaService;
   private readonly sourceService: SourceService;
   private readonly warmup?: SourceWarmupController;
@@ -180,6 +193,7 @@ export class PlayablePreparationService {
   private readonly sourceHealth?: Pick<SourceHealthService, 'hasFailed'>;
 
   constructor({
+    users,
     mediaService,
     sourceService,
     warmup,
@@ -187,12 +201,42 @@ export class PlayablePreparationService {
     targets,
     sourceHealth,
   }: PlayablePreparationServiceOptions) {
+    this.users = users;
     this.mediaService = mediaService;
     this.sourceService = sourceService;
     this.warmup = warmup;
     this.storage = storage;
     this.targets = targets;
     this.sourceHealth = sourceHealth;
+  }
+
+  // Read only when the client omitted its choice. The catalog request runs concurrently.
+  private async withProfile<T extends { detail: Parameters<typeof isAnimeDetail>[0] }>(
+    lookup: Promise<T | null>,
+    options: PreparationOptions
+  ): Promise<[T | null, PreparationOptions]> {
+    if (
+      !options.userId ||
+      options.preferences.audioLanguage ||
+      !this.users ||
+      options.through === 'catalog'
+    )
+      return [await lookup, options];
+    const [media, audio] = await Promise.all([
+      lookup,
+      this.users.findAudioPreference(options.userId),
+    ]);
+    if (!media || !audio) return [media, options];
+    const choice = audio.anime && isAnimeDetail(media.detail) ? audio.anime : audio.default;
+    const language = streamLanguageCode(
+      choice === ORIGINAL_AUDIO_LANGUAGE ? media.detail.originalLanguage : choice
+    );
+    if (language === 'und' || !/^[a-z]{2,3}$/.test(language)) return [media, options];
+    options.onProfileAudio?.(language);
+    return [
+      media,
+      { ...options, preferences: { ...options.preferences, audioLanguage: language } },
+    ];
   }
 
   private readonly episodeFileSizeCache = new Map<string, PlayedFile | null>();
@@ -212,7 +256,11 @@ export class PlayablePreparationService {
     if (playable.kind === 'episode') return this.prepareEpisode(playable, options);
 
     this.throwIfAborted(options.signal);
-    const media = await this.mediaService.getMovieByMediaId(playable.mediaId);
+    const [media, resolved] = await this.withProfile(
+      this.mediaService.getMovieByMediaId(playable.mediaId),
+      options
+    );
+    options = resolved;
     this.throwIfAborted(options.signal);
     if (!media) {
       return { playable, source: null, target: null, state: 'cold', warmup: emptyWarmup() };
@@ -288,15 +336,12 @@ export class PlayablePreparationService {
     this.throwIfAborted(options.signal);
     const runtimeSeconds = media.local.runtime > 0 ? media.local.runtime * 60 : undefined;
     const bitrate = runtimeSeconds ? { runtimeSeconds } : undefined;
-    const { maxBitrateKbps } = options.preferences;
-    // A finished download over the client's bitrate cap would stall it; fetch a leaner one.
+    // A finished download over the client's bitrate cap would stall it, and one above the viewer's
+    // picture class is not what they want: fetch one within them.
     const storedWithinCap = (list: ContentSource[]) =>
       list.filter(
         source =>
-          complete.has(source.id) &&
-          (!maxBitrateKbps ||
-            !runtimeSeconds ||
-            fitsBitrate(source, maxBitrateKbps, runtimeSeconds))
+          complete.has(source.id) && withinLimits(source, options.preferences, runtimeSeconds)
       );
     const localSource = this.select(
       storedWithinCap(completedSources),
@@ -350,13 +395,20 @@ export class PlayablePreparationService {
     }
     const movieTarget = (source: ContentSource) => this.resolveMovieTarget(media.local.id, source);
     // A source can turn out to hold no video (a fake torrent); try the next candidates.
-    const finishMovie = async (first: ContentSource): Promise<PreparedPlayable> => {
+    const finishMovie = async (
+      first: ContentSource,
+      fallback?: ContentSource
+    ): Promise<PreparedPlayable> => {
       const tried = new Set<number>();
       let source = first;
       for (;;) {
         tried.add(source.id);
         this.reportAttempt(sources, source, options, complete);
         const result = await this.finish(playable, source, options, movieTarget);
+        if (!result.target && fallback && !tried.has(fallback.id)) {
+          source = fallback;
+          continue;
+        }
         const rejected = source.hasVideo === false || this.hasFailed(source.id, complete);
         if (result.target || !rejected) return result;
         if (!eligible.some(isUsableSource)) return exhausted(playable);
@@ -372,8 +424,60 @@ export class PlayablePreparationService {
         source = next;
       }
     };
+    const language = options.preferences.audioLanguage;
+    if (
+      options.through === 'warm' &&
+      !options.sourceId &&
+      language &&
+      (!usableSource || !likelyHasAudio(usableSource, language))
+    ) {
+      // The ready-file filter can hide every matching release. Keep the current slot
+      // intact while resolving just the highest-ranked language matches.
+      const matches = this.sortCandidates(
+        sources,
+        options.preferences,
+        false,
+        bitrate,
+        complete
+      ).filter(source => likelyHasAudio(source, language) && !this.hasFailed(source.id, complete));
+      // Among the matches with known files, as `select` picks: the requested quality first.
+      const ready = this.select(
+        matches.filter(source => knowsFiles(source)),
+        options.preferences,
+        false,
+        bitrate,
+        complete
+      );
+      const pending = matches.filter(source => !isHttpSource(source) && !source.file).slice(0, 4);
+      if (ready || pending.length) {
+        const match =
+          ready ?? (await this.resolveAudioMatch(pending, language, options, !!usableSource));
+        this.throwIfAborted(options.signal);
+        if (match) {
+          sources = sources.map(source => (source.id === match.id ? match : source));
+          return finishMovie(match, usableSource ?? undefined);
+        }
+        if (!usableSource) {
+          // Metadata can rule out fake releases. Re-read before falling back to a magnet.
+          eligible = avoid(await this.sourceService.getSourcesForMovie(media.local.id));
+          this.throwIfAborted(options.signal);
+          sources = eligible;
+          if (!eligible.some(isUsableSource)) return exhausted(playable);
+          const fallback =
+            this.select(sources, options.preferences, true, bitrate, complete) ??
+            this.select(sources, options.preferences, false, bitrate, complete);
+          if (fallback) return finishMovie(fallback);
+        }
+      }
+    }
     if (usableSource) {
       return finishMovie(usableSource);
+    }
+    // The viewer's choice, still without its file list: its peers send that list too, so start
+    // it now. Asking the metadata caches first cost a minute when they didn't have it.
+    const pinned = sources.length === 1 ? sources[0] : undefined;
+    if (options.through === 'warm' && pinned && pinned.id === options.sourceId) {
+      return finishMovie(pinned);
     }
 
     let fallbackSource = this.select(sources, options.preferences, false, bitrate, complete);
@@ -419,12 +523,61 @@ export class PlayablePreparationService {
     };
   }
 
+  /** Use the first playable match. Slow lookups can still fill the shared metadata cache. */
+  private async resolveAudioMatch(
+    candidates: ContentSource[],
+    language: string,
+    options: PreparationOptions,
+    hasFallback: boolean
+  ): Promise<ContentSource | undefined> {
+    const signal = options.signal;
+    this.throwIfAborted(signal);
+    const stop = new AbortController();
+    const cancel = () => stop.abort();
+    signal?.addEventListener('abort', cancel, { once: true });
+    const timer = setTimeout(
+      cancel,
+      hasFallback && options.workClass === 'interactive' ? 1500 : 5000
+    );
+    try {
+      const first = Promise.any(
+        candidates.map(async candidate => {
+          const source = await this.sourceService.processSourceMetadata(candidate.id);
+          stop.signal.throwIfAborted();
+          if (
+            !source ||
+            !filterSources([source], options.preferences).length ||
+            this.hasFailed(source.id) ||
+            !likelyHasAudio(source, language) ||
+            !(options.acceptSource?.(source) ?? true)
+          )
+            throw Error('Unavailable audio match');
+          return source;
+        })
+      ).catch(() => undefined);
+      return await Promise.race([
+        first,
+        new Promise<undefined>(resolve =>
+          stop.signal.addEventListener('abort', () => resolve(undefined), { once: true })
+        ),
+      ]);
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
+      stop.abort();
+    }
+  }
+
   private async prepareEpisode(
     playable: Extract<PlayableRef, { kind: 'episode' }>,
     options: PreparationOptions
   ): Promise<PreparedPlayable> {
     this.throwIfAborted(options.signal);
-    const show = await this.mediaService.getTVShowByMediaId(playable.showMediaId);
+    const [show, resolved] = await this.withProfile(
+      this.mediaService.getTVShowByMediaId(playable.showMediaId),
+      options
+    );
+    options = resolved;
     if (!show)
       return { playable, source: null, target: null, state: 'cold', warmup: emptyWarmup() };
     if (options.through === 'catalog')
@@ -468,8 +621,8 @@ export class PlayablePreparationService {
                 match => eligibleMatch(match) && isUsableSource(match.source)
               );
               const stored = await this.storedEpisodeMatches(usable);
-              // Selection puts a stored or prefetched copy first only within the client's bitrate
-              // cap (a chosen source plays whatever its bitrate): one over it would not be played.
+              // Selection puts a stored or prefetched copy first only within the viewer's limits
+              // (a chosen source plays whatever its bitrate): one over them would not be played.
               const maxBitrateKbps = options.preferences.maxBitrateKbps;
               const runtimeMinutes = show.local.episodeRuntime;
               const sizeOf =
@@ -478,7 +631,13 @@ export class PlayablePreparationService {
                     await this.episodeFileSizes([...stored.values(), ...usable])
                   : undefined;
               const played = (match: EpisodeSource) =>
-                !sizeOf || fitsBitrate(match.source, maxBitrateKbps!, runtimeMinutes! * 60, sizeOf);
+                options.sourceId !== undefined ||
+                withinLimits(
+                  match.source,
+                  options.preferences,
+                  runtimeMinutes ? runtimeMinutes * 60 : undefined,
+                  sizeOf
+                );
               const complete =
                 options.sourceId !== undefined
                   ? stored.has(options.sourceId)
@@ -572,13 +731,10 @@ export class PlayablePreparationService {
         : undefined;
     this.throwIfAborted(options.signal);
     const tried = new Set<number>();
-    // The stored and prefetched tiers go first only within the client's bitrate cap: an over-cap
-    // file would stall playback, so the full ranking (which tries those last) decides then.
-    const maxBitrateKbps = options.preferences.maxBitrateKbps;
+    // The stored and prefetched tiers go first only within the viewer's limits: an over-cap file
+    // would stall playback, so the full ranking (which tries those last) decides then.
     const withinCap = (source: ContentSource) =>
-      !maxBitrateKbps ||
-      !bitrate ||
-      fitsBitrate(source, maxBitrateKbps, bitrate.runtimeSeconds, bitrate.sizeOf);
+      withinLimits(source, options.preferences, bitrate?.runtimeSeconds, bitrate?.sizeOf);
     // The last attempt's result, so running out of candidates still reports the source tried.
     let lastResult: PreparedPlayable | null = null;
     const audioLanguage = options.preferences.audioLanguage;
@@ -875,6 +1031,9 @@ export class PlayablePreparationService {
           ...(options.preferences.maxBitrateKbps
             ? { maxBitrateKbps: options.preferences.maxBitrateKbps }
             : {}),
+          ...(options.preferences.maxVideoQuality
+            ? { maxVideoQuality: options.preferences.maxVideoQuality }
+            : {}),
         },
         candidates,
       },
@@ -1010,7 +1169,12 @@ export class PlayablePreparationService {
       return { playable, source, target, state: 'cold', warmup: emptyWarmup('failed') };
     }
     if (options.signal?.aborted) {
-      await this.warmup.pause(options.ownerKey ?? playableKey(playable), slot.generation);
+      // With its claim: a replacement that reused the slot since keeps it warming.
+      await this.warmup.pause(
+        options.ownerKey ?? playableKey(playable),
+        slot.generation,
+        slot.claim
+      );
       this.throwIfAborted(options.signal);
     }
     if (slot.state === 'ready') {
@@ -1100,14 +1264,17 @@ export class PlayablePreparationService {
       ? compatible.filter(source => likelyHasAudio(source, audioLanguage))
       : [];
     const group = wanted.length ? wanted : compatible;
-    const maxBitrateKbps = preferences.maxBitrateKbps;
-    const withinCap =
-      maxBitrateKbps && bitrate
-        ? group.filter(source =>
-            fitsBitrate(source, maxBitrateKbps, bitrate.runtimeSeconds, bitrate.sizeOf)
-          )
-        : [];
-    const capped = withinCap.length ? withinCap : group;
+    const within = (limits: SourceLimits) =>
+      group.filter(source =>
+        withinLimits(source, limits, bitrate?.runtimeSeconds, bitrate?.sizeOf)
+      );
+    const { maxBitrateKbps, maxVideoQuality } = preferences;
+    // Within both limits; else within the bitrate (a stall is worse than a picture above the
+    // class); else within the class.
+    const capped =
+      [{ maxBitrateKbps, maxVideoQuality }, { maxBitrateKbps }, { maxVideoQuality }]
+        .map(within)
+        .find(sources => sources.length) ?? group;
     const understood = capped.filter(
       source => !madeForOtherLanguage(source, viewerLanguages(preferences))
     );
@@ -1138,21 +1305,28 @@ export class PlayablePreparationService {
       const index = ranked.findIndex(source => source.id === warmSourceId);
       if (index > 0) ranked.unshift(...ranked.splice(index, 1));
     }
+    // Stable within each transport. Audio, device compatibility and bitrate still take precedence.
+    if (this.sourceService.preferHttp?.())
+      ranked.sort((a, b) => Number(isHttpSource(b)) - Number(isHttpSource(a)));
     // Releases named as needing video conversion (Hi10P, H.265 the client does not decode) go
     // after the rest. A release made for another language's market (a French dub) plays last,
     // whatever its quality or bitrate: the viewer may not understand it.
     const playable = conversionLast(ranked, preferences.decodesHevc ?? preferences.allowHevc);
     // Releases likely in the viewer's chosen audio language go first of all.
+    // Within the viewer's picture class first, then within the bitrate cap (a stall is worse).
+    const withinQuality = preferences.maxVideoQuality
+      ? preferWithinQuality(playable, preferences.maxVideoQuality)
+      : playable;
     return wantedAudioFirst(
       viewerLanguageFirst(
         preferences.maxBitrateKbps && bitrate
           ? preferWithinBitrate(
-              playable,
+              withinQuality,
               preferences.maxBitrateKbps,
               bitrate.runtimeSeconds,
               bitrate.sizeOf
             )
-          : playable,
+          : withinQuality,
         viewerLanguages(preferences)
       ),
       preferences.audioLanguage

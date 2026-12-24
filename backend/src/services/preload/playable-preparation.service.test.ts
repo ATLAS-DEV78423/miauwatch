@@ -419,7 +419,8 @@ describe('PlayablePreparationService', () => {
     const setupCapped = (
       sources: object[],
       downloadedIds: number[] = [],
-      quality: Quality | 'auto' = 'auto'
+      quality: Quality | 'auto' = 'auto',
+      limits: { maxVideoQuality?: 'FHD'; maxBitrateKbps?: number } = { maxBitrateKbps: 8_000 }
     ) => {
       const mediaService = {
         getMovieByMediaId: jest.fn().mockResolvedValue({ local: { id: 7, runtime: 100 } }),
@@ -445,7 +446,7 @@ describe('PlayablePreparationService', () => {
           { kind: 'movie', mediaId: 42 },
           {
             through,
-            preferences: { quality, allowHevc: true, maxBitrateKbps: 8_000 },
+            preferences: { quality, allowHevc: true, ...limits },
             workClass: 'interactive',
           }
         );
@@ -489,6 +490,39 @@ describe('PlayablePreparationService', () => {
       const { prepare } = setupCapped([fresh, downloaded], [downloaded.id]);
 
       expect((await prepare('warm')).source).toBe(downloaded);
+    });
+
+    it("ranks sources within the viewer's picture class first", async () => {
+      const lean4k = source(1, 4.5, 10_000);
+      const fhd = { ...source(2, 3, 5_000), quality: Quality.FHD };
+      const limits = { maxVideoQuality: 'FHD' as const, maxBitrateKbps: 8_000 };
+
+      expect((await setupCapped([lean4k, fhd], [], 'auto', limits).prepare('warm')).source).toBe(
+        fhd
+      );
+      // Released only above it: still plays
+      expect((await setupCapped([lean4k], [], 'auto', limits).prepare('warm')).source).toBe(lean4k);
+    });
+
+    it('keeps the bitrate over the class and the requested quality when none fits both', async () => {
+      const heavyFhd = { ...source(1, 12, 10_000), quality: Quality.FHD };
+      const lean4k = source(2, 4.5, 5_000);
+      const { prepare } = setupCapped([heavyFhd, lean4k], [], Quality.FHD, {
+        maxVideoQuality: 'FHD',
+        maxBitrateKbps: 8_000,
+      });
+
+      expect((await prepare('sources')).source).toBe(lean4k);
+    });
+
+    it("passes over a finished download above the viewer's picture class", async () => {
+      const downloaded4k = source(1, 4, 10_000);
+      const fhd = { ...source(2, 3, 5_000), quality: Quality.FHD };
+      const { prepare } = setupCapped([downloaded4k, fhd], [downloaded4k.id], 'auto', {
+        maxVideoQuality: 'FHD',
+      });
+
+      expect((await prepare('warm')).source).toBe(fhd);
     });
 
     it('falls back to the leanest source when none fits', async () => {
@@ -948,6 +982,196 @@ describe('PlayablePreparationService', () => {
     ...(onSourceAttempt ? { onSourceAttempt } : {}),
   });
 
+  it.each([
+    ['it', null, 'it'],
+    ['original', null, 'ja'],
+    ['it', 'fr', 'fr'],
+  ])(
+    'uses the profile audio %s with anime override %s when omitted',
+    async (normal, anime, expected) => {
+      const sourceService = movieService([candidate(1, 100)]);
+      const users = {
+        findAudioPreference: jest.fn().mockResolvedValue({ default: normal, anime }),
+      };
+      const service = new PlayablePreparationService({
+        sourceService: sourceService as never,
+        users: users as never,
+        mediaService: {
+          getMovieByMediaId: jest.fn().mockResolvedValue({
+            local: { id: 7 },
+            detail: { mediaType: 'movie', originalLanguage: 'ja', genres: [{ id: 16 }] },
+          }),
+        } as never,
+      });
+      const onProfileAudio = jest.fn();
+      const options = {
+        ...warmOptions(),
+        through: 'sources' as const,
+        userId: 'viewer',
+        onProfileAudio,
+      };
+      await service.prepare({ kind: 'movie', mediaId: 42 }, options);
+      expect(onProfileAudio).toHaveBeenCalledWith(expected);
+      expect(sourceService.getSourcesForMovieWithOnDemandSearch.mock.calls[0][2]).toBe(expected);
+      await service.prepare(
+        { kind: 'movie', mediaId: 42 },
+        { ...options, preferences: { ...options.preferences, audioLanguage: 'es' } }
+      );
+      expect(sourceService.getSourcesForMovieWithOnDemandSearch.mock.calls[1][2]).toBe('es');
+      expect(users.findAudioPreference).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('prefers direct files only when enabled and keeps the requested language ahead of transport', async () => {
+    const torrent = { ...candidate(1, 9000, true), audioLangProbed: ['it'] };
+    const direct = {
+      ...candidate(2, 100, true),
+      transport: 'http',
+      url: 'sealed',
+      filename: 'movie.mp4',
+      file: null,
+      audioLangProbed: ['it'],
+    };
+    let prefer = false;
+    const service = new PlayablePreparationService({
+      mediaService: {
+        getMovieByMediaId: jest.fn().mockResolvedValue({ local: { id: 7 } }),
+      } as never,
+      sourceService: { ...movieService([torrent, direct]), preferHttp: () => prefer } as never,
+      targets: movieTargets as never,
+    });
+    const prepare = () =>
+      service.prepare(
+        { kind: 'movie', mediaId: 42 },
+        { ...warmOptions(), preferences: { quality: 'auto', allowHevc: true, audioLanguage: 'it' } }
+      );
+    expect((await prepare()).source).toBe(torrent);
+    prefer = true;
+    expect((await prepare()).source).toBe(direct);
+    direct.audioLangProbed = ['en'];
+    expect((await prepare()).source).toBe(torrent);
+  });
+
+  function audioRace(targets: unknown = movieTargets) {
+    const warm = { ...candidate(1, 9000, true), audioLangProbed: ['en'] };
+    const matches = [2, 3, 4, 5, 6].map(id => ({
+      ...candidate(id, 8000 - id),
+      file: null,
+      audioLangEstimate: ['it'],
+    }));
+    const sources = movieService([warm, ...matches]);
+    const warmup = {
+      getState: () => ({ sourceId: 1, playableKey: 'm:42', state: 'ready' }),
+      warm: jest.fn().mockResolvedValue({ state: 'warming' }),
+    };
+    const service = new PlayablePreparationService({
+      mediaService: {
+        getMovieByMediaId: jest.fn().mockResolvedValue({ local: { id: 7 } }),
+      } as never,
+      sourceService: sources as never,
+      warmup: warmup as never,
+      targets: targets as never,
+    });
+    const prepare = (signal?: AbortSignal, sourceId?: number) =>
+      service.prepare(
+        { kind: 'movie', mediaId: 42 },
+        {
+          ...warmOptions(),
+          signal,
+          sourceId,
+          preferences: { quality: 'auto', allowHevc: true, audioLanguage: 'it' },
+        }
+      );
+    return { warm, matches, prepare, warmup, lookup: sources.processSourceMetadata };
+  }
+
+  it('tries four ranked Italian matches together and takes a playable result without waiting for slower peers', async () => {
+    const { matches, prepare, lookup, warmup } = audioRace();
+    const winner = { ...matches[3], file: Buffer.from('torrent'), hasVideo: true };
+    lookup.mockImplementation(async (id: number) => {
+      if (id === 2) return new Promise(() => {});
+      if (id === 3) throw Error('timeout');
+      if (id === 4) return { ...matches[2], file: Buffer.from('fake'), hasVideo: false };
+      return winner;
+    });
+    expect((await prepare()).source).toBe(winner);
+    expect(lookup.mock.calls.map(args => args[0])).toEqual([2, 3, 4, 5]);
+    expect(warmup.warm).toHaveBeenCalledTimes(1);
+    expect(warmup.warm.mock.calls[0][0].source).toBe(winner);
+  });
+
+  it('falls back to the warm target when a matching torrent cannot yield a movie file', async () => {
+    const forMovie = jest
+      .fn()
+      .mockResolvedValueOnce(null)
+      .mockImplementation(movieTargets.forMovie);
+    const { warm, matches, prepare, lookup, warmup } = audioRace({ forMovie });
+    lookup.mockResolvedValue({ ...matches[0], file: Buffer.from('torrent'), hasVideo: true });
+    expect((await prepare()).source).toBe(warm);
+    expect(forMovie).toHaveBeenCalledTimes(2);
+    expect(warmup.warm).toHaveBeenCalledTimes(1);
+    expect(warmup.warm.mock.calls[0][0].source).toBe(warm);
+  });
+
+  it('keeps the warmed source if no Italian lookup succeeds', async () => {
+    const { warm, prepare, lookup } = audioRace();
+    lookup.mockRejectedValue(Error('no metadata'));
+    expect((await prepare()).source).toBe(warm);
+  });
+
+  it('bounds the time spent waiting on slow matches before returning the warm fallback', async () => {
+    jest.useFakeTimers();
+    try {
+      const { warm, prepare, lookup } = audioRace();
+      lookup.mockReturnValue(new Promise(() => {}));
+      const pending = prepare();
+      await jest.advanceTimersByTimeAsync(1501);
+      expect((await pending).source).toBe(warm);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('does not replace the live slot after the viewer navigates away', async () => {
+    const { prepare, lookup, warmup } = audioRace();
+    const controller = new AbortController();
+    lookup.mockImplementation(async () => {
+      controller.abort();
+    });
+    await expect(prepare(controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(warmup.warm).not.toHaveBeenCalled();
+  });
+
+  it('takes the requested quality among Italian matches whose files are known', async () => {
+    const warm = { ...candidate(1, 9000, true), audioLangProbed: ['en'], quality: Quality['4K'] };
+    // Ranked first, but of unknown quality
+    const unknown = { ...candidate(2, 8000), audioLangEstimate: ['it'] };
+    const uhd = { ...candidate(3, 7000), audioLangEstimate: ['it'], quality: Quality['4K'] };
+    const service = new PlayablePreparationService({
+      mediaService: {
+        getMovieByMediaId: jest.fn().mockResolvedValue({ local: { id: 7 } }),
+      } as never,
+      sourceService: movieService([warm, unknown, uhd]) as never,
+      // The English 4K file is already downloaded, so it is picked before the language search
+      storage: storageOf(id => (id === 1 ? { videoCompletedAt: new Date() } : null)) as never,
+      targets: movieTargets as never,
+    });
+    const prepared = await service.prepare(
+      { kind: 'movie', mediaId: 42 },
+      {
+        ...warmOptions(),
+        preferences: { quality: Quality['4K'], allowHevc: true, audioLanguage: 'it' },
+      }
+    );
+    expect(prepared.source).toBe(uhd);
+  });
+
+  it('respects a manually selected source even with a different audio preference', async () => {
+    const { warm, prepare, lookup } = audioRace();
+    expect((await prepare(undefined, warm.id)).source).toBe(warm);
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
   /** A media-load client where only sources of at most `room` bytes fit. */
   const roomFor = (room: number) => ({
     ...storageOf(() => null),
@@ -1023,6 +1247,26 @@ describe('PlayablePreparationService', () => {
       const other = candidate(1, 1);
       const picked = { ...candidate(2, 9), ...fields };
       expect((await prepareChosen([other, picked], 2)).source).toBe(other);
+    });
+
+    it('starts it from its peers when its file list is unknown, without asking the caches', async () => {
+      const best = candidate(1, 9);
+      const picked = { ...candidate(2, 1), file: null };
+      const sourceService = movieService([best, picked]);
+      const forMovie = jest.fn().mockImplementation(movieTargets.forMovie);
+      const prepared = await new PlayablePreparationService({
+        mediaService: {
+          getMovieByMediaId: jest.fn().mockResolvedValue({ local: { id: 7 } }),
+        } as never,
+        sourceService: sourceService as never,
+        targets: { ...movieTargets, forMovie } as never,
+      }).prepare(
+        { kind: 'movie', mediaId: 42 },
+        { ...warmOptions(), preferences: { quality: 'auto', allowHevc: false }, sourceId: 2 }
+      );
+      expect(prepared.source).toBe(picked);
+      expect(forMovie).toHaveBeenCalledWith(7, picked);
+      expect(sourceService.processSourceMetadata).not.toHaveBeenCalled();
     });
 
     it('falls back to a source that fits when it is too large for storage', async () => {

@@ -8,6 +8,11 @@ export interface SwarmCounts {
   complete: number;
   /** Leechers */
   incomplete: number;
+  /**
+   * When no tracker reported anyone: the distinct peers a DHT lookup found, seeders and leechers
+   * alike (the DHT doesn't tell them apart). Absent when not looked up. Since 1.6.
+   */
+  dhtPeers?: number;
 }
 
 /** `vpn_required`: the service's VPN check is on and its connection is not protected. */
@@ -121,6 +126,13 @@ export interface PlaybackHealth {
    * then, so the stall says nothing about this one. Absent from older engines: protected.
    */
   networkProtected?: boolean;
+  /**
+   * Its download is held back for whoever is watching, so its speed says nothing about it. Since
+   * 1.7.
+   */
+  paused?: boolean;
+  /** Bytes its torrent or direct link has so far, unfinished pieces included. */
+  downloadedBytes?: number;
 }
 
 export interface WarmupResult {
@@ -281,6 +293,50 @@ export type StorageRemovalResult =
     }
   | { status: 'removed'; bytes: number };
 
+/**
+ * Owner keys of the warmup claims a better picture is fetched with while its viewer plays another
+ * source start with this. Such a source may download beside a stream that is still incomplete, as
+ * long as that stream has its read-ahead (since 1.7).
+ */
+export const UPGRADE_CLAIM_PREFIX = 'better-video:';
+
+const RACE_CLAIM_PREFIX = 'race:';
+
+/**
+ * The owner key of the warmup claims a race of `size` sources is run with. Each racing source is
+ * held to the same speed, its equal share of the download limit, until the claim is released.
+ */
+export const raceClaimKey = (size: number, id: string): string =>
+  `${RACE_CLAIM_PREFIX}${size}:${id}`;
+
+/** How many sources race with this owner key; null when it is not a race's. */
+export function raceSizeOf(ownerKey: string): number | null {
+  if (!ownerKey.startsWith(RACE_CLAIM_PREFIX)) return null;
+  const size = Number.parseInt(ownerKey.slice(RACE_CLAIM_PREFIX.length), 10);
+  return size >= 1 ? size : null;
+}
+
+/**
+ * Whether playback from `startSeconds` can run to `endSeconds` on verified bytes alone, by the
+ * container's own index (Matroska cues, MP4 sample tables, HLS segments).
+ */
+export interface TimeCoverage {
+  /**
+   * How far verified bytes reach without a hole, in seconds, counted from the keyframe before
+   * `startSeconds`; null when the file has no usable index, or it isn't downloaded yet.
+   */
+  verifiedThroughSeconds: number | null;
+  /** The whole interval, with its keyframe, audio and the container's index, is verified. */
+  covered: boolean;
+  /** The file's length by its container; null when unknown. */
+  durationSeconds: number | null;
+  /**
+   * Bytes of the file (`end` exclusive) the interval needs, to claim them: the index alone while
+   * that is what is missing. Empty when unknown.
+   */
+  ranges: Array<{ start: number; end: number }>;
+}
+
 type SourceInput = { sourceId: number };
 type PieceRangeInput = SourceInput & { filePath: string; firstPiece: number; lastPiece: number };
 
@@ -368,6 +424,29 @@ export interface RemuxSubtitleTrack {
   isDefault: boolean;
   forced: boolean;
   hearingImpaired: boolean;
+  /**
+   * Where the track comes from (since 1.7); absent means embedded in the file. A file track's
+   * `path` is a layout path of the source (never a URL), and its `subtitleIndex` is assigned by
+   * the backend rather than being a position among the file's subtitle streams.
+   */
+  source?: { kind: 'embedded' } | { kind: 'file'; path: string };
+}
+
+/**
+ * An audio track taken from another file (B) and laid onto this one's timeline by a sync map:
+ * B's audio cut into the map's pieces, each moved and re-timed (`atempo`, pitch kept), silence
+ * where B has nothing. Always converted to AC-3.
+ */
+export interface RemuxSyncedTrack {
+  /** The file the track comes from; it must be stored and complete when the remux runs. */
+  source: TargetRef;
+  /** Index among B's audio streams (`1:a:N`). */
+  audioIndex: number;
+  /** The sync map from this file (A) to B, as measured (`SyncMeasurement.pieces`). */
+  pieces: SyncMapPiece[];
+  channels: number | null;
+  language: string | null;
+  title: string | null;
 }
 
 /** What a remux keeps, decided by the backend from the file's probe. */
@@ -378,6 +457,12 @@ export interface RemuxPlan {
   subtitles: RemuxSubtitleTrack[];
   /** Duration of the source, to check the finished remux against. */
   durationSeconds: number;
+  /**
+   * Tracks from other files, after `audio` in the remux. A remux asked for with different
+   * synced tracks than it was built with is built again, when every file it reads is still
+   * downloaded (see `RemuxStatus.synced`).
+   */
+  synced?: RemuxSyncedTrack[];
 }
 
 /** A subtitle sidecar of a remux, read with `readRemux` by `name`. */
@@ -390,6 +475,8 @@ export interface RemuxSidecar extends RemuxSubtitleTrack {
 export type RemuxState = 'queued' | 'running' | 'complete' | 'failed';
 
 export interface RemuxStatus {
+  /** False only on a request deferred while another plan remains in use or inputs are missing. Retry after it settles. */
+  planAccepted?: false;
   sourceId: number;
   filePath: string;
   state: RemuxState;
@@ -401,13 +488,109 @@ export interface RemuxStatus {
   bytes: number;
   /** Sidecars written so far (all of them once complete). */
   subtitles: RemuxSidecar[];
+  /**
+   * The synced tracks this remux is built with, after the plan's own audio (1.6). A request with
+   * other synced tracks is only taken while every file it reads is still downloaded; otherwise
+   * the remux keeps these.
+   */
+  synced?: RemuxSyncedTrack[];
   error?: string;
+}
+
+/** One audio track of a stored file, by its position among the file's audio streams. */
+export interface SyncTrack {
+  target: TargetRef;
+  audioIndex: number;
+}
+
+/**
+ * A sync measurement: where A's audio is in B's. `b.audioIndex` is the track compared with A's
+ * (B's original-language track when it has one: the bridge, else the dub itself); `dubIndex`, when
+ * set, is the track the map is then moved onto. `video` also checks the map against both files'
+ * pictures.
+ */
+export interface SyncRequest {
+  a: SyncTrack;
+  b: SyncTrack & { dubIndex?: number };
+  video?: boolean;
+  /** Measure with denser, shorter windows: the map was reported out of sync. */
+  dense?: boolean;
+}
+
+/** How soon a measurement is wanted: its source plays next, or any time. */
+export type SyncPriority = 'next' | 'background';
+
+/** `tB = bStart + (tA − aStart) × rate` for `tA` in `[aStart, aEnd)`; seconds. */
+export interface SyncMapPiece {
+  aStart: number;
+  aEnd: number;
+  bStart: number;
+  rate: number;
+}
+
+export type SyncRejection = 'duration' | 'no-match' | 'low-confidence' | 'video-disagrees';
+
+export interface SyncMeasurement {
+  /** Empty when rejected. Gaps between pieces have no B audio. */
+  pieces: SyncMapPiece[];
+  confidence: number;
+  rejected: SyncRejection | null;
+  method: 'audio-onsets';
+  /** Version of the measuring code: maps from older versions may be measured again. */
+  version: number;
+  windows: number;
+  inliers: number;
+  /** The dub's shift from the bridge, when the map was moved onto `dubIndex`. */
+  track?: { shift: number; windows: number; matched: number; spread: number };
+  /** The video check, when asked for. */
+  video?: {
+    verdict: 'agrees' | 'disagrees' | 'unconfirmed';
+    windows: number;
+    usable: number;
+    matched: number;
+    /** B's pictures relative to its audio, after A's: reported, not applied. */
+    skew: number;
+    spread: number;
+    cutsSnapped: number;
+    cutsAmbiguous: number;
+  };
+}
+
+export type SyncState = 'queued' | 'running' | 'complete' | 'failed';
+
+export interface SyncStatus {
+  /** {@link syncKey} of the request. */
+  key: string;
+  request: SyncRequest;
+  state: SyncState;
+  priority: SyncPriority;
+  /** Set once complete. */
+  result?: SyncMeasurement;
+  /** Why it failed (a file unreadable, FFmpeg's error). */
+  error?: string;
+}
+
+/** The key a measurement is known by: the same tracks of the same files. */
+export function syncKey(request: SyncRequest): string {
+  const { a, b } = request;
+  return JSON.stringify([
+    a.target.sourceId,
+    a.target.filePath,
+    a.audioIndex,
+    b.target.sourceId,
+    b.target.filePath,
+    b.audioIndex,
+    b.dubIndex ?? null,
+    !!request.video,
+    // Only when set, so keys from before stay
+    ...(request.dense ? ['dense'] : []),
+  ]);
 }
 
 /** A remux file name that is not part of the remux. */
 export type RemuxReadError = MediaLoadError | 'remux_not_found';
 
-export const mediaLoad = contract('media-load', '1.5', {
+export const mediaLoad = contract('media-load', '1.7', {
   /**
    * The key that encrypts media and the service's records (the backend's `SOURCE_SECURITY_KEY`).
    * The host sends it on every connection, before the configuration; engine calls wait for it.
@@ -417,8 +600,12 @@ export const mediaLoad = contract('media-load', '1.5', {
   /**
    * Seeders and leechers for a v1 (40-hex) or v2 (64-hex) info hash. Requests within a short
    * window share one multi-hash scrape per tracker, and results are reused for a minute.
+   * `trackers` (since 1.6): the source's own, from its magnet, asked on top of the configured
+   * ones. When no tracker reports anyone, a DHT lookup counts the peers (`dhtPeers`).
    */
-  swarmStats: call<{ hash: string }, SwarmCounts, SwarmStatsError>({ dedupe: true }),
+  swarmStats: call<{ hash: string; trackers?: string[] }, SwarmCounts, SwarmStatsError>({
+    dedupe: true,
+  }),
 
   /** Store or refresh a source descriptor; later calls name the source by id. */
   putSource: call<{ source: SourceDescriptor }, void>(),
@@ -461,6 +648,16 @@ export const mediaLoad = contract('media-load', '1.5', {
   promoteSource: call<{ target: TargetRef; ownerKey: string }, boolean, MediaLoadError>(),
   isRangeVerified: call<PieceRangeInput, boolean>(),
   rangeProgress: call<PieceRangeInput, WarmupRangeProgress>(),
+  /** Reads verified bytes only and claims nothing. The interval starts at a time or a fraction. */
+  timeCoverage: call<
+    SourceInput & {
+      filePath: string;
+      start: { seconds: number } | { fraction: number };
+      /** Length of the interval; it ends at the file's end when that comes first. */
+      seconds: number;
+    },
+    TimeCoverage
+  >({ since: 7 }),
 
   /** Sources with an open stream; `playbackChanged` reports every change after this. */
   playbackActivity: call<void, { activeSourceIds: number[] }>(),
@@ -543,10 +740,25 @@ export const mediaLoad = contract('media-load', '1.5', {
   /** A remux progressed (a segment or sidecar was written), finished or failed. */
   remuxChanged: event<RemuxStatus>({ since: 2 }),
   /**
+   * Queue a sync measurement (A's audio found in B's, the map from A's time to B's), or raise the
+   * priority of the one queued. Measurements run one at a time at the lowest CPU priority. A
+   * finished one is kept for a while: the caller stores its result.
+   */
+  requestSync: call<{ request: SyncRequest; priority: SyncPriority }, SyncStatus, MediaLoadError>({
+    since: 6,
+  }),
+  /** A measurement by key, or null when unknown (never asked, or forgotten since). */
+  syncStatus: call<{ key: string }, SyncStatus | null>({ since: 6 }),
+  /** A measurement started, finished or failed. */
+  syncChanged: event<SyncStatus>({ since: 6 }),
+  /**
    * A file of a target's remux, honouring `Range`: `index.m3u8` (the playlist, segment URIs
    * relative to it), an HLS segment, or a subtitle sidecar.
    */
-  readRemux: bytes<{ sourceId: number; filePath: string; name: string }, RemuxReadError>({
+  readRemux: bytes<
+    { sourceId: number; filePath: string; name: string; grantExpiresAt?: number },
+    RemuxReadError
+  >({
     since: 2,
     status: { remux_not_found: 404, unknown_source: 409 },
   }),

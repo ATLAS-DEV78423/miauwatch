@@ -12,6 +12,7 @@ import {
   withDefaultLanguagePreferences,
 } from '@mytypes/language-preferences.types';
 import type { UserRepository } from '@repositories/user.repository';
+import { applyLimits, type SourceLimits } from '@services/playback/source-filters';
 import { traced } from '@utils/tracing.util';
 
 /** PNG files start with these eight bytes. */
@@ -41,6 +42,14 @@ export function isPng(image: Uint8Array): boolean {
   );
 }
 
+/** A user's playback limits, as source choice takes them. */
+function limitsOf(user: Pick<User, 'maxBitrateKbps' | 'maxVideoQuality'>): SourceLimits {
+  return {
+    ...(user.maxVideoQuality ? { maxVideoQuality: user.maxVideoQuality } : {}),
+    ...(user.maxBitrateKbps ? { maxBitrateKbps: user.maxBitrateKbps } : {}),
+  };
+}
+
 /**
  * Owns a profile's name, Plushie look and pre-rendered avatar image.
  *
@@ -49,6 +58,8 @@ export function isPng(image: Uint8Array): boolean {
  */
 export class ProfileService {
   private readonly userRepository: UserRepository;
+  /** Each viewer's playback limits, so every playback request applies them without a read. */
+  private readonly limits = new Map<string, SourceLimits>();
 
   constructor(
     db: Database,
@@ -110,6 +121,44 @@ export class ProfileService {
   @traced('ProfileService')
   async updateShowSourceStats(userId: string, showSourceStats: boolean): Promise<User | null> {
     return this.userRepository.update(userId, { showSourceStats });
+  }
+
+  @traced('ProfileService')
+  async updatePlaybackLimits(
+    userId: string,
+    limits: { maxVideoQuality?: User['maxVideoQuality']; maxBitrateKbps?: number | null }
+  ): Promise<User | null> {
+    const updated = await this.userRepository.update(userId, limits);
+    if (updated) this.limits.set(userId, limitsOf(updated));
+    return updated;
+  }
+
+  /** The viewer's playback limits: read once, then kept as they are saved here. */
+  async playbackLimits(userId: string): Promise<SourceLimits> {
+    const known = this.limits.get(userId);
+    if (known) return known;
+    const user = await this.userRepository.findById(userId);
+    // Saved while this read was under way: what was read may be older
+    const saved = this.limits.get(userId);
+    if (saved) return saved;
+    const limits = user ? limitsOf(user) : {};
+    this.limits.set(userId, limits);
+    return limits;
+  }
+
+  /** The limits `playbackLimits` already read for this viewer, if any. */
+  knownPlaybackLimits(userId: string): SourceLimits | undefined {
+    return this.limits.get(userId);
+  }
+
+  /** `preferences` held to the viewer's playback limits (see `applyLimits`). */
+  async withPlaybackLimits<P extends SourceLimits>(userId: string, preferences: P): Promise<P> {
+    return applyLimits(preferences, await this.playbackLimits(userId));
+  }
+
+  @traced('ProfileService')
+  async updateDualSourceOffer(userId: string, dualSourceOffer: boolean): Promise<User | null> {
+    return this.userRepository.update(userId, { dualSourceOffer });
   }
 
   @traced('ProfileService')

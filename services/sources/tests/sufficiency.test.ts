@@ -1,4 +1,5 @@
 import type { SourceCandidate, SourceSearchRequest } from '@miauwatch/service-contracts';
+import { Language } from '@miauwatch/source-metadata-extractor';
 import { expect, it } from 'bun:test';
 
 import { isSufficient } from '../src/planner/sufficiency';
@@ -12,6 +13,37 @@ const request: SourceSearchRequest = {
 const candidate = (extra: Partial<SourceCandidate>) =>
   ({ broadcasters: 20, season: 1, ...extra }) as SourceCandidate;
 const cfg = { minSeeders: 5, movieMinHealthy: 2 };
+
+it('does not stop for two foreign providers, and checks audio before preferring a direct link', () => {
+  const movie = {
+    ...request,
+    media: { ...request.media, kind: 'movie' as const },
+    audioLanguage: 'it',
+    acceptHttp: true,
+  };
+  const english = ['a', 'b'].map(provider => candidate({ provider, language: [Language.ENGLISH] }));
+  expect(isSufficient(movie, english, cfg)).toBe(false);
+  const italian = english.map(c => ({ ...c, language: [Language.ITALIAN] }));
+  expect(isSufficient(movie, italian, cfg)).toBe(true);
+  expect(
+    isSufficient(
+      movie,
+      italian.map(c => ({ ...c, broadcasters: 0 })),
+      cfg
+    )
+  ).toBe(false);
+  const prefer = { ...movie, preferHttp: true };
+  expect(isSufficient(prefer, italian, cfg)).toBe(false);
+  const direct = candidate({ transport: 'http', broadcasters: 0, language: [Language.ITALIAN] });
+  expect(isSufficient(prefer, [direct], cfg)).toBe(true);
+  expect(
+    isSufficient(
+      { ...request, audioLanguage: 'it' },
+      [candidate({ episode: 3, language: [Language.ENGLISH] })],
+      cfg
+    )
+  ).toBe(false);
+});
 
 it('takes a healthy season pack as enough for a show', () => {
   expect(isSufficient(request, [candidate({ batch: true })], cfg)).toBe(true);

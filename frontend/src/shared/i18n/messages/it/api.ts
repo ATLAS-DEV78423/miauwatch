@@ -36,6 +36,7 @@ export const api: Translation<typeof english> = {
   'api.failedToLoadAudioSources': 'Impossibile caricare le fonti del titolo',
   'api.failedToSearchAudioSources': 'Impossibile cercare fonti in quella lingua',
   'api.failedToSearchSubtitles': 'Impossibile cercare i sottotitoli',
+  'api.failedToReportOutOfSync': 'Impossibile segnalare l’audio',
   'api.failedToStartPlayback': 'Impossibile avviare la riproduzione',
   'api.failedToUpdatePlaybackPreparationIntent':
     'Impossibile aggiornare la richiesta di preparazione',

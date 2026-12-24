@@ -209,6 +209,9 @@ describe('auth routes account creation', () => {
       languagePreferences: DEFAULT_LANGUAGE_PREFERENCES,
       watchOnce: false,
       showSourceStats: false,
+      dualSourceOffer: true,
+      maxVideoQuality: null,
+      maxBitrateKbps: null,
     });
   });
 

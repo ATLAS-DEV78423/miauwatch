@@ -9,6 +9,7 @@ export {
   GLUETUN_HEALTH_URL,
   type GluetunState,
   NORDVPN_INSIGHTS_URL,
+  tunnelCarriesTraffic,
   vpnConfigVariables,
   VpnGuard,
   type VpnGuardOptions,

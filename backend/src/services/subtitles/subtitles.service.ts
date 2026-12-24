@@ -14,6 +14,7 @@ import type { RequestService } from '@services/request/request.service';
 import { isHttpSource } from '@services/source/source-transport';
 import { isVideoFile } from '@services/source/video-files';
 import type { SourcesClientService } from '@services/sources-client/sources-client.service';
+import { streamLanguageCode } from '@utils/stream-language.util';
 
 import {
   type ExternalSubtitleFetcher,
@@ -227,6 +228,20 @@ export class SubtitlesService {
     const resolved = await this.streamService.resolvePlaybackTarget(grant);
     if (!resolved) throw new SubtitleAccessError('Playback source is unavailable');
     const { source } = resolved.target;
+    // CP3.2: a rendition sidecar (local, no expiry) wins over the same track arriving via
+    // HttpLink.subtitles; embedded tracks never dedupe (existing no-dedup behavior). The
+    // key normalizes both languages (eng/en-US -> en; und/unrecognized -> und) without
+    // mutating the displayed candidate languages.
+    const dedupeLanguage = (tag: string): string => {
+      const code = streamLanguageCode(tag);
+      if (code === 'und') return code;
+      try {
+        return new Intl.DisplayNames(['en'], { type: 'language' }).of(code) === code ? 'und' : code;
+      } catch {
+        return 'und';
+      }
+    };
+    const sidecarKeys = new Set<string>();
     const local: SubtitleCandidate[] = [];
     // Both at once: a slow probe of the file doesn't hold back the provider's tracks.
     const discovering = this.sourceSubtitles.discover(resolved.target);
@@ -260,6 +275,8 @@ export class SubtitlesService {
           playableKey: grant.playableKey,
           expiresAt: grant.expiresAt.getTime(),
         });
+        if (track.provider === 'torrent' && !track.forced)
+          sidecarKeys.add(`${dedupeLanguage(track.language)}:${track.hearingImpaired}`);
         local.push(candidate);
       }
       this.prune();
@@ -272,6 +289,8 @@ export class SubtitlesService {
     }
     try {
       for (const { candidate, track } of await providing) {
+        if (sidecarKeys.has(`${dedupeLanguage(candidate.language)}:${candidate.hearingImpaired}`))
+          continue;
         this.candidates.set(candidate.id, {
           candidate,
           fileId: candidate.fileId,

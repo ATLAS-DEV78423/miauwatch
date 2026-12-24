@@ -23,7 +23,7 @@ import type { EngineConfig } from '../engine-config';
 import { claimStartPriority } from '../torrent-priority';
 import { claimInput, type ClaimSelection } from './claim-selection';
 import type { CompletionTracker } from './completion-tracker';
-import { PLAYBACK_CLAIM } from './constants';
+import { PLAYBACK_CLAIM, RESUME_HEADER_BYTES } from './constants';
 import {
   assertFileInLayout,
   createEncryptedLayout,
@@ -344,17 +344,19 @@ export class DownloadLifecycle {
     const pad =
       this.config.getOrThrow('STORAGE_PAD_FILE_SIZES') && (layout.encryptionVersion ?? 2) !== 1;
     const onDisk = (length: number) => (pad && length > 0 ? paddedLength(length) : length);
-    // A sparse warmup writes only its windows and padding. Keep the whole-file estimate
-    // for other owners, promotion, and filesystems that may allocate holes physically.
+    // A sparse warmup writes only its windows and padding, and so do the other warmups of the file
+    // (two races can try one source). Keep the whole-file estimate for owners that want the whole
+    // file, promotion, and filesystems that may allocate holes physically.
+    const others = live.filter(
+      item =>
+        item.path === filePath && (item.kind !== claim.kind || item.ownerKey !== claim.ownerKey)
+    );
     if (
       claim.kind === 'warmup' &&
       claim.rangeEnd != null &&
       options.reservedBytes !== undefined &&
       this.storageService.getAllocationMode() === 'sparse' &&
-      !live.some(
-        item =>
-          item.path === filePath && (item.kind !== claim.kind || item.ownerKey !== claim.ownerKey)
-      )
+      others.every(item => item.kind === 'warmup' && item.rangeEnd != null)
     ) {
       // The reservation is a target for the whole source (charged as the larger of it and what
       // is on disk), so start from what the source already holds, unclaimed files and this
@@ -389,6 +391,11 @@ export class DownloadLifecycle {
       // The boundary allowance below covers the main range. Allow two more boundaries each for
       // the optional header and tail.
       let pending = options.reservedBytes + 4 * layout.pieceLength + (await missingPadding(file));
+      for (const { rangeStart, rangeEnd } of others) {
+        pending += Math.max(0, rangeEnd! - (rangeStart ?? 0)) + 2 * layout.pieceLength;
+        // A resume keeps the file's header too (see `ClaimSelection`)
+        if (rangeStart) pending += RESUME_HEADER_BYTES + 2 * layout.pieceLength;
+      }
       for (const other of files.slice(1))
         pending += Math.max(0, other!.length - written(other!)) + (await missingPadding(other!));
       // The file's first and last pieces can open the files next to it. Their data stays within

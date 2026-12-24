@@ -11,6 +11,7 @@ import { migrations, TORRENTIO_ID } from '../src/db/migrations';
 import { HttpClient } from '../src/http/http-client';
 import {
   capsOf,
+  flaggedLanguages,
   normalizeManifestUrl,
   parseManifest,
   streamToResult,
@@ -237,10 +238,12 @@ it('turns torrent and http streams into results and skips the rest', () => {
     title: 'Example.Movie.2020.2160p',
     link: { url: 'https://debrid.example/x', headers: {} },
     size: undefined,
+    // Links saved before the extension was added are renewed by this name
+    formerFile: 'Example.Movie.2020.2160p',
     imdbid: 'tt0000001',
     category: 'Movies',
     // `/x` names no file: the release names it.
-    files: ['Example.Movie.2020.2160p'],
+    files: ['Example.Movie.2020.2160p.mkv'],
   });
   expect(trailer).toBeNull();
   // Without a size in the text, the file's size stands in.
@@ -251,6 +254,40 @@ it('turns torrent and http streams into results and skips the rest', () => {
       'tv'
     )
   ).toMatchObject({ title: 'Name', size: 1234, category: 'TV' });
+});
+
+it("names the languages a stream's flags mark, without renaming a direct link's file", () => {
+  const easyStreams = streamToResult(
+    {
+      name: '💩 Low Quality',
+      title: '📁 Better Call Saul S01E01\n🗣️ 🇮🇹\n🔍 CinemaCity 📡 EasyStreams',
+      url: 'https://cdn.example/master.m3u8',
+    },
+    'tt3032476',
+    'tv',
+    { season: 1, ep: 1 }
+  );
+  expect(easyStreams).toMatchObject({
+    title: 'Better Call Saul S01E01 ITA',
+    // Named, and so keyed, as before the flags were read
+    files: ['Better Call Saul S01E01.ts'],
+  });
+  expect(flaggedLanguages('🇬🇧 / 🇮🇹 / 🇧🇷\nSubs: 🇫🇷 🇩🇪\n🇺🇸')).toEqual(['ENG', 'ITA', 'PORTUGUESE']);
+  // A language the name already gives is not repeated; a flag no language stands for adds none
+  expect(
+    streamToResult({ infoHash: HASH_A, title: 'Film.2020.ITA.1080p\n🇮🇹 🇪🇺 👤 4' }, 'tt1', 'movie')
+  ).toMatchObject({ title: 'Film.2020.ITA.1080p', seeders: 4 });
+  // A title holding the letters "sub" is no subtitle line
+  expect(flaggedLanguages('The Substance (2024) 🇮🇹\nSub ITA: 🇫🇷')).toEqual(['ITA']);
+  // A torrent named by its own file stays one file, not a pack, once its flag adds ITA
+  const named = streamToResult(
+    { infoHash: HASH_A, name: 'Addon 🇮🇹', behaviorHints: { filename: 'Show.1080p.mkv' } },
+    'tt1',
+    'tv',
+    { season: 2, ep: 5 }
+  );
+  expect(named).toMatchObject({ title: 'Show.1080p.mkv ITA', season: 2, episode: 5 });
+  expect(named?.files).toBeUndefined();
 });
 
 it('carries standard addon subtitles and the miauwatch skip on an http stream', () => {
@@ -886,4 +923,91 @@ it('suggests languages from the installed manifest and retains the default acros
   expect(changed.settingsSchema.find(s => s.name === 'targetLanguages')?.default).toBe('it');
   const multi = await client.addStremioProvider({ url: 'https://multi.example/manifest.json' });
   expect(multi.settingsSchema.find(s => s.name === 'targetLanguages')?.default).toBe('es,en');
+});
+
+/** HdHub's shape: bracketed facts, then a release name cut at some length, then what it holds. */
+const direct = (description: string, url: string, extra: Record<string, unknown> = {}) =>
+  streamToResult(
+    { name: '4KHDHub 1080p', description, url, behaviorHints: { videoSize: 3e9 }, ...extra },
+    'tt1',
+    'movie'
+  );
+
+it('names a direct link by the release its facts are written before', () => {
+  expect(
+    direct(
+      '[PixelDrain] [💾 2.7GB] The.Departed.2006.1080p.BluRay.Hindi.English.DD.2.0.x264.ESubs.mkv\nHindi\npixeldrain | HdHub',
+      'https://pixeldrain.example/api/file/abc?download'
+    )
+  ).toMatchObject({
+    title: 'The.Departed.2006.1080p.BluRay.Hindi.English.DD.2.0.x264.ESubs.mkv',
+    files: ['The.Departed.2006.1080p.BluRay.Hindi.English.DD.2.0.x264.ESubs.mkv'],
+  });
+});
+
+it('reads past the facts bracketed before a name for direct links only', () => {
+  const text = '[Host] [💾 6 GB] [Group] Movie.2020.1080p\nMovie 2020';
+  // Brackets after the last fact belong to the name
+  expect(direct(text, 'https://files.example/abc')!.title).toBe('[Group] Movie.2020.1080p');
+  expect(streamToResult({ title: text, infoHash: HASH_A }, 'tt1', 'movie')!.title).toBe(
+    'Movie 2020'
+  );
+});
+
+it('takes no long time over brackets that never close', () => {
+  const started = performance.now();
+  direct(`[${'💾'.repeat(200_000)}\nMovie 2020`, 'https://files.example/abc');
+  direct(`${'[a]'.repeat(100_000)}[💾\nMovie 2020`, 'https://files.example/abc');
+  expect(performance.now() - started).toBeLessThan(2_000);
+});
+
+it('completes a direct link name the addon cut short', () => {
+  const cutExtension = direct(
+    '[PixelDrain] [💾 3.35 GB] Prisoners (2013) 1080p BluRay [Hindi DDP 2.0 + English DDP 5.1] x265 (H4XO-4kHdHub.com).m\nHindi DDP 2.0 + English DDP 5.1\npixeldrain | 4KHDHub',
+    'https://pixeldrain.example/api/file/abc'
+  );
+  expect(cutExtension!.files).toEqual([
+    'Prisoners (2013) 1080p BluRay [Hindi DDP 2.0 + English DDP 5.1] x265 (H4XO-4kHdHub.com).mkv',
+  ]);
+  const cutLanguages = direct(
+    '[FSL] [💾 6 GB] Se7en (1995) 1080p BluRay x265 [Hindi NF DDP 2.0 128kbps + En\nHindi, English, BluRay\nFSL | 4KHDHub',
+    'https://files.example/abc'
+  );
+  expect(cutLanguages!.title).toBe(
+    'Se7en (1995) 1080p BluRay x265 [Hindi NF DDP 2.0 128kbps + En ENG'
+  );
+});
+
+it('takes no language from the subtitles or the name of a direct link', () => {
+  expect(
+    direct(
+      '[Host] [💾 6 GB] The Movie 2020 1080p\nSubs: English, French\nHindi',
+      'https://files.example/abc'
+    )!.title
+  ).toBe('The Movie 2020 1080p HINDI');
+  expect(direct('The French Movie 2020 1080p', 'https://files.example/abc')!.title).toBe(
+    'The French Movie 2020 1080p'
+  );
+  expect(
+    direct('💾3Mbps | Movie\n1080p | 🔊 Eng', 'https://files.example/1080p.m3u8')
+  ).toMatchObject({ title: '4KHDHub 1080p ENG', files: ['4KHDHub 1080p.ts'] });
+});
+
+it('leaves out download pages and keeps the names of files that are no video', () => {
+  const line = '[HubCloud] [💾 9 GB] Movie 2020 1080p.mkv\nEnglish';
+  expect(direct(line, 'https://hubcloud.example/drive/abc')).toBeNull();
+  expect(direct(line, 'https://files.example/drive/abc')).not.toBeNull();
+  expect(direct('Movie 2020 1080p.zip', 'https://files.example/abc')!.files).toEqual([
+    'Movie 2020 1080p.zip',
+  ]);
+});
+
+it('keeps a torrent name in brackets and its languages as they were', () => {
+  expect(
+    streamToResult(
+      { title: '[Group] Title - 07 [1080p]\n👤 5 💾 1 GB 🔊 Eng', infoHash: HASH_A },
+      'tt1',
+      'movie'
+    )!.title
+  ).toBe('[Group] Title - 07 [1080p]');
 });

@@ -30,6 +30,7 @@ import { RefreshTokenRepository } from '@repositories/refresh-token.repository';
 import { SourceJourneyRepository } from '@repositories/source-journey.repository';
 import { StorageRepository } from '@repositories/storage.repository';
 import { StorageFileRepository } from '@repositories/storage-file.repository';
+import { SyncMapRepository } from '@repositories/sync-map.repository';
 import { TitleEngagementRepository } from '@repositories/title-engagement.repository';
 import { TVShowRepository } from '@repositories/tvshow.repository';
 import { UserRepository } from '@repositories/user.repository';
@@ -134,6 +135,7 @@ export class Database {
   private sourceJourneyRepository: SourceJourneyRepository;
   private mediaVariantRepository: MediaVariantRepository;
   private providerStatsRepository: ProviderStatsRepository;
+  private syncMapRepository: SyncMapRepository;
 
   constructor(configurationService: ConfigurationService) {
     const encryptionService = new EncryptionService(
@@ -187,6 +189,7 @@ export class Database {
     this.sourceJourneyRepository = new SourceJourneyRepository(this);
     this.mediaVariantRepository = new MediaVariantRepository(this);
     this.providerStatsRepository = new ProviderStatsRepository(this);
+    this.syncMapRepository = new SyncMapRepository(this);
   }
 
   /**
@@ -302,6 +305,10 @@ export class Database {
 
   public getMediaProbeRepository() {
     return this.mediaProbeRepository;
+  }
+
+  public getSyncMapRepository() {
+    return this.syncMapRepository;
   }
 
   public getSourceJourneyRepository() {

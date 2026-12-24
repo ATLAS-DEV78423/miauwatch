@@ -1,5 +1,3 @@
-import { checkServerIdentity } from 'node:tls';
-
 import { publicAddress, type ResolveHost } from '@miauwatch/vpn-guard';
 
 import { ErrorWithStatus } from '../../lib/errors';
@@ -86,12 +84,10 @@ export async function guardedRequest(
       target = new URL(url);
       target.hostname = address.includes(':') ? `[${address}]` : address;
       headers.set('host', url.host);
-      const hostname = url.hostname.replace(/^\[|\]$/g, '');
-      init.tls = {
-        serverName: hostname,
-        checkServerIdentity: (_: string, certificate: Parameters<typeof checkServerIdentity>[1]) =>
-          checkServerIdentity(hostname, certificate),
-      };
+      // Bun checks the certificate against `serverName` itself, and keys its pooled
+      // connections by it. A `checkServerIdentity` callback would also stop it reusing them: a
+      // stream's layout, thousands of probes, then opens a connection each, which CDNs refuse.
+      init.tls = { serverName: url.hostname.replace(/^\[|\]$/g, '') };
       init.proxy = false;
     }
     const response = await options.fetch(target, init);
@@ -126,6 +122,9 @@ export async function guardedRequest(
 
 const contentRange = (response: Response) =>
   /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(response.headers.get('content-range') ?? '');
+
+export const isWebPage = (response: Response): boolean =>
+  /^\s*(text\/html|application\/xhtml\+xml)\b/i.test(response.headers.get('content-type') ?? '');
 
 export const contentLength = (response: Response): number =>
   Number(response.headers.get('content-length')) || 0;

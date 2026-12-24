@@ -34,7 +34,8 @@ export class DownloadStatus {
     private readonly storageService: StorageService,
     private readonly torrents: TorrentAttacher,
     private readonly playback: PlaybackState,
-    private readonly seeding: SeedScheduler
+    private readonly seeding: SeedScheduler,
+    private readonly isPaused: (sourceId: number) => boolean = () => false
   ) {}
 
   /**
@@ -53,6 +54,8 @@ export class DownloadStatus {
       hasMetadata: Boolean(layout || torrent?.ready),
       peers: torrent?.numPeers ?? 0,
       downloadSpeed: torrent?.downloadSpeed ?? 0,
+      ...(torrent ? { downloadedBytes: torrent.downloaded } : {}),
+      ...(this.isPaused(sourceId) ? { paused: true } : {}),
       blockedSince: this.playback.blockedSince(sourceId),
       lastDeliveryAt: this.playback.lastDelivery(sourceId),
       fileLength: (filePath && layout?.files.find(file => file.path === filePath)?.length) || null,

@@ -1,6 +1,7 @@
 import { VideoCodec } from '@miauwatch/source-metadata-extractor';
 
 import type { ContentSource } from '@entities/content-source.entity';
+import { QUALITIES } from '@entities/content-source.entity';
 import { knowsFiles } from '@services/source/source-transport';
 import { byPlaybackRank } from '@utils/streaming-score.util';
 
@@ -134,4 +135,72 @@ export function preferWithinBitrate(
     .filter(source => !fits(source))
     .sort((a, b) => (sizeOf(a) ?? 0) - (sizeOf(b) ?? 0));
   return [...sources.filter(fits), ...over];
+}
+
+/** The highest picture class a viewer asks sources to stay within (their profile setting). */
+export const MAX_VIDEO_QUALITIES = ['HD', 'FHD', '2K', '4K'] as const;
+export type MaxVideoQuality = (typeof MAX_VIDEO_QUALITIES)[number];
+
+/** A source's picture class, ranked as `QUALITIES` (SD 0 … 8K 5); -1 when unknown or 3D. */
+export const qualityRank = (source: Pick<ContentSource, 'quality'>) =>
+  source.quality && source.quality !== '3D' ? QUALITIES.indexOf(source.quality) : -1;
+
+/** The rank of the highest picture class `maxVideoQuality` allows. */
+export const maxQualityRank = (maxVideoQuality: MaxVideoQuality) =>
+  QUALITIES.indexOf(maxVideoQuality as ContentSource['quality'] & string);
+
+/** Whether a source's picture stays within the viewer's class; one of unknown class does. */
+export function fitsQuality(source: ContentSource, maxVideoQuality: MaxVideoQuality): boolean {
+  return qualityRank(source) <= maxQualityRank(maxVideoQuality);
+}
+
+/**
+ * Order sources for a viewer who wants no picture above `maxVideoQuality`: the ones within it keep
+ * their order, then the rest from the lowest class, so a title released only above it still plays.
+ */
+export function preferWithinQuality(
+  sources: ContentSource[],
+  maxVideoQuality: MaxVideoQuality
+): ContentSource[] {
+  const fits = (source: ContentSource) => fitsQuality(source, maxVideoQuality);
+  const over = sources
+    .filter(source => !fits(source))
+    .sort((a, b) => qualityRank(a) - qualityRank(b));
+  return [...sources.filter(fits), ...over];
+}
+
+/** The playback limits a source is held to: the picture class and the bitrate. */
+export interface SourceLimits {
+  maxVideoQuality?: MaxVideoQuality;
+  maxBitrateKbps?: number;
+}
+
+/**
+ * Whether a source stays within the viewer's limits: its class within `maxVideoQuality`, its
+ * bitrate (when the runtime is known) within `maxBitrateKbps`. What is unknown fits.
+ */
+export function withinLimits(
+  source: ContentSource,
+  { maxVideoQuality, maxBitrateKbps }: SourceLimits,
+  runtimeSeconds: number | undefined,
+  sizeOf: PlayedSize = wholeSource
+): boolean {
+  return (
+    (!maxVideoQuality || fitsQuality(source, maxVideoQuality)) &&
+    (!maxBitrateKbps ||
+      !runtimeSeconds ||
+      fitsBitrate(source, maxBitrateKbps, runtimeSeconds, sizeOf))
+  );
+}
+
+/**
+ * `preferences` held to the viewer's limits: each one the viewer set replaces the device's own (a
+ * TV's bitrate), the others stay as the device sent them.
+ */
+export function applyLimits<P extends SourceLimits>(preferences: P, limits: SourceLimits): P {
+  return {
+    ...preferences,
+    ...(limits.maxVideoQuality ? { maxVideoQuality: limits.maxVideoQuality } : {}),
+    ...(limits.maxBitrateKbps ? { maxBitrateKbps: limits.maxBitrateKbps } : {}),
+  };
 }

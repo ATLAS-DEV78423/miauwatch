@@ -1,5 +1,11 @@
 import type { SourceCandidate, SourceSearchRequest } from '@miauwatch/service-contracts';
-import { namesOtherTitle, parseAnimeRelease } from '@miauwatch/source-metadata-extractor';
+import {
+  namesOtherTitle,
+  parseAnimeRelease,
+  releaseLanguageCode,
+} from '@miauwatch/source-metadata-extractor';
+
+import { languageCode } from '../util/language';
 
 const VIDEO = /\.(?:mkv|mp4|avi|webm|m4v|ts)$/i;
 
@@ -39,12 +45,25 @@ export function isSufficient(
   candidates: SourceCandidate[],
   cfg: { minSeeders: number; movieMinHealthy: number; anime?: boolean }
 ): boolean {
-  const healthy = candidates.filter(c => c.broadcasters >= cfg.minSeeders || c.release === 'best');
+  // The number of unrelated releases says nothing about coverage for this viewer.
+  const wanted = languageCode(request.audioLanguage);
+  const preferHttp = request.preferHttp && request.acceptHttp && request.transport !== 'torrent';
+  candidates = candidates.filter(
+    c =>
+      (!wanted || c.language.some(tag => releaseLanguageCode(tag) === wanted)) &&
+      (!preferHttp || c.transport === 'http')
+  );
+  const healthy = candidates.filter(
+    c => c.transport === 'http' || c.broadcasters >= cfg.minSeeders || c.release === 'best'
+  );
   if (request.media.kind === 'movie')
     return (
+      ((wanted || preferHttp) && healthy.some(c => c.transport === 'http')) ||
       (healthy.length >= cfg.movieMinHealthy &&
         healthy.some(c => /FHD|4K|1080|2160/i.test(c.quality ?? ''))) ||
-      new Set(candidates.filter(c => c.matchedBy !== 'title').map(c => c.provider)).size >= 2
+      new Set(
+        (wanted ? healthy : candidates).filter(c => c.matchedBy !== 'title').map(c => c.provider)
+      ).size >= 2
     );
   // An anime pack is enough only when it is known to hold the episode: a listed file is numbered
   // as it, or an addon picked its file. Anime sites list complete-series packs (and spin-offs'

@@ -155,6 +155,24 @@ it('opens the breaker after three failures and persists cooldown', async () => {
   });
   db.close();
 });
+it('asks a provider that was only slow again within minutes', async () => {
+  const { client, admin, db } = setup(url => {
+    if (url.host === 'api.nordvpn.com') return Response.json({ protected: false });
+    throw new DOMException('The operation timed out.', 'TimeoutError');
+  });
+  useProviders(db, [{ id: 'tvapi', yaml: tvApi('tvapi', 'tv'), priority: 10 }]);
+  await ready(admin);
+  for (let i = 0; i < 3; i++) await collect(client.search(request));
+  const row = db
+    .query<
+      { cooldown_until: number },
+      []
+    >("SELECT cooldown_until FROM providers WHERE id='test-tvapi'")
+    .get()!;
+  expect(row.cooldown_until).toBeGreaterThan(Date.now());
+  expect(row.cooldown_until).toBeLessThanOrEqual(Date.now() + 60_000);
+  db.close();
+});
 it('keeps provider outcomes independent of failed history writes', async () => {
   let offline = false;
   const { client, admin, db } = setup(url => {
@@ -673,5 +691,24 @@ it('orders show evidence, language matches, category evidence, unrestricted and 
     })
   );
   expect([...new Set(calls)]).toEqual(['fallback', 'italian', 'general', 'category', 'show']);
+  db.close();
+});
+
+it('scopes supplemental coverage by language and HTTP preference across the service boundary', async () => {
+  const { client, admin, db } = setup(() => Response.json({ results: [] }));
+  useProviders(db, [{ id: 'a', yaml: idTitle('a', 'a'), priority: 10 }]);
+  await ready(admin);
+  const refresh = { ...request, supplemental: true, audioLanguage: 'it', acceptHttp: true };
+  await collect(client.search(request));
+  for (const [options, skipped] of [
+    [refresh, false],
+    [refresh, true],
+    [{ ...refresh, preferHttp: true }, false],
+    [{ ...refresh, audioLanguage: 'fr' }, false],
+    [{ ...refresh, supplemental: false }, false],
+  ] as const) {
+    const items = await collect(client.search(options));
+    expect(items.at(-1)).toMatchObject({ providersSkipped: skipped ? ['test-a'] : [] });
+  }
   db.close();
 });

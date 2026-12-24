@@ -1150,6 +1150,10 @@ describe('HomePage focus transitions', () => {
   it('polls discovery and escalates to details without removing its lease', () => {
     vi.useFakeTimers();
     currentSession.mockReturnValue('session');
+    currentUser.mockReturnValue({
+      id: 'viewer',
+      languagePreferences: { audio: { default: 'it', anime: null } },
+    });
     const updateIntent = vi.fn();
     useUpdateIntentMutation.mockReturnValue([updateIntent, {}]);
     const view = render(<HomePage />);
@@ -1162,7 +1166,12 @@ describe('HomePage focus transitions', () => {
       expect(updateIntent).toHaveBeenCalledTimes(2);
       fireEvent.click(screen.getByTestId('card-0'));
       expect(updateIntent).toHaveBeenLastCalledWith(
-        expect.objectContaining({ intent: expect.objectContaining({ view: 'details' }) })
+        expect.objectContaining({
+          intent: expect.objectContaining({
+            view: 'details',
+            preferences: expect.objectContaining({ audioLanguage: 'it' }),
+          }),
+        })
       );
       expect(removeIntent).not.toHaveBeenCalled();
     } finally {

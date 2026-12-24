@@ -18,6 +18,9 @@ import {
   type StorageInventory,
   type StorageRemovalResult,
   type StorageState,
+  type SyncPriority,
+  type SyncRequest,
+  type SyncStatus,
   type TargetRef,
   type TransferBucket,
   type TransferSample,
@@ -93,9 +96,16 @@ export type StorageHandoff = (client: MediaLoadClientService) => Promise<void>;
 export class StorageHandoffBlockedError extends Error {}
 
 const HANDOFF_RETRY_MS = 30_000;
+/**
+ * How long a direct link's file table may take: an HLS stream's is learned by sizing each of its
+ * segments, thousands of requests for a long episode with its audio languages (20 s is common).
+ */
+const HTTP_LAYOUT_TIMEOUT_MS = 90_000;
 
 /** The contract minor whose `removeStorage` honours its conditions. */
 const MIN_GUARDED_REMOVAL = 4;
+/** The contract minor that builds `RemuxPlan.synced`; an older one ignores the field. */
+const MIN_SYNCED_REMUX = 6;
 
 const targetRef = (target: PlaybackTarget): TargetRef => ({
   sourceId: target.source.id,
@@ -184,6 +194,8 @@ export class MediaLoadClientService extends RemoteService<typeof mediaLoad> {
 
   protected override async afterConfigure(): Promise<void> {
     this.configured = true;
+    // A (re)connected service keeps links in memory only: a restarted one has none of them.
+    this.linked.clear();
     this.runHandoff();
   }
 
@@ -267,6 +279,18 @@ export class MediaLoadClientService extends RemoteService<typeof mediaLoad> {
    */
   private async withSource<T>(source: ContentSource, run: () => Promise<T>): Promise<T> {
     let nextLink: 'renew' | 'stored' | undefined = this.linked.has(source.id) ? 'renew' : 'stored';
+    // An http source the service has no link for gets its stored one first. A call that is
+    // served from stored bytes doesn't fail without it, but the download it starts in the
+    // background would, with nobody to hand it a link, and stop where the stored bytes end.
+    if (source.transport === 'http' && nextLink === 'stored') {
+      try {
+        await this.describe(source);
+        await this.sendLink(source, false);
+        nextLink = 'renew';
+      } catch (error) {
+        logger.debug('MediaLoad', `No link for http source ${source.id} yet`, error);
+      }
+    }
     try {
       for (;;) {
         try {
@@ -304,12 +328,20 @@ export class MediaLoadClientService extends RemoteService<typeof mediaLoad> {
   /* ---------- tracker scrapes ---------- */
 
   /**
-   * Seeders (`broadcasters`) and leechers (`watchers`) for an info hash. Scrape failures reject
-   * with `ErrorWithStatus` carrying the contract code (`scrape_timeout`, `scrape_unavailable`,
-   * `invalid_hash`).
+   * Seeders (`broadcasters`) and leechers (`watchers`) for an info hash, from the configured
+   * trackers and `trackers` (the source's own). When no tracker reports anyone, the peers the DHT
+   * found count as seeders: the DHT can't tell them apart, and what ranks a source is whether
+   * anyone shares it. Scrape failures reject with `ErrorWithStatus` carrying the contract code
+   * (`scrape_timeout`, `scrape_unavailable`, `invalid_hash`).
    */
-  async swarmStats(hash: string): Promise<{ broadcasters: number; watchers: number }> {
-    const { complete, incomplete } = await this.engine(() => this.client.swarmStats({ hash }));
+  async swarmStats(
+    hash: string,
+    trackers: string[] = []
+  ): Promise<{ broadcasters: number; watchers: number }> {
+    const { complete, incomplete, dhtPeers } = await this.engine(() =>
+      this.client.swarmStats({ hash, ...(trackers.length ? { trackers } : {}) })
+    );
+    if (!complete && !incomplete && dhtPeers) return { broadcasters: dhtPeers, watchers: 0 };
     return { broadcasters: complete || 0, watchers: incomplete || 0 };
   }
 
@@ -337,7 +369,12 @@ export class MediaLoadClientService extends RemoteService<typeof mediaLoad> {
   }
 
   resolveLayout(source: ContentSource): Promise<EncryptedStorageLayout> {
-    return this.withSource(source, () => this.client.resolveLayout({ sourceId: source.id }));
+    return this.withSource(source, () =>
+      this.client.resolveLayout(
+        { sourceId: source.id },
+        source.transport === 'http' ? { timeoutMs: HTTP_LAYOUT_TIMEOUT_MS } : undefined
+      )
+    );
   }
 
   getMediaFiles(target: PlaybackTarget): Promise<EncryptedStorageLayout> {
@@ -529,7 +566,14 @@ export class MediaLoadClientService extends RemoteService<typeof mediaLoad> {
     priority: RemuxPriority
   ): Promise<RemuxStatus> {
     return this.withSource(target.source, () =>
-      this.client.requestRemux({ target: targetRef(target), plan, priority })
+      this.client.requestRemux({
+        target: targetRef(target),
+        plan:
+          (this.peerMinor() ?? 0) >= 7
+            ? plan
+            : { ...plan, subtitles: plan.subtitles.filter(track => track.source?.kind !== 'file') },
+        priority,
+      })
     );
   }
 
@@ -544,6 +588,41 @@ export class MediaLoadClientService extends RemoteService<typeof mediaLoad> {
    */
   onRemuxChanged(listener: (status: RemuxStatus) => void, onResync?: () => void): () => void {
     return this.client.remuxChanged.on(listener, { onResync });
+  }
+
+  /* ---------- sync measurements (reject with `unsupported` on a service before 1.6) ---------- */
+
+  /** Whether the connected media-load builds synced tracks into remuxes (1.6); false offline. */
+  supportsSyncedRemux(): boolean {
+    return (this.peerMinor() ?? 0) >= MIN_SYNCED_REMUX;
+  }
+
+  /**
+   * Queue a measurement of where `a`'s audio is in `b`'s, or raise the priority of the queued
+   * one. Both sources are made known to the service first, as for any read.
+   */
+  requestSync(
+    a: ContentSource,
+    b: ContentSource,
+    request: SyncRequest,
+    priority: SyncPriority
+  ): Promise<SyncStatus> {
+    return this.withSource(a, () =>
+      this.withSource(b, () => this.client.requestSync({ request, priority }))
+    );
+  }
+
+  /** A measurement by key, or null when the service doesn't know it (never asked, or restarted). */
+  getSyncStatus(key: string): Promise<SyncStatus | null> {
+    return this.engine(() => this.client.syncStatus({ key }));
+  }
+
+  /**
+   * Hear measurements start, finish or fail; `onResync` runs after a gap in which updates were
+   * lost. Returns the unsubscribe function.
+   */
+  onSyncChanged(listener: (status: SyncStatus) => void, onResync?: () => void): () => void {
+    return this.client.syncChanged.on(listener, { onResync });
   }
 
   /* ---------- bytes ---------- */
@@ -574,10 +653,15 @@ export class MediaLoadClientService extends RemoteService<typeof mediaLoad> {
   }
 
   /** A file of a remux (the playlist, a segment or a subtitle sidecar), honouring `Range`. */
-  async readRemux(target: PlaybackTarget, name: string, rangeHeader?: string): Promise<Response> {
+  async readRemux(
+    target: PlaybackTarget,
+    name: string,
+    rangeHeader?: string,
+    grantExpiresAt?: number
+  ): Promise<Response> {
     const response = await this.engine(() =>
       this.client.readRemux.open(
-        { sourceId: target.source.id, filePath: target.filePath, name },
+        { sourceId: target.source.id, filePath: target.filePath, name, grantExpiresAt },
         { headers: rangeHeader ? { range: rangeHeader } : {} }
       )
     );

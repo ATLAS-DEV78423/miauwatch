@@ -13,6 +13,7 @@ import type {
   TargetRef,
 } from '@miauwatch/service-contracts';
 
+import { SyncService } from './av-sync/sync.service';
 import { MediaLoadDatabase, openDatabase } from './db/database';
 import { resolveDhtBootstrap } from './engine/dht-bootstrap';
 import { DownloadService } from './engine/download.service';
@@ -34,6 +35,12 @@ import { StorageImporter } from './storage/storage-import';
 import type { ContentSource, PlaybackTarget, Storage } from './storage/types';
 
 /** Settings read once, when the WebTorrent client is created; changing them needs a restart. */
+/**
+ * What a sync measurement claims of each file: just enough to keep the source attached, so the
+ * windows it reads are fetched on demand (the claim's own range is the file's first piece).
+ */
+const SYNC_ATTACH_BYTES = 1;
+
 const RESTART_KEYS = [
   'CONTENT_CONNECTION_LIMIT',
   'CONTENT_CONNECTION_BUDGET',
@@ -51,6 +58,7 @@ export interface Engine {
   transfers: TransferStats;
   pieces: PieceUpdates;
   remux: RemuxService;
+  sync: SyncService;
 }
 
 /**
@@ -222,7 +230,25 @@ export class MediaLoadRuntime {
           ),
         ffmpegPath: process.env.FFMPEG_PATH || undefined,
       });
-      this.engine = { database, storage, downloads, transfers, pieces, remux };
+      const sync = new SyncService({
+        readSource: async (sourceId, filePath, range) =>
+          downloads.streamFile(
+            { source: await this.source(sourceId), filePath, matchKind: 'movie' },
+            range,
+            true
+          ),
+        attach: async (sourceId, filePath, ownerKey) => {
+          if (await downloads.isFileComplete(sourceId, filePath)) return;
+          await downloads.warmSource(
+            { source: await this.source(sourceId), filePath, matchKind: 'movie' },
+            SYNC_ATTACH_BYTES,
+            ownerKey
+          );
+        },
+        release: (sourceId, ownerKey) => downloads.releaseClaims(sourceId, ownerKey, 'warmup'),
+        ffmpegPath: process.env.FFMPEG_PATH || undefined,
+      });
+      this.engine = { database, storage, downloads, transfers, pieces, remux, sync };
       this.imported = imported;
     } catch (error) {
       db.close();
@@ -416,6 +442,7 @@ export class MediaLoadRuntime {
     engine.transfers.stop();
     engine.pieces.close();
     await engine.remux.close();
+    await engine.sync.close();
     await engine.downloads.close().catch(error => logger.warn('MediaLoad', 'Close failed', error));
     engine.database.close();
   }

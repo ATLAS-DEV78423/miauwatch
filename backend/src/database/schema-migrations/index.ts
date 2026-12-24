@@ -11,6 +11,7 @@ import { AddShowSourceStats1797897600000 } from './AddShowSourceStats17978976000
 import { AddSourceJourneys1797811200000 } from './AddSourceJourneys1797811200000';
 import { AddSourceLanguages1796515200000 } from './AddSourceLanguages1796515200000';
 import { AddSourceTransport1796860800000 } from './AddSourceTransport1796860800000';
+import { AddSyncMap1798070400000 } from './AddSyncMap1798070400000';
 import { AddWatchOnce1795843200000 } from './AddWatchOnce1795843200000';
 import { Baseline1794506434316 } from './Baseline1794506434316';
 
@@ -35,4 +36,5 @@ export const schemaMigrations: SchemaMigration[] = [
   AddSourceJourneys1797811200000,
   AddShowSourceStats1797897600000,
   AddJourneyProviderFacts1797984000000,
+  AddSyncMap1798070400000,
 ];

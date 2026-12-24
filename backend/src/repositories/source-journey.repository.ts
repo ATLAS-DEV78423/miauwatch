@@ -47,15 +47,20 @@ export class SourceJourneyRepository {
   private readonly journeys: Repository<SourceJourney>;
   private readonly events: Repository<SourceJourneyEvent>;
 
-  constructor(database: Database) {
+  constructor(private readonly database: Database) {
     this.journeys = database.getRepository(SourceJourney);
     this.events = database.getRepository(SourceJourneyEvent);
   }
 
-  /** Write journeys and their events as they are now, in one transaction. */
+  /**
+   * Write journeys and their events as they are now, in one transaction. It goes through the
+   * database's write lane: TypeORM's SQLite driver shares one connection, so a transaction started
+   * beside another nests in it as a savepoint, and either one ending can leave the other's BEGIN
+   * open, with every later write on the connection inside it, never committed.
+   */
   async save(journeys: SourceJourney[], events: SourceJourneyEvent[]): Promise<void> {
     if (!journeys.length && !events.length) return;
-    await this.journeys.manager.transaction(async manager => {
+    await this.database.transaction(async manager => {
       // One row per statement: TypeORM's multi-row upsert on SQLite can pair one row's key with
       // another row's values. A flush writes a few rows, in one transaction.
       for (const journey of journeys) await manager.upsert(SourceJourney, journey, ['id']);
@@ -157,21 +162,26 @@ export class SourceJourneyRepository {
 
   /** Delete journeys started before `cutoff`, with their events. Returns the journeys deleted. */
   async deleteStartedBefore(cutoff: Date): Promise<number> {
-    const stale = this.journeys
-      .createQueryBuilder('journey')
-      .select('journey.id')
-      .where('journey.startedAt < :cutoff', { cutoff });
-    await this.events
-      .createQueryBuilder()
-      .delete()
-      .where(`journeyId IN (${stale.getQuery()})`)
-      .setParameters(stale.getParameters())
-      .execute();
-    const result = await this.journeys
-      .createQueryBuilder()
-      .delete()
-      .where('startedAt < :cutoff', { cutoff })
-      .execute();
-    return result.affected ?? 0;
+    // Query-builder writes skip the repository's write lane: both run in one lane transaction
+    return this.database.transaction(async manager => {
+      const stale = manager
+        .createQueryBuilder(SourceJourney, 'journey')
+        .select('journey.id')
+        .where('journey.startedAt < :cutoff', { cutoff });
+      await manager
+        .createQueryBuilder()
+        .delete()
+        .from(SourceJourneyEvent)
+        .where(`journeyId IN (${stale.getQuery()})`)
+        .setParameters(stale.getParameters())
+        .execute();
+      const result = await manager
+        .createQueryBuilder()
+        .delete()
+        .from(SourceJourney)
+        .where('startedAt < :cutoff', { cutoff })
+        .execute();
+      return result.affected ?? 0;
+    });
   }
 }

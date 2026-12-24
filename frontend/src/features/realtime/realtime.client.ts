@@ -1,5 +1,6 @@
 import { nextPreloadSequence } from '@features/preload/lib/intent-client';
 import type {
+  BetterVideoOffer,
   CreatePlaybackSessionResponse,
   ProgressRequest,
   SearchClientMessage,
@@ -54,6 +55,8 @@ const playbackTrackSchema = z.object({
   copyAudio: z.boolean().optional(),
   canPlayDirect: z.boolean().optional(),
   mimeType: z.string().optional(),
+  synced: z.boolean().optional(),
+  syncedFrom: z.number().int().optional(),
 });
 
 const playbackDeliveryDetailsSchema = z.object({
@@ -71,6 +74,14 @@ const playbackDeliveryDetailsSchema = z.object({
   defaultAudioTrackIndex: z.number().int().optional(),
 }) satisfies z.ZodType<NonNullable<CreatePlaybackSessionResponse['delivery']>>;
 
+const betterVideoOfferSchema = z.object({
+  sourceId: z.number().int(),
+  filePath: z.string(),
+  audioTrackIndex: z.number().int(),
+  video: z.object({ quality: z.string().nullable(), language: z.string().nullable() }),
+  audio: z.object({ quality: z.string().nullable(), language: z.string() }),
+}) satisfies z.ZodType<BetterVideoOffer>;
+
 const playbackDeliveryFrameSchema = z.object({
   type: z.literal('playback-delivery'),
   playbackId: z.string().min(1),
@@ -80,13 +91,18 @@ const playbackDeliveryFrameSchema = z.object({
       delivery: playbackDeliveryDetailsSchema,
       streamUrl: backendStreamUrlSchema,
     }),
-    z.object({ type: z.literal('recreate'), reason: z.string() }),
+    z.object({
+      type: z.literal('recreate'),
+      reason: z.string(),
+      sourceFailed: z.boolean().optional(),
+    }),
     z.object({ type: z.literal('unprobed') }),
     z.object({
       type: z.literal('audio-found'),
       sourceId: z.number().int(),
       language: z.string().min(1),
     }),
+    z.object({ type: z.literal('better-video'), offer: betterVideoOfferSchema }),
   ]),
 });
 
@@ -239,11 +255,14 @@ export interface RealtimePlaybackDelivery {
         delivery: NonNullable<CreatePlaybackSessionResponse['delivery']>;
         streamUrl: string;
       }
-    | { type: 'recreate'; reason: string }
+    /** `sourceFailed`: the session's source stopped delivering data; don't ask for it again. */
+    | { type: 'recreate'; reason: string; sourceFailed?: boolean }
     /** The probe gave up: the direct stream stands. */
     | { type: 'unprobed' }
     /** Another source has audio in the viewer's language, which this one lacks. */
-    | { type: 'audio-found'; sourceId: number; language: string };
+    | { type: 'audio-found'; sourceId: number; language: string }
+    /** A better picture with this audio synced became playable while the session plays. */
+    | { type: 'better-video'; offer: BetterVideoOffer };
 }
 
 /** Downloaded stretches of a playback's file, `[start, end)` in thousandths of the file. */
@@ -284,6 +303,7 @@ export interface RealtimeServerNetwork {
 
 export interface RealtimeFocus {
   type: 'focus';
+  preferences?: import('@features/preload/api/preload.api').PreloadPreferences;
   subtitleLanguage?: string;
   clientSequence: number;
   navigationRevision: number;

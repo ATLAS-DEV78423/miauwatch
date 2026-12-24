@@ -1,12 +1,14 @@
+import { raceClaimKey } from '@miauwatch/service-contracts';
 import fs from 'fs';
 import os from 'os';
 
-import type { ClaimKind } from '../../src/storage/types';
+import type { ClaimKind, EncryptedStorageLayout } from '../../src/storage/types';
 import { createSource, mockEngineModules, testConfig, testDatabase } from '../helpers/engine';
 
 mockEngineModules();
 
 const { StorageService } = await import('../../src/storage/storage.service');
+const { DownloadLifecycle } = await import('../../src/engine/download/download-lifecycle');
 type StorageService = InstanceType<typeof StorageService>;
 
 /** Bitfields as the backend's TestDataFactory built them (most significant bit first). */
@@ -143,6 +145,281 @@ describe('StorageService', () => {
     });
 
     expect((await storageService.getStorageBySource(source.id))?.encryptedLayout).toBeNull();
+  });
+
+  describe('append-only layout expansion', () => {
+    const video = { path: 'movie.mkv', length: 8, offset: 0 };
+    const sidecar = { path: 'movie.en.vtt', length: 4, offset: 8 };
+    const single: EncryptedStorageLayout = {
+      storeName: 'movie - abcdef12',
+      filenameSalt: 'download-abcdef12',
+      pieceLength: 4,
+      files: [video],
+    };
+    const expanded: EncryptedStorageLayout = { ...single, files: [video, sidecar] };
+
+    /** A pre-feature single-file storage, first attached exactly as production callers do. */
+    const setupSingle = async (storageService: StorageService) => {
+      const source = await testDataFactory.createTestContentSource(0);
+      await storageService.createStorage({
+        sourceId: source.id,
+        location: '/tmp/test/expansion',
+        size: 8,
+        totalPieces: 2,
+        pieceLength: 4,
+        downloadedPieces: testDataFactory.createBitfield(2, 100),
+      });
+      const seen: EncryptedStorageLayout[] = [];
+      storageService.onLayout((id, layout) => {
+        if (id === source.id) seen.push(layout);
+      });
+      await storageService.updateEncryptedLayout(source.id, single);
+      await storageService.recordFiles(source.id, single);
+      return { source, seen };
+    };
+
+    it('clears the persisted short tail when appending within the same piece', async () => {
+      const { storageService } = setupTest();
+      const source = await testDataFactory.createTestContentSource(0);
+      await storageService.createStorage({
+        sourceId: source.id,
+        location: '/tmp/test/partial',
+        size: 6,
+        totalPieces: 2,
+        pieceLength: 4,
+        downloadedPieces: new Uint8Array([0xc0]),
+      });
+      const short = { ...video, length: 6 };
+      await storageService.updateEncryptedLayout(source.id, { ...single, files: [short] });
+      await storageService.updateEncryptedLayout(source.id, {
+        ...single,
+        files: [short, { ...sidecar, offset: 6, length: 2 }],
+      });
+      const storage = await storageService.getStorageBySource(source.id);
+      expect(storage?.downloadedPieces).toEqual(new Uint8Array([0x80]));
+      expect(storage?.downloaded).toBe(5000);
+    });
+
+    it('accepts an append-only expansion on re-attach (same salt), persists it, upserts rows, re-emits, keeps the bitfield', async () => {
+      const { storageService } = setupTest();
+      const { source, seen } = await setupSingle(storageService);
+
+      // Re-attach with grown piece count: store reopens with the persisted salt, the
+      // learned layout appends the sidecar to the identical video file.
+      await storageService.updateEncryptedLayout(source.id, expanded);
+      await storageService.recordFiles(source.id, expanded);
+
+      const storage = await storageService.getStorageBySource(source.id);
+      expect(storage?.encryptedLayout).toEqual(expanded);
+      // Layout expansion alone never touches progress: the persisted bitfield prefix stands.
+      expect(storage?.downloadedPieces).toEqual(testDataFactory.createBitfield(2, 100));
+      expect(storage?.totalPieces).toBe(2);
+      // storage_file rows agree with the persisted layout (no split-brain).
+      expect(
+        (await storageService.getFiles(source.id)).map(file => [
+          file.path,
+          file.offset,
+          file.length,
+        ])
+      ).toEqual([
+        ['movie.mkv', 0, 8],
+        ['movie.en.vtt', 8, 4],
+      ]);
+      // layoutKnown fires for the first layout and again for the expansion only.
+      expect(seen.map(layout => layout.files.map(file => file.path))).toEqual([
+        ['movie.mkv'],
+        ['movie.mkv', 'movie.en.vtt'],
+      ]);
+      await storageService.updateEncryptedLayout(source.id, expanded);
+      expect(seen).toHaveLength(2);
+    });
+
+    it('rejects a mutated existing file (same salt): layout and rows unchanged, no re-emit', async () => {
+      const { storageService } = setupTest();
+      const { source, seen } = await setupSingle(storageService);
+      const mutated: EncryptedStorageLayout = {
+        ...single,
+        files: [{ ...video, offset: 4 }, sidecar],
+      };
+
+      await storageService.updateEncryptedLayout(source.id, mutated);
+      // Production callers recordFiles right after; it must not diverge from the layout.
+      await storageService.recordFiles(source.id, mutated);
+
+      expect((await storageService.getStorageBySource(source.id))?.encryptedLayout).toEqual(single);
+      expect(
+        (await storageService.getFiles(source.id)).map(file => [
+          file.path,
+          file.offset,
+          file.length,
+        ])
+      ).toEqual([['movie.mkv', 0, 8]]);
+      expect(seen).toHaveLength(1);
+      // Removal is the same mutation class: still first layout wins.
+      await storageService.updateEncryptedLayout(source.id, { ...single, files: [] });
+      expect((await storageService.getStorageBySource(source.id))?.encryptedLayout).toEqual(single);
+    });
+
+    it('rejects an appended entry duplicating an existing path (upsert would drop it and diverge)', async () => {
+      const { storageService } = setupTest();
+      const { source, seen } = await setupSingle(storageService);
+
+      const duplicate: EncryptedStorageLayout = { ...single, files: [video, { ...video }] };
+      await storageService.updateEncryptedLayout(source.id, duplicate);
+      await storageService.recordFiles(source.id, duplicate);
+      expect((await storageService.getStorageBySource(source.id))?.encryptedLayout).toEqual(single);
+      expect(
+        (await storageService.getFiles(source.id)).map(file => [
+          file.path,
+          file.offset,
+          file.length,
+        ])
+      ).toEqual([['movie.mkv', 0, 8]]);
+      expect(seen).toHaveLength(1);
+
+      // Duplicates among the appended entries themselves are rejected too.
+      await storageService.updateEncryptedLayout(source.id, {
+        ...single,
+        files: [video, sidecar, { ...sidecar, offset: 12 }],
+      });
+      expect((await storageService.getStorageBySource(source.id))?.encryptedLayout).toEqual(single);
+      expect(seen).toHaveLength(1);
+    });
+
+    it('rejects appended entries that are not contiguously offset (gap or overlap)', async () => {
+      const { storageService } = setupTest();
+      const { source, seen } = await setupSingle(storageService);
+
+      // Gap: first appended offset must equal the sum of existing lengths (8, not 12).
+      await storageService.updateEncryptedLayout(source.id, {
+        ...single,
+        files: [video, { ...sidecar, offset: 12 }],
+      });
+      expect((await storageService.getStorageBySource(source.id))?.encryptedLayout).toEqual(single);
+      // Overlap: offset inside the video file.
+      await storageService.updateEncryptedLayout(source.id, {
+        ...single,
+        files: [video, { ...sidecar, offset: 4 }],
+      });
+      expect((await storageService.getStorageBySource(source.id))?.encryptedLayout).toEqual(single);
+      // Each subsequent append must follow the previous appended entry (12, not 20).
+      await storageService.updateEncryptedLayout(source.id, {
+        ...single,
+        files: [video, sidecar, { path: 'movie.fr.vtt', offset: 20, length: 4 }],
+      });
+      expect((await storageService.getStorageBySource(source.id))?.encryptedLayout).toEqual(single);
+      expect(seen).toHaveLength(1);
+    });
+
+    it('keeps salts-only semantics for a different-salt mutation, and expands under a repaired salt', async () => {
+      const { storageService } = setupTest();
+      const { source, seen } = await setupSingle(storageService);
+
+      await storageService.updateEncryptedLayout(source.id, {
+        ...single,
+        storeName: 'must not replace',
+        filenameSalt: 'fixed',
+        files: [{ ...video, length: 12 }, sidecar],
+      });
+      expect((await storageService.getStorageBySource(source.id))?.encryptedLayout).toEqual({
+        ...single,
+        filenameSalt: 'fixed',
+      });
+      expect(seen).toHaveLength(1);
+
+      await storageService.updateEncryptedLayout(source.id, {
+        ...expanded,
+        filenameSalt: 'fixed',
+        storeName: 'must not replace',
+      });
+      expect((await storageService.getStorageBySource(source.id))?.encryptedLayout).toEqual({
+        ...expanded,
+        filenameSalt: 'fixed',
+      });
+      expect(seen.map(layout => layout.files.map(file => file.path))).toEqual([
+        ['movie.mkv'],
+        ['movie.mkv', 'movie.en.vtt'],
+      ]);
+    });
+
+    it('caps an 11-file (video + 10 sidecars) reservation at packBytes', async () => {
+      const { storageService } = setupTest();
+      const source = await testDataFactory.createTestContentSource(0);
+      const pieceLength = 16;
+      const files = [
+        { path: 'movie.mkv', offset: 0, length: 1600 },
+        ...Array.from({ length: 10 }, (_unused, index) => ({
+          path: `movie.${index}.vtt`,
+          offset: 1600 + index * 32,
+          length: 32,
+        })),
+      ];
+      const layout: EncryptedStorageLayout = {
+        storeName: 'movie - abcdef12',
+        filenameSalt: 'download-abcdef12',
+        pieceLength,
+        files,
+      };
+      const packBytes = files.reduce((total, file) => total + file.length, 0); // 1920, unpadded
+
+      // The admission helper is private and its other collaborators unused by it.
+      const lifecycle = new DownloadLifecycle(
+        storageService,
+        testConfig(),
+        {} as never,
+        {} as never,
+        {} as never,
+        {} as never,
+        {} as never,
+        {} as never
+      );
+      const reservation = (
+        lifecycle as unknown as {
+          getSelectedFilesReservation: (
+            source: unknown,
+            filePath: string,
+            claim: unknown,
+            options: unknown,
+            storage: unknown,
+            layout: EncryptedStorageLayout
+          ) => Promise<{ bytes: number; known: boolean }>;
+        }
+      ).getSelectedFilesReservation.bind(lifecycle);
+      // The other paths count once they are claimed live, beside the file being claimed.
+      const reservationOf = (paths: string[]) => {
+        storageService.getLiveClaims = async () =>
+          paths.slice(1).map(path => ({ path, kind: 'playback' })) as never;
+        return reservation(
+          { id: source.id, size: 0 },
+          paths[0]!,
+          { kind: 'playback' },
+          {},
+          null,
+          layout
+        );
+      };
+
+      // Claiming all 11 files adds 2 boundary pieces each (2272 uncapped); the min() caps at the pack.
+      await expect(reservationOf(files.map(file => file.path))).resolves.toEqual({
+        bytes: packBytes,
+        known: true,
+      });
+      await expect(reservationOf(['movie.mkv'])).resolves.toEqual({
+        bytes: 1600 + 2 * pieceLength,
+        known: true,
+      });
+
+      // And admission accepts that capped reservation for the expanded source.
+      await storageService.createStorage({
+        sourceId: source.id,
+        location: '/tmp/test/reservation-11',
+        size: 1600,
+      });
+      await storageService.reserveStorage(source.id, packBytes);
+      expect(
+        (await storageService.getStorageBySource(source.id))?.reservedBytes
+      ).toBeLessThanOrEqual(packBytes);
+    });
   });
 
   describe('claims', () => {
@@ -342,6 +619,150 @@ describe('StorageService', () => {
           })
         ).rejects.toThrow('Insufficient storage capacity');
         expect(await storageService.getStorageBySource(playing)).not.toBeNull();
+      });
+    });
+
+    it('evicts nothing for a request that would not fit even then', async () => {
+      await withThreshold(async () => {
+        const { storageService } = setupTest();
+        const idle = await fill(storageService, 'idle', []);
+        const playing = await fill(storageService, 'playing-beside', ['playback']);
+        process.env.STORAGE_THRESHOLD = '2MB';
+        await storageService.reload();
+        const movie = await testDataFactory.createTestMovie();
+        const huge = await testDataFactory.createTestContentSource(movie.id);
+
+        await expect(
+          storageService.createStorage({
+            sourceId: huge.id,
+            location: '/tmp/test/evict-huge',
+            size: 1500 * 1024,
+            reservedBytes: 1500 * 1024,
+          })
+        ).rejects.toThrow('Insufficient storage capacity');
+        expect(await storageService.getStorageBySource(idle)).not.toBeNull();
+        expect(await storageService.getStorageBySource(playing)).not.toBeNull();
+      });
+    });
+
+    it('counts what a pack is really left with, its padding included', async () => {
+      const MB = 1024 ** 2;
+      const pieceLength = 16 * 1024;
+      const lengths = [64 * MB, 64 * MB + 1];
+      const totalPieces = Math.ceil((lengths[0]! + lengths[1]!) / pieceLength);
+      // The second file takes 66 MiB on disk once padded
+      const charge = 130 * MB;
+      /** Bytes short that only reclaiming the second file can bring. */
+      const admit = async (short: number) => {
+        const storageService = new StorageService(
+          database,
+          testConfig({ STORAGE_THRESHOLD: BigInt(charge), STORAGE_PAD_FILE_SIZES: true })
+        );
+        const reclaim = jest.fn(async () => undefined);
+        storageService.registerReclaimHandler({ reclaim, reselect: async () => undefined });
+        const pack = await testDataFactory.createTestContentSource(0);
+        const storage = await storageService.createStorage({
+          sourceId: pack.id,
+          location: `/tmp/test/evict-pack-${short}`,
+          size: lengths[0]! + lengths[1]!,
+          pieceLength,
+          totalPieces,
+          downloadedPieces: createBitfield(totalPieces, 100),
+          reservedBytes: lengths[0]! + lengths[1]!,
+        });
+        await storageService.updateEncryptedLayout(pack.id, {
+          storeName: 'pack',
+          filenameSalt: 'salt',
+          pieceLength,
+          files: [
+            { path: 'kept.mkv', length: lengths[0]!, offset: 0 },
+            { path: 'gone.mkv', length: lengths[1]!, offset: lengths[0]! },
+          ],
+        });
+        await claim(storageService, pack.id, 'playback', { path: 'kept.mkv' });
+        await database.getStorageRepository().update(storage.id, { allocatedBytes: charge });
+        const next = await testDataFactory.createTestContentSource(0);
+        const admitted = await storageService
+          .createStorage({
+            sourceId: next.id,
+            location: `/tmp/test/evict-beside-pack-${short}`,
+            size: short,
+            reservedBytes: short,
+          })
+          .then(
+            () => true,
+            () => false
+          );
+        return { admitted, reclaimed: reclaim.mock.calls.length };
+      };
+      // What stays is charged its reservation: 64 MiB and two boundary pieces
+      const freed = charge - (64 * MB + 2 * pieceLength);
+      expect(await admit(freed)).toEqual({ admitted: true, reclaimed: 1 });
+      database.close();
+      database = await testDatabase();
+      testDataFactory = createFactory(database);
+      expect(await admit(freed + 1)).toEqual({ admitted: false, reclaimed: 0 });
+    });
+
+    it('makes room without waiting for a source that is starting', async () => {
+      await withThreshold(async () => {
+        const { storageService } = setupTest();
+        const starting = await fill(storageService, 'starting', []);
+        const idle = await fill(storageService, 'idle-beside', []);
+        process.env.STORAGE_THRESHOLD = '2MB';
+        await storageService.reload();
+        const movie = await testDataFactory.createTestMovie();
+        const viewer = await testDataFactory.createTestContentSource(movie.id);
+
+        // As a torrent attach does: it holds the source's lock and then reserves its room, which
+        // waits for the admission below. That one must not wait for the lock in turn.
+        let admitting!: () => void;
+        const admission = new Promise<void>(resolve => (admitting = resolve));
+        const started = storageService.withSourceLock(starting, async () => {
+          await admission;
+          await storageService.reserveStorage(starting, 710 * 1024);
+        });
+        const created = storageService.createStorage({
+          sourceId: viewer.id,
+          location: '/tmp/test/evict-while-starting',
+          size: 700 * 1024,
+          reservedBytes: 700 * 1024,
+        });
+        admitting();
+        await Promise.race([
+          Promise.all([started, created]),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('deadlock')), 2_000)),
+        ]);
+
+        expect(await storageService.getStorageBySource(starting)).not.toBeNull();
+        expect(await storageService.getStorageBySource(idle)).toBeNull();
+      });
+    });
+
+    it("never lets a race's source evict another one of the race", async () => {
+      await withThreshold(async () => {
+        const { storageService } = setupTest();
+        const racing = await fill(storageService, 'racing', []);
+        await claim(storageService, racing, 'warmup', { ownerKey: raceClaimKey(5, 'a') });
+        process.env.STORAGE_THRESHOLD = '1MB';
+        await storageService.reload();
+        const movie = await testDataFactory.createTestMovie();
+        const next = await testDataFactory.createTestContentSource(movie.id);
+        const storage = {
+          sourceId: next.id,
+          location: '/tmp/test/evict-racer',
+          size: 600 * 1024,
+          reservedBytes: 600 * 1024,
+        };
+
+        await expect(
+          storageService.createStorage({ ...storage, speculative: true })
+        ).rejects.toThrow('Insufficient storage capacity');
+        expect(await storageService.getStorageBySource(racing)).not.toBeNull();
+
+        // A viewer's own playback may still take its place
+        await storageService.createStorage(storage);
+        expect(await storageService.getStorageBySource(racing)).toBeNull();
       });
     });
 
