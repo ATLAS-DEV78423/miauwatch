@@ -235,6 +235,7 @@ export function SourcesSetup({ header, actions, initialNavId, children }: Source
           {kind === 'catalog' && (
             <>
               <SourceCatalogs
+                headingLevel={2}
                 onAdded={view => void added(view, false, page)}
                 onNotice={setNotice}
                 onError={setError}

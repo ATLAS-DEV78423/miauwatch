@@ -144,7 +144,7 @@ Use the indexed manifest for display and compatibility checks. Keep instances un
   "type": "miauwatch",
   "definition": {
     "version": 1,
-    "name": "Example scripts",
+    "name": "Example indexers",
     "api": {
       "url": "https://sources.example/releases",
       "items": "/results",
@@ -153,15 +153,14 @@ Use the indexed manifest for display and compatibility checks. Keep instances un
         "name": "/title",
         "version": "/release/version",
         "kind": "/kind",
-        "scriptUrl": "/release/file",
-        "sha256": "/release/sha256"
+        "baseUrl": "/endpoint"
       }
     }
   }
 }
 ```
 
-The example assumes each item supplies `kind: "script"`. V1 only projects existing fields. If a directory requires arbitrary transformations, its publisher can provide a compatible JSON feed.
+The example assumes each item supplies `kind: "torznab"` and its endpoint. Scripts can only be listed by a manifest document served from a URL, so that their files can be held to its origin; the mapping has no `scriptUrl` or `sha256` destination. V1 only projects existing fields. If a directory requires arbitrary transformations, its publisher can provide a compatible JSON feed.
 
 ## Sync, storage and trust
 
@@ -184,8 +183,8 @@ The example assumes each item supplies `kind: "script"`. V1 only projects existi
 - [x] **Contract first.** Add runtime schemas and fixtures beside the existing repository parser. Validate all four formats through static and API paths. Keep current installation behavior unchanged during this step. Implemented in `miauwatch/services/sources/src/repositories/catalog.ts` with `miauwatch/services/sources/tests/catalog.test.ts` (9 tests); pure functions only, `fetchJson` injected. Note: no Nuvio code existed in the repo, so its decoder is new; Cardigann GitHub-folder URLs resolve in the Discovery step via the definition index, not as JSON documents.
 - [x] **Discovery.** Separate fetching from applying entries. Add snapshot storage and generic pagination. Reuse Cardigann inspection and expose one admin-only browse endpoint through the existing sources client. Implemented in `services/sources/src/repositories/catalog.service.ts`: snapshot tables (migration 12), per-reference serialized refresh keeping the last complete snapshot on failure, generic pagination from `catalog.ts`, Cardigann folders via `DefinitionStore.list`, one admin-only browse call (`browseCatalog`, contract 1.11) exposed through backend routes and the frontend sources client.
 - [x] **Installation.** Persist provenance and approved definitions. Prove installed sources survive catalog removal before changing defaults. Implemented in `CatalogService.install`: provenance columns on `providers`, approved definitions retained in `cardigann_definitions` (inline YAML via `DefinitionStore.put`), catalog removal deletes discovery rows only — covered by `services/sources/tests/catalog-service.test.ts` ("removing a catalog… installed providers survive"), proven before defaults changed.
-- [x] **Upgrade.** Migrate explicit repositories and administrator-configured folders idempotently. Keep provider IDs, settings, credentials, pins and grants. Preserve explicit preload configuration. For implicit or ambiguous old defaults, retain cached data needed by installed providers and request opt-in before further discovery sync. If a required definition is missing, surface it before retiring the legacy path. Implemented in `CatalogService.migrateRepositories` (idempotent by catalog source URL, runs at startup; providers, settings, credentials, pins and preload config untouched) plus: `CARDIGANN_DEFINITION_SOURCES` now defaults to empty (no discovery sync on fresh or upgraded servers until configured), while already-stored provider source keys (Jackett/Prowlarr/Miauwatch) still resolve for definition fetches (`KNOWN_SOURCE_URLS`), and cached definitions are retained. Opt-in is adding a catalog or configuring sources in Settings.
-- [x] **UI and rollout.** Switch onboarding and Settings together, remove default discovery URLs and update documentation. Keep old records intact through rollout. Test rollback against a pre-upgrade backup before deleting legacy storage. Implemented in `frontend/src/pages/settings/sources/SourceCatalogs.tsx`, mounted in Settings → Advanced setup and on the onboarding catalog page (installs flow through the existing auto-enable wrapper); repositories remain manageable in Settings. Default discovery URLs removed from config defaults (see Upgrade). Legacy repository rows are kept intact (migration only adds catalogs). Rollback: catalog tables are additive (migration 12); reverting the release leaves installed providers working, and pre-upgrade backups restore the old binary unchanged.
+- [x] **Upgrade.** Migrate explicit repositories and administrator-configured folders idempotently. Keep provider IDs, settings, credentials, pins and grants. Preserve explicit preload configuration. For implicit or ambiguous old defaults, retain cached data needed by installed providers and request opt-in before further discovery sync. If a required definition is missing, surface it before retiring the legacy path. Implemented in `CatalogService.migrateRepositories` (idempotent by repository URL, kept apart from the catalog document URL so refreshes read it as a provider manifest; runs at startup; providers, settings, credentials, pins and preload config untouched) plus: `CARDIGANN_DEFINITION_SOURCES` now defaults to empty (no discovery sync on fresh or upgraded servers until configured), while already-stored provider source keys (Jackett/Prowlarr/Miauwatch) still resolve for definition fetches (`KNOWN_SOURCE_URLS`), and cached definitions are retained. Opt-in is adding a catalog or configuring sources in Settings.
+- [x] **UI and rollout.** Switch onboarding and Settings together, remove default discovery URLs and update documentation. Keep old records intact through rollout. Test rollback against a pre-upgrade backup before deleting legacy storage. Implemented in `frontend/src/pages/settings/sources/SourceCatalogs.tsx`, mounted in Settings → Advanced setup and on the onboarding catalog page (installs flow through the existing auto-enable wrapper); repositories remain manageable in Settings. Default discovery URLs removed from config defaults (see Upgrade). Legacy repository rows are kept intact (migration only adds catalogs). Rollback: catalog tables are additive (migration 12); but the older service refuses a database with a newer schema, so reverting the release also requires restoring a pre-upgrade backup of the sources data. That returns providers, settings and credentials to their state at the backup; anything changed since is lost.
 
 ## Acceptance checks
 

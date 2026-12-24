@@ -70,6 +70,7 @@ export const sources = {
   'sources.install': 'Add',
   'sources.installFailed': 'Could not add {name}.',
   'sources.installedEntry': 'Added {name}.',
+  'sources.browseFailed': 'Could not load sources.',
   'sources.noEntries': 'No sources match.',
   'sources.showMore': 'Show more',
   'sources.type.all': 'All types',

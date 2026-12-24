@@ -70,6 +70,7 @@ export const sources: Translation<typeof english> = {
   'sources.install': 'Aggiungi',
   'sources.installFailed': 'Impossibile aggiungere {name}.',
   'sources.installedEntry': 'Aggiunto {name}.',
+  'sources.browseFailed': 'Impossibile caricare le origini.',
   'sources.noEntries': 'Nessuna origine corrisponde.',
   'sources.showMore': 'Mostra altro',
   'sources.type.all': 'Tutti i tipi',

@@ -5,7 +5,7 @@ import type {
   ProviderView,
 } from '@miauwatch/service-contracts';
 
-import { BudgetExceeded, type ProviderRow, type Store } from '../db/store';
+import { BudgetExceeded, type CatalogProvenance, type ProviderRow, type Store } from '../db/store';
 import type { HttpClient } from '../http/http-client';
 import { languageCodes } from '../util/language';
 import type { DefinitionIndex, IndexRow } from './cardigann/definition-index';
@@ -425,7 +425,8 @@ export class ProviderAdmin {
   /** Adds a Stremio addon by its install link, after checking it offers torrent streams. */
   async addStremio(
     input: { url: string; name?: string },
-    signal: AbortSignal
+    signal: AbortSignal,
+    catalog?: CatalogProvenance
   ): Promise<ProviderView> {
     let url: URL;
     try {
@@ -478,18 +479,21 @@ export class ProviderAdmin {
     let id = `stremio-${slug || 'addon'}`;
     for (let n = 2; this.store.provider(id); n++) id = `stremio-${slug || 'addon'}-${n}`;
     this.store.ensureLocalRepository();
-    this.store.insertProvider({
-      id,
-      kind: 'stremio',
-      repositoryId: LOCAL_REPOSITORY,
-      name,
-      version: null,
-      // The URL can hold the addon's configuration and keys: it lives in the encrypted settings.
-      definition: {},
-      enabled: false,
-      priority: this.nextPriority(),
-    });
-    this.store.setSettings(id, { manifestUrl: url.href });
+    this.store.db.transaction(() => {
+      this.store.insertProvider({
+        id,
+        kind: 'stremio',
+        repositoryId: LOCAL_REPOSITORY,
+        name,
+        version: null,
+        // The URL can hold the addon's configuration and keys: it lives in the encrypted settings.
+        definition: {},
+        enabled: false,
+        priority: this.nextPriority(),
+        catalog,
+      });
+      this.store.setSettings(id, { manifestUrl: url.href });
+    })();
     const instance = this.registry.instance(this.store.provider(id)!);
     if (instance instanceof StremioProvider) instance.rememberManifest(manifest);
     this.changed();

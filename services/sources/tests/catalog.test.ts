@@ -370,3 +370,22 @@ it('requires an explicit source for new miauwatch cardigann references', () => {
     decodeStatic('miauwatch', [{ ...entry, source: 'Prowlarr/Indexers@master:definitions/v11' }])
   ).toHaveLength(1);
 });
+
+it('rejects an endpoint URL that already carries the pagination parameter', () => {
+  const definition = (url: string) => ({
+    version: 1,
+    name: 'A',
+    api: {
+      url,
+      items: '',
+      pagination: { type: 'page', parameter: 'page', hasNext: '/more' },
+      mapping: { id: '/id', manifestUrl: '/url' },
+    },
+  });
+  expect(() =>
+    parseCatalogDocument({ type: 'stremio', definition: definition('https://a.example/x?page=1') })
+  ).toThrow('pagination parameter');
+  expect(
+    parseCatalogDocument({ type: 'stremio', definition: definition('https://a.example/x?lang=en') })
+  ).toHaveLength(1);
+});

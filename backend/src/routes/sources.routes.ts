@@ -70,6 +70,7 @@ const catalogBrowseSchema = z.object({
 const catalogInstallSchema = z.object({
   referenceId: z.string().min(1).max(300),
   upstreamId: z.string().min(1).max(500),
+  revision: z.string().min(1).max(100),
 });
 
 /** Maps the service's typed errors to HTTP; anything else goes on to the global handler. */

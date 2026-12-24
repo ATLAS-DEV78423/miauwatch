@@ -55,6 +55,20 @@ const entry = z
       });
   });
 
+/** A script's absolute URL when it is a same-origin HTTPS `.js` file of its document, else null. */
+export function sameOriginScript(scriptUrl: string, documentUrl: string): string | null {
+  const script = URL.parse(scriptUrl, documentUrl);
+  return script &&
+    script.protocol === 'https:' &&
+    script.origin === new URL(documentUrl).origin &&
+    !script.username &&
+    !script.password &&
+    !script.hash &&
+    script.pathname.endsWith('.js')
+    ? script.href
+    : null;
+}
+
 export const manifestSchema = z.array(entry).max(500);
 export const manifestEntrySchema = entry;
 export type ManifestEntry = z.infer<typeof entry>;

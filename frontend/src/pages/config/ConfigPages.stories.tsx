@@ -7,10 +7,17 @@ import {
 } from '@features/config/api/config.api';
 import {
   useAddCardigannProviderMutation,
+  useAddCatalogMutation,
   useAddStremioProviderMutation,
   useAddTorznabProviderMutation,
+  useBrowseCatalogMutation,
+  useGetCatalogsQuery,
   useGetProvidersQuery,
+  useInstallCatalogEntryMutation,
   useLoadDefinitionsMutation,
+  usePreviewCatalogMutation,
+  useRefreshCatalogMutation,
+  useRemoveCatalogMutation,
   useSyncDefinitionsMutation,
   useUpdateProviderMutation,
 } from '@features/sources/api/sources.api';
@@ -267,6 +274,21 @@ const indexer = (id: string, name: string, supports: Record<string, boolean>) =>
 export const WizardSourcesCatalog: Story = {
   beforeEach: () => {
     mockConfig(ENTRIES.map(item => ({ ...item, hasValue: true })));
+    mocked(useBrowseCatalogMutation).mockReturnValue([
+      mutationTrigger({ entries: [], total: 0, counts: {} }),
+    ] as never);
+    mocked(useGetCatalogsQuery).mockReturnValue({ data: [], error: undefined } as never);
+    for (const hook of [
+      usePreviewCatalogMutation,
+      useAddCatalogMutation,
+      useRefreshCatalogMutation,
+      useRemoveCatalogMutation,
+      useInstallCatalogEntryMutation,
+    ])
+      mocked(hook as never as () => unknown).mockReturnValue([
+        mutationTrigger(),
+        { isLoading: false },
+      ]);
     mocked(useLoadDefinitionsMutation).mockReturnValue([
       mutationTrigger({
         entries: [

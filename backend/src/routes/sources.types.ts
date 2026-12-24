@@ -28,4 +28,8 @@ export type TestProviderResponse = { success: boolean; message: string };
 export type AddCardigannProviderRequest = { id: string };
 export type AddTorznabProviderRequest = { name: string; baseUrl: string; apiKey?: string };
 export type AddStremioProviderRequest = { url: string; name?: string };
-export type InstallCatalogEntryRequest = { referenceId: string; upstreamId: string };
+export type InstallCatalogEntryRequest = {
+  referenceId: string;
+  upstreamId: string;
+  revision: string;
+};

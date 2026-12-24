@@ -1,6 +1,11 @@
 import { z } from 'zod';
 
-import { type ManifestEntry, manifestEntrySchema, manifestSchema } from './manifest';
+import {
+  type ManifestEntry,
+  manifestEntrySchema,
+  manifestSchema,
+  sameOriginScript,
+} from './manifest';
 
 /**
  * Unified source catalogs — contract slice (see ../../../source-catalogs.md).
@@ -124,12 +129,21 @@ export const apiDefinitionSchema = z
     if (
       value.api.pagination &&
       value.api.query &&
-      value.api.pagination.parameter in value.api.query
+      Object.hasOwn(value.api.query, value.api.pagination.parameter)
     )
       ctx.addIssue({
         code: 'custom',
         path: ['api', 'query'],
         message: `query conflicts with pagination parameter ${JSON.stringify(value.api.pagination.parameter)}`,
+      });
+    if (
+      value.api.pagination &&
+      URL.parse(value.api.url)?.searchParams.has(value.api.pagination.parameter)
+    )
+      ctx.addIssue({
+        code: 'custom',
+        path: ['api', 'url'],
+        message: `url conflicts with pagination parameter ${JSON.stringify(value.api.pagination.parameter)}`,
       });
     if (Object.keys(value.api.mapping).length === 0)
       ctx.addIssue({
@@ -232,11 +246,19 @@ function decodeItem(type: CatalogType, mapped: unknown, context: string): Catalo
   }
 }
 
+export interface StaticDecodeOptions {
+  /** Where the document came from: its scripts must be files of this origin. Absent when inline. */
+  documentUrl?: string;
+  /** Repositories predating catalogs may leave out a Cardigann `source`; it defaults to Prowlarr. */
+  legacySource?: boolean;
+}
+
 /** Decode a static (native) document for one reference type. No parser fallback across types. */
 export function decodeStatic(
   type: CatalogType,
   document: unknown,
-  context = `${type} document`
+  context = `${type} document`,
+  options: StaticDecodeOptions = {}
 ): CatalogEntry[] {
   try {
     switch (type) {
@@ -285,10 +307,19 @@ export function decodeStatic(
           type,
           entries.map((entry, index) => {
             const raw = rawItems[index] as Record<string, unknown> | undefined;
-            if (entry.kind === 'cardigann' && !raw?.source)
+            if (entry.kind === 'cardigann' && !raw?.source && !options.legacySource)
               throw new Error(
                 `${context}: entry ${index} source is required for cardigann entries`
               );
+            if (entry.kind === 'script') {
+              const script =
+                options.documentUrl && sameOriginScript(entry.scriptUrl!, options.documentUrl);
+              if (!script)
+                throw new Error(
+                  `${context}: entry ${index} script must be a same-origin HTTPS JavaScript file of a catalog URL`
+                );
+              return { catalogType: type, entry: { ...entry, scriptUrl: script } };
+            }
             return { catalogType: type, entry };
           }),
           context
@@ -463,5 +494,5 @@ export async function resolveReference(
   if (document === undefined)
     throw new Error(`${reference.type} reference has neither url nor definition`);
   if (isApiDefinition(document)) return decodeApi(reference.type, document, fetchJson);
-  return decodeStatic(reference.type, document);
+  return decodeStatic(reference.type, document, undefined, { documentUrl: reference.url });
 }

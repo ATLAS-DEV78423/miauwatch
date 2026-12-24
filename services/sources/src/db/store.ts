@@ -45,6 +45,12 @@ export interface ProviderSearchHourRow {
   succeeded: number;
   failed: number;
 }
+export interface CatalogProvenance {
+  catalogId: string;
+  referenceId: string;
+  upstreamId: string;
+}
+
 export class Store {
   constructor(
     readonly db: Database,
@@ -132,10 +138,12 @@ export class Store {
     definition: unknown;
     enabled: boolean;
     priority: number;
+    /** The catalog entry it is installed from; written with the row so neither exists alone. */
+    catalog?: CatalogProvenance;
   }): void {
     this.db
       .query(
-        'INSERT INTO providers (id,kind,repository_id,name,version,definition,enabled,priority) VALUES (?,?,?,?,?,?,?,?)'
+        'INSERT INTO providers (id,kind,repository_id,name,version,definition,enabled,priority,catalog_id,catalog_reference_id,catalog_upstream_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)'
       )
       .run(
         row.id,
@@ -145,7 +153,10 @@ export class Store {
         row.version,
         JSON.stringify(row.definition),
         row.enabled ? 1 : 0,
-        row.priority
+        row.priority,
+        row.catalog?.catalogId ?? null,
+        row.catalog?.referenceId ?? null,
+        row.catalog?.upstreamId ?? null
       );
   }
   updateProviderDefinition(
@@ -158,19 +169,6 @@ export class Store {
   }
   deleteProvider(id: string): void {
     this.db.query('DELETE FROM providers WHERE id=?').run(id);
-  }
-  /** Records which catalog entry a provider was installed from. */
-  setCatalogProvenance(
-    id: string,
-    catalogId: string,
-    referenceId: string,
-    upstreamId: string
-  ): void {
-    this.db
-      .query(
-        'UPDATE providers SET catalog_id=?,catalog_reference_id=?,catalog_upstream_id=? WHERE id=?'
-      )
-      .run(catalogId, referenceId, upstreamId, id);
   }
   /** `catalog|reference|upstream` keys of installed catalog entries, with the installed version. */
   catalogInstalled(): Map<string, string | null> {

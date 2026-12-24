@@ -63,6 +63,8 @@ export class DefinitionStore {
     // key fetches only its own definition, never a discovery listing.
     const url = KNOWN_SOURCE_URLS[key];
     if (url) return parseSource(url) ?? undefined;
+    // An index folder's key is its URL.
+    if (/^https?:\/\//i.test(key)) return parseSource(key) ?? undefined;
     // Any other `owner/repo@ref:path` key names its GitHub folder the same way.
     const match = /^([\w.-]+)\/([\w.-]+)@([\w./-]+):(.+)$/.exec(key);
     return match
@@ -189,6 +191,19 @@ export class DefinitionStore {
     };
   }
 
+  /** Downloads a definition without storing it; throws when it cannot be fetched. */
+  async fetchYaml(
+    source: DefinitionSource,
+    id: string,
+    signal: AbortSignal,
+    opts?: DefinitionFetchOptions
+  ): Promise<string> {
+    if (!ID.test(id)) throw new Error('Invalid definition id');
+    const spec = this.gitSpecs.get(source.key);
+    const local = spec ? (this.gitFor(source)?.git.read(spec, id) ?? null) : null;
+    return local ?? (await this.fetchText(`${source.rawBase}/${id}.yml`, signal, MAX_BYTES, opts));
+  }
+
   /** Downloads and stores a definition; throws when it cannot be fetched. */
   async download(
     source: DefinitionSource,
@@ -197,23 +212,13 @@ export class DefinitionStore {
     sha: string | null = null,
     opts?: DefinitionFetchOptions
   ): Promise<string> {
-    if (!ID.test(id)) throw new Error('Invalid definition id');
-    const spec = this.gitSpecs.get(source.key);
-    const local = spec ? (this.gitFor(source)?.git.read(spec, id) ?? null) : null;
-    const yaml =
-      local ?? (await this.fetchText(`${source.rawBase}/${id}.yml`, signal, MAX_BYTES, opts));
-    this.store.db
-      .query(
-        'INSERT INTO cardigann_definitions (source,id,yaml,sha,fetched_at) VALUES (?,?,?,?,?) ON CONFLICT(source,id) DO UPDATE SET yaml=excluded.yaml,sha=excluded.sha,fetched_at=excluded.fetched_at'
-      )
-      .run(source.key, id, yaml, sha, this.now());
-    this.failures.delete(`${source.key}|${id}`);
+    const yaml = await this.fetchYaml(source, id, signal, opts);
+    this.put(source.key, id, yaml, sha);
     return yaml;
   }
 
-  /** Stores an inline definition (e.g. from a source catalog) so it survives its source. */
-  put(source: string, id: string, yaml: string): void {
-    const sha = createHash('sha256').update(yaml).digest('hex');
+  /** Stores a definition's text, with its upstream revision when the source gives one. */
+  put(source: string, id: string, yaml: string, sha: string | null): void {
     this.store.db
       .query(
         'INSERT INTO cardigann_definitions (source,id,yaml,sha,fetched_at) VALUES (?,?,?,?,?) ON CONFLICT(source,id) DO UPDATE SET yaml=excluded.yaml,sha=excluded.sha,fetched_at=excluded.fetched_at'
@@ -247,7 +252,15 @@ export class DefinitionStore {
       const failed = this.failures.get(key);
       if (failed && failed.until > this.now()) return failed.error;
       try {
-        await this.download(spec, id, signal, null, opts);
+        // Only a source the admin configured may be on the local network.
+        const configured = this.configured().some(item => item.key === spec.key);
+        const yaml = await this.fetchYaml(
+          spec,
+          id,
+          signal,
+          configured ? opts : { ...opts, blockInternal: true }
+        );
+        this.put(source, id, yaml, null);
       } catch (error) {
         const failure = error instanceof Error ? error : new Error('Could not fetch definition');
         // A timed-out source should back off too; caller cancellation must not poison retries.

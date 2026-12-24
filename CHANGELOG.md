@@ -14,6 +14,7 @@ Release notes for viewers and self-hosters. See the [detailed changelog](DETAILE
 
 ### Sources
 
+- Administrators can add source catalogs (by web address or pasted JSON) in Settings → Sources, then search them and add the sources they choose, which start switched off. Existing repositories also appear as catalogs. Going back to an older version requires a backup of the sources data from before the upgrade.
 - Sources can be installed from Nuvio plugin repositories (such as PriSynx). Each scraper is added disabled; approve the hosts it may contact under its settings (`*.example.com` covers a site's subdomains), then enable it. Its Test button runs a sample title and lists any hosts it still needs. Scrapers run in an isolated sandbox with time, memory and request limits, and can only reach the hosts you approved.
 - Scrapers that build their own stream playlist (such as PriSynx's DualSync, which joins a video with Italian audio served separately) now play, with the extra audio in the Audio menu, as long as every host the playlist names is approved.
 - Scraper and Stremio addon sources have a Parallel connections setting for their direct downloads. Set it to 1 for hosts that cut off downloads read over several connections at once (such as Altadefinizione, whose downloads stopped around halfway).

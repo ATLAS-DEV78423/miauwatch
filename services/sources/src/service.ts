@@ -197,7 +197,7 @@ export function createSourcesService(options: SourcesServiceOptions): {
       store,
       http,
       definitions,
-      installStremio: (input, signal) => admin.addStremio(input, signal),
+      installStremio: (input, signal, catalog) => admin.addStremio(input, signal, catalog),
       viewProvider: row => admin.view(row),
       onChange: () => admin.changed(),
       now: options.now,
@@ -355,12 +355,13 @@ export function createSourcesService(options: SourcesServiceOptions): {
       ),
     removeCatalog: ({ id }, ctx) => guarded(ctx, () => catalogs.remove(String(id))),
     browseCatalog: (query, ctx) => guarded(ctx, () => catalogs.browse(query)),
-    installCatalogEntry: ({ catalogId, referenceId, upstreamId }, ctx) =>
+    installCatalogEntry: ({ catalogId, referenceId, upstreamId, revision }, ctx) =>
       guarded(ctx, () =>
         catalogs.install(
           String(catalogId),
           String(referenceId),
           String(upstreamId),
+          String(revision),
           AbortSignal.any([ctx.signal, stopping.signal])
         )
       ),

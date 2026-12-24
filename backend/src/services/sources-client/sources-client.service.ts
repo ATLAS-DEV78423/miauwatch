@@ -159,6 +159,7 @@ export class SourcesClientService extends RemoteService<typeof sources> {
     catalogId: string;
     referenceId: string;
     upstreamId: string;
+    revision: string;
   }): Promise<ProviderView> {
     return this.client.installCatalogEntry(input);
   }

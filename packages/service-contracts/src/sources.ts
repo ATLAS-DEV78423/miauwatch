@@ -390,6 +390,8 @@ export interface CatalogEntryView {
   available: boolean;
   unavailableReason: string | null;
   snapshotAt: string | null;
+  /** Hash of the entry as listed; pass it back when installing so a changed entry is refused. */
+  revision: string;
 }
 
 export interface CatalogBrowseResult {
@@ -550,7 +552,7 @@ export const sources = contract('sources', '1.11', {
   removeCatalog: call<{ id: string }, void, 'not_found' | 'bad_request'>({ since: 11 }),
   browseCatalog: call<CatalogBrowseQuery, CatalogBrowseResult, 'bad_request'>({ since: 11 }),
   installCatalogEntry: call<
-    { catalogId: string; referenceId: string; upstreamId: string },
+    { catalogId: string; referenceId: string; upstreamId: string; revision: string },
     ProviderView,
     'not_found' | 'bad_request'
   >({ since: 11 }),

@@ -6,7 +6,7 @@ import type { RepositoryRow, Store } from '../db/store';
 import type { HttpClient } from '../http/http-client';
 import { AdminError, LOCAL_REPOSITORY } from '../providers/admin';
 import type { ProviderDefinition } from '../providers/registry';
-import { type ManifestEntry, parseRepository } from './manifest';
+import { type ManifestEntry, parseRepository, sameOriginScript } from './manifest';
 
 export const BUILTIN_REPOSITORY = 'builtin:miauwatch';
 const MAX_MANIFEST_BYTES = 256 * 1024;
@@ -88,18 +88,10 @@ export class RepositoryService {
       );
     for (const entry of parsed.data) {
       if (entry.kind !== 'script') continue;
-      const script = URL.parse(entry.scriptUrl!, url);
-      if (
-        !script ||
-        script.protocol !== 'https:' ||
-        script.origin !== new URL(url).origin ||
-        script.username ||
-        script.password ||
-        script.hash ||
-        !script.pathname.endsWith('.js')
-      )
+      const script = sameOriginScript(entry.scriptUrl!, url);
+      if (!script)
         throw new AdminError('bad_request', 'Script must be a same-origin HTTPS JavaScript file');
-      entry.scriptUrl = script.href;
+      entry.scriptUrl = script;
       entry.defaults.enabled = false;
     }
     const ids = parsed.data.map(e => e.id);

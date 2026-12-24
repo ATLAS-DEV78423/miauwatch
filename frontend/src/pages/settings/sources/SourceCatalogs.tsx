@@ -32,7 +32,7 @@ import {
 } from '@shared/design-system';
 import { useT } from '@shared/i18n';
 import { FocusGroup } from '@shared/navigation';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { errorMessage } from './errors';
 import { CATALOG_NAV } from './navIds';
@@ -46,6 +46,8 @@ const PAGE_SIZE = 40;
 const SEARCH_DEBOUNCE_MS = 250;
 
 interface SourceCatalogsProps {
+  /** The level under the page's own heading. */
+  headingLevel?: 2 | 3;
   /** Called with each source once it is installed (switched off, as direct adds are). */
   onAdded?: (view: ProviderView) => void;
   onNotice: (message: string) => void;
@@ -57,7 +59,12 @@ interface SourceCatalogsProps {
  * where it will fetch from), then browse its snapshot entries — search, type filters with
  * counts, attribution — and install the ones chosen. Refreshing never installs anything.
  */
-export function SourceCatalogs({ onAdded, onNotice, onError }: SourceCatalogsProps) {
+export function SourceCatalogs({
+  headingLevel = 3,
+  onAdded,
+  onNotice,
+  onError,
+}: SourceCatalogsProps) {
   const t = useT();
   const catalogs = useGetCatalogsQuery();
   const [catalogId, setCatalogId] = useState('');
@@ -69,7 +76,10 @@ export function SourceCatalogs({ onAdded, onNotice, onError }: SourceCatalogsPro
   const [counts, setCounts] = useState<Partial<Record<CatalogType, number>>>({});
   const [reloadKey, setReloadKey] = useState(0);
   const [installingKey, setInstallingKey] = useState<string | null>(null);
+  const [browseFailed, setBrowseFailed] = useState(false);
   const [browseCatalog] = useBrowseCatalogMutation();
+  // Counts selections, so an answer to an earlier one is dropped.
+  const selection = useRef(0);
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearch(search), SEARCH_DEBOUNCE_MS);
@@ -78,6 +88,8 @@ export function SourceCatalogs({ onAdded, onNotice, onError }: SourceCatalogsPro
 
   const loadPage = useCallback(
     async (offset: number, append: boolean) => {
+      if (!append) selection.current++;
+      const requested = selection.current;
       try {
         const page = await browseCatalog({
           ...(catalogId ? { catalogId } : {}),
@@ -86,6 +98,8 @@ export function SourceCatalogs({ onAdded, onNotice, onError }: SourceCatalogsPro
           offset,
           limit: PAGE_SIZE,
         }).unwrap();
+        if (requested !== selection.current) return;
+        setBrowseFailed(false);
         setCounts(page.counts);
         setTotal(page.total);
         setEntries(current => {
@@ -101,7 +115,8 @@ export function SourceCatalogs({ onAdded, onNotice, onError }: SourceCatalogsPro
           ];
         });
       } catch {
-        // Keep the entries already shown; a failed page changes nothing.
+        // Keep the entries already shown, and say they may not match the selection.
+        if (requested === selection.current) setBrowseFailed(true);
       }
     },
     [browseCatalog, catalogId, debouncedSearch, type]
@@ -133,6 +148,7 @@ export function SourceCatalogs({ onAdded, onNotice, onError }: SourceCatalogsPro
         catalogId: entry.catalogId,
         referenceId: entry.referenceId,
         upstreamId: entry.upstreamId,
+        revision: entry.revision,
       }).unwrap();
       if (onAdded) onAdded(view);
       else onNotice(t('sources.installedEntry', { name: entry.name }));
@@ -147,7 +163,7 @@ export function SourceCatalogs({ onAdded, onNotice, onError }: SourceCatalogsPro
   return (
     <Section
       title={t('sources.catalogs')}
-      headingLevel={3}
+      headingLevel={headingLevel}
       description={t('sources.catalogsDescription')}
     >
       <Stack gap="md">
@@ -259,6 +275,20 @@ export function SourceCatalogs({ onAdded, onNotice, onError }: SourceCatalogsPro
           </div>
         </FocusGroup>
 
+        {browseFailed && (
+          <Message
+            tone="danger"
+            toneLabel={t('common.error')}
+            live="polite"
+            actions={
+              <Button navId={CATALOG_NAV.retry} onClick={() => void loadPage(0, false)}>
+                {t('common.retry')}
+              </Button>
+            }
+          >
+            {t('sources.browseFailed')}
+          </Message>
+        )}
         <List label={t('sources.browseSources')} divided>
           {entries.map(entry => (
             <ListItem
@@ -316,7 +346,9 @@ export function SourceCatalogs({ onAdded, onNotice, onError }: SourceCatalogsPro
             />
           ))}
         </List>
-        {entries.length === 0 && <Text tone="secondary">{t('sources.noEntries')}</Text>}
+        {entries.length === 0 && !browseFailed && (
+          <Text tone="secondary">{t('sources.noEntries')}</Text>
+        )}
         {entries.length < total && (
           <Button navId={CATALOG_NAV.more} onClick={() => void loadPage(entries.length, true)}>
             {t('sources.showMore')}
@@ -342,6 +374,13 @@ function AddCatalogForm({
   const [previewCatalog, { isLoading: previewing }] = usePreviewCatalogMutation();
   const [addCatalog, { isLoading: adding }] = useAddCatalogMutation();
 
+  // Counts edits, so a preview of what was typed before one is dropped.
+  const edits = useRef(0);
+  const edited = () => {
+    edits.current++;
+    setPreview(null);
+  };
+
   const input = (): AddCatalogRequest | null => {
     if (json.trim()) return { document: json };
     if (url.trim()) return { url: url.trim() };
@@ -351,9 +390,12 @@ function AddCatalogForm({
   const showPreview = async () => {
     const value = input();
     if (!value || previewing) return;
+    const requested = edits.current;
     try {
-      setPreview(await previewCatalog(value).unwrap());
+      const result = await previewCatalog(value).unwrap();
+      if (requested === edits.current) setPreview(result);
     } catch (error) {
+      if (requested !== edits.current) return;
       onError(errorMessage(error, t('sources.catalogPreviewFailed')));
     }
   };
@@ -401,7 +443,7 @@ function AddCatalogForm({
             value={url}
             onChange={event => {
               setUrl(event.target.value);
-              setPreview(null);
+              edited();
             }}
           />
           <TextArea
@@ -412,7 +454,7 @@ function AddCatalogForm({
             value={json}
             onChange={event => {
               setJson(event.target.value);
-              setPreview(null);
+              edited();
             }}
           />
         </div>
